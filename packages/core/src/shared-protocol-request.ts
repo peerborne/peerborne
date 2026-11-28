@@ -10,13 +10,6 @@ export const MAX_DOCUMENT_PATH_LENGTH = 4096;
 /** Maximum complete request accepted by shared protocol handlers. */
 export const MAX_SHARED_PROTOCOL_REQUEST_BYTES = 10 * 1024 * 1024;
 
-// Document identifiers are exact UTF-8 strings. A leading U+FEFF is part
-// of an identifier, and invalid UTF-8 has no corresponding registry key.
-const documentPathDecoder = new TextDecoder('utf-8', {
-  fatal: true,
-  ignoreBOM: true,
-});
-
 /** Reject an outbound frame that the matching inbound handler cannot read. */
 export function assertSharedProtocolRequestSize(
   byteLength: number,
@@ -142,9 +135,9 @@ export async function readPathPrefixedProtocolHeader<TDocument>(
 
   let documentPath: string;
   try {
-    documentPath = documentPathDecoder.decode(
-      assembled.subarray(4, 4 + pathLength),
-    );
+    // A leading U+FEFF is part of the exact document identifier.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    documentPath = decoder.decode(assembled.subarray(4, 4 + pathLength));
   } catch {
     console.warn(`Shared ${protocolName} handler: invalid document path encoding`);
     return { kind: 'drop', reason: 'invalid-path-encoding' };
