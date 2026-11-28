@@ -30,6 +30,7 @@ interface StoredDocument {
   path: string;
   revision: number;
   isVault: boolean;
+  removalPending?: true;
   nonce: Uint8Array<ArrayBuffer>;
   ciphertext: ArrayBuffer;
 }
@@ -274,7 +275,10 @@ export function createBrowserCheckpointStorage(
   }
 
   function aad(
-    record: Pick<StoredDocument, 'owner' | 'path' | 'revision' | 'isVault'>,
+    record: Pick<
+      StoredDocument,
+      'owner' | 'path' | 'revision' | 'isVault' | 'removalPending'
+    >,
   ): Uint8Array<ArrayBuffer> {
     return new TextEncoder().encode(
       JSON.stringify([
@@ -283,6 +287,7 @@ export function createBrowserCheckpointStorage(
         record.path,
         record.revision,
         record.isVault,
+        ...(record.removalPending ? ['pending-member-removal'] : []),
       ]),
     );
   }
@@ -325,7 +330,12 @@ export function createBrowserCheckpointStorage(
     async load(
       path: string,
     ): Promise<
-      | { checkpoint: DocumentCheckpoint; revision: number; isVault: boolean }
+      | {
+          checkpoint: DocumentCheckpoint;
+          revision: number;
+          isVault: boolean;
+          removalPending?: true;
+        }
       | undefined
     > {
       const record = await read<StoredDocument>('documents', path);
@@ -338,6 +348,8 @@ export function createBrowserCheckpointStorage(
         !Number.isSafeInteger(record.revision) ||
         record.revision < 1 ||
         typeof record.isVault !== 'boolean' ||
+        (record.removalPending !== undefined &&
+          record.removalPending !== true) ||
         !(record.nonce instanceof Uint8Array) ||
         record.nonce.length !== 12 ||
         !(record.ciphertext instanceof ArrayBuffer) ||
@@ -379,6 +391,7 @@ export function createBrowserCheckpointStorage(
           },
           revision: record.revision,
           isVault: record.isVault,
+          ...(record.removalPending ? { removalPending: true } : {}),
         };
       } finally {
         cleartext.fill(0);
@@ -390,7 +403,9 @@ export function createBrowserCheckpointStorage(
       isVault: boolean,
       checkpoint: DocumentCheckpoint,
       expectedRevision: number,
+      options?: { readonly removalPending: boolean },
     ): Promise<number> {
+      const removalPending = options?.removalPending;
       if (
         checkpoint.payload.length < 1 ||
         checkpoint.payload.length > MAX_DOCUMENT_CHECKPOINT_BYTES ||
@@ -398,7 +413,8 @@ export function createBrowserCheckpointStorage(
         checkpoint.signature.length > 8192 ||
         !Number.isSafeInteger(expectedRevision) ||
         expectedRevision < 0 ||
-        expectedRevision === Number.MAX_SAFE_INTEGER
+        expectedRevision === Number.MAX_SAFE_INTEGER ||
+        (options !== undefined && typeof removalPending !== 'boolean')
       )
         throw new Error('Invalid document checkpoint');
       const cleartext = new Uint8Array(
@@ -412,6 +428,9 @@ export function createBrowserCheckpointStorage(
         path,
         revision: expectedRevision + 1,
         isVault,
+        ...(removalPending === true
+          ? { removalPending: true as const }
+          : {}),
       };
       const nonce = crypto.getRandomValues(new Uint8Array(12));
       let ciphertext: ArrayBuffer;
@@ -438,7 +457,9 @@ export function createBrowserCheckpointStorage(
                 (previous !== undefined &&
                   (previous.owner !== this.owner ||
                     previous.path !== path ||
-                    previous.isVault !== isVault))
+                    previous.isVault !== isVault ||
+                    (previous.removalPending === true &&
+                      removalPending === undefined)))
               ) {
                 request.transaction!.abort();
                 return;

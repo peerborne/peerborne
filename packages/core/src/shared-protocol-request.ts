@@ -55,6 +55,7 @@ export type PathPrefixedHeaderDropReason =
   | 'read-failed'
   | 'too-short'
   | 'invalid-path-length'
+  | 'invalid-path-encoding'
   | 'no-document-registered';
 
 /**
@@ -63,7 +64,7 @@ export type PathPrefixedHeaderDropReason =
  * the document in the supplied registry.
  *
  * On any malformed input -- oversized request, short read, invalid
- * length header, unknown document path -- this logs a warning prefixed
+ * length header, invalid UTF-8, unknown document path -- this logs a warning prefixed
  * with `protocolName` and returns a `drop` result. Callers should
  * still close their stream/cleanup in their own `finally` block; this
  * helper is intentionally side-effect-free w.r.t. the stream.
@@ -132,9 +133,15 @@ export async function readPathPrefixedProtocolHeader<TDocument>(
     return { kind: 'drop', reason: 'invalid-path-length' };
   }
 
-  const documentPath = new TextDecoder().decode(
-    assembled.slice(4, 4 + pathLength),
-  );
+  let documentPath: string;
+  try {
+    // A leading U+FEFF is part of the exact document identifier.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    documentPath = decoder.decode(assembled.subarray(4, 4 + pathLength));
+  } catch {
+    console.warn(`Shared ${protocolName} handler: invalid document path encoding`);
+    return { kind: 'drop', reason: 'invalid-path-encoding' };
+  }
   const payload = assembled.slice(4 + pathLength);
   const doc = registry.get(documentPath);
   if (!doc) {

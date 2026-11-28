@@ -52,6 +52,98 @@ async function openSaved(page: Page) {
   await expect(page.getByRole('textbox', { name: 'Note text' })).toBeVisible();
 }
 
+test('installed Note finishes an interrupted collaborator removal before reopening', async ({
+  browser,
+  baseURL,
+}) => {
+  test.skip(
+    Boolean(process.env.PEERBORNE_RELEASE_RELAY_MULTIADDR),
+    'Storage fault injection requires the owned local relay',
+  );
+  const profile = await mkdtemp(join(tmpdir(), 'peerborne-removal-'));
+  const original = await browser.newContext({ baseURL });
+  const replacement = await browser.newContext({ baseURL });
+  let founder: BrowserContext | undefined;
+  try {
+    founder = await browser.browserType().launchPersistentContext(profile, {
+      baseURL,
+    });
+    const editor = await founder.newPage();
+    const previous = await original.newPage();
+    await sharedEditors(editor, previous);
+    await expect(
+      editor.getByText('Saved in this browser', { exact: true }),
+    ).toBeVisible();
+    await editor.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      let intentWritten = false;
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+        if (this.name !== 'documents') return Reflect.apply(put, this, args);
+        if (!intentWritten && args[0]?.removalPending === true) {
+          intentWritten = true;
+          return Reflect.apply(put, this, args);
+        }
+        this.transaction.abort();
+        throw new DOMException('Synthetic checkpoint interruption', 'AbortError');
+      };
+    });
+    await editor.getByRole('button', { name: 'Remove collaborator' }).click();
+    await editor.getByRole('button', { name: 'Confirm removal' }).click();
+    await expect(
+      editor.getByRole('alert').filter({ hasText: 'could not be completed' }),
+    ).toBeVisible();
+    await expect(
+      editor.getByRole('heading', { name: 'Collaborator removal is pending.' }),
+    ).toBeVisible();
+    await expect(
+      editor.getByRole('textbox', { name: 'Note text' }),
+    ).not.toBeEditable();
+    await expect(editor.getByText(/The collaborator was removed/u)).toHaveCount(
+      0,
+    );
+    await expect(
+      editor.getByRole('button', { name: 'Create 15-minute link' }),
+    ).toHaveCount(0);
+
+    await founder.close();
+    founder = await browser.browserType().launchPersistentContext(profile, {
+      baseURL,
+    });
+    const restored = await founder.newPage();
+    await openSaved(restored);
+    await expect(
+      restored.getByRole('textbox', { name: 'Note text' }),
+    ).toHaveValue('Shared baseline\n');
+    await expect(
+      restored.getByRole('heading', { name: 'Collaborator removal is pending.' }),
+    ).toHaveCount(0);
+    await restored.getByRole('button', { name: 'Create 15-minute link' }).click();
+    const link = await restored
+      .getByRole('textbox', { name: 'Invitation link' })
+      .inputValue();
+    const invited = await replacement.newPage();
+    await invited.goto(link);
+    await invited.getByRole('button', { name: 'Accept invitation' }).click();
+    await expect(invited.getByRole('textbox', { name: 'Note text' })).toHaveValue(
+      'Shared baseline\n',
+    );
+    await savedEdit(restored, 'Fresh edit after removal\n');
+    await expect(invited.getByRole('textbox', { name: 'Note text' })).toHaveValue(
+      'Fresh edit after removal\n',
+    );
+    await expect(previous.getByRole('textbox', { name: 'Note text' })).toHaveValue(
+      'Shared baseline\n',
+    );
+  } finally {
+    await Promise.allSettled([
+      founder?.close(),
+      original.close(),
+      replacement.close(),
+    ]);
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
 test('installed packages recover concurrent edits after a relay outage and two browser process restarts', async ({
   request,
   baseURL,

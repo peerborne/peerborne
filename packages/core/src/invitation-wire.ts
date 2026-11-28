@@ -2,6 +2,7 @@ import { invitationTimeDisposition } from './policy/invitation-time.js';
 import { Base64 } from 'js-base64';
 import { sha256 } from './internal/digest.js';
 import { equalBytes } from './internal/bytes.js';
+import { isWellFormedUtf16 } from './internal/canonical-encoding.js';
 
 /** Wire-format version shared by the public invitation messages. */
 export const INVITATION_WIRE_VERSION = 1 as const;
@@ -200,11 +201,10 @@ function assertWireString(
   if (/[\u0000-\u001f\u007f]/u.test(value)) {
     fail('invalid-field', `${field} must not contain control characters`);
   }
-  const encoded = new TextEncoder().encode(value);
-  if (new TextDecoder('utf-8', { fatal: true }).decode(encoded) !== value) {
+  if (!isWellFormedUtf16(value)) {
     fail('invalid-field', `${field} must contain well-formed Unicode`);
   }
-  if (encoded.byteLength > maxBytes) {
+  if (new TextEncoder().encode(value).byteLength > maxBytes) {
     fail('size-limit', `${field} exceeds ${maxBytes} UTF-8 bytes`);
   }
 }

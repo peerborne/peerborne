@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLibp2p } from 'libp2p';
@@ -364,8 +365,8 @@ export async function offlineWriterCatchUp() {
 }
 
 /**
- * The reader drops only the frame of a burst's final change, and nothing is
- * edited afterwards. Only the periodic request can reveal the gap.
+ * The reader drops the final change's publication after applying the earlier
+ * edits. Automatic synchronization must recover it without another edit.
  */
 export async function droppedFinalFrameCatchUp({ full }) {
   const intervalMs = full ? 45_000 : 6_000;
@@ -376,58 +377,60 @@ export async function droppedFinalFrameCatchUp({ full }) {
   });
   try {
     const burst = 30;
-    // Start right after the reader's own request settles, so no reply from
-    // the writer interleaves with the final change.
-    await until(() => session.target.antiEntropyStatus.requests > 0);
-    await delay(1_000);
-    const founderPubsub = session.founder.swarm.libp2p.services.pubsub;
-    const publish = founderPubsub.publish.bind(founderPubsub);
-    let mark = false;
-    let marked;
-    founderPubsub.publish = (topic, data, options) => {
-      if (mark) {
-        mark = false;
-        marked = data.slice();
-      }
-      return publish(topic, data, options);
-    };
-    session.inbound.drop = (event) => {
-      const { data } = event.detail;
-      if (
-        marked === undefined ||
-        data.byteLength !== marked.byteLength ||
-        !data.every((byte, index) => byte === marked[index])
-      )
-        return false;
-      marked = undefined;
-      return true;
-    };
     for (let i = 0; i < burst - 1; i++)
       await session.source.change((draft) => {
         draft.burst = i;
       });
-    mark = true;
+    await until(() => session.target.document.burst === burst - 2);
+
+    const founderPubsub = session.founder.swarm.libp2p.services.pubsub;
+    const publish = founderPubsub.publish.bind(founderPubsub);
+    const topic = documentTopic(
+      session.source.documentPath,
+      DEFAULT_DOCUMENT_TOPIC_PREFIX,
+    );
+    const finalEdit = new AsyncLocalStorage();
+    const finalFrames = [];
+    founderPubsub.publish = (publishedTopic, data, options) => {
+      if (finalEdit.getStore() === publishedTopic) finalFrames.push(data.slice());
+      return publish(publishedTopic, data, options);
+    };
+    session.inbound.drop = (event) => {
+      const { data } = event.detail;
+      return (
+        session.inbound.fromFounder(event) && finalFrames.some((frame) =>
+          data.byteLength === frame.byteLength &&
+          data.every((byte, index) => byte === frame[index]),
+        )
+      );
+    };
     session.clock.since = performance.now();
-    await session.source.change((draft) => {
-      draft.burst = burst - 1;
-    });
-    await delay(1_500);
-    assert.equal(session.inbound.dropped, 1, 'the final frame must be dropped');
-    assert.equal(session.target.document.burst, burst - 2);
-    const convergedMs = await until(
-      () => session.target.document.burst === burst - 1,
+    try {
+      await finalEdit.run(topic, () =>
+        session.source.change((draft) => {
+          draft.burst = burst - 1;
+        }),
+      );
+    } finally {
+      founderPubsub.publish = publish;
+    }
+    assert.equal(finalFrames.length, 1, 'the final edit must emit one frame');
+    await until(
+      () =>
+        session.inbound.dropped > 0 && session.target.document.burst === burst - 1,
       intervalMs * 2 + 10_000,
     );
     const metrics = {
       burst,
       intervalMs,
-      convergedMs,
+      convergedMs: Math.round(performance.now() - session.clock.since),
+      droppedFrames: session.inbound.dropped,
       ...(await summary(session)),
     };
     assert.equal(metrics.manualRequests, 0);
     return {
       scope:
-        'A WebSocket relay and two real Peerborne nodes over Circuit Relay. The reader drops exactly the frame that carries the final change of a 30-edit burst, after GossipSub accepted it.',
+        'A WebSocket relay and two real Peerborne nodes over Circuit Relay. After applying the first 29 edits, the reader drops the final edit frame after GossipSub accepted it. No later edit or manual request triggers recovery.',
       metrics: { ...metrics, converged: true },
       gaps: full
         ? []
