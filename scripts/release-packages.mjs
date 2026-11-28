@@ -17,6 +17,14 @@ export const strictSemver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|
 export const stagingPattern = /^[a-z][a-z0-9._-]*$/;
 export const RESERVED_TAGS = ['latest', 'next'];
 
+const provenanceRepositoryUrl = 'git+https://github.com/peerborne/peerborne.git';
+
+export function assertProvenanceRepository(manifest) {
+  if (manifest.repository?.url !== provenanceRepositoryUrl) {
+    throw new Error(`${manifest.name} repository.url must be ${provenanceRepositoryUrl} for npm provenance`);
+  }
+}
+
 export function assertStrictSemver(version) {
   if (typeof version !== 'string' || !strictSemver.test(version)) {
     throw new Error(`Invalid strict SemVer: ${String(version)}`);

@@ -8,7 +8,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Peerborne/peerborne.git",
+    "url": "git+https://github.com/peerborne/peerborne.git",
     "directory": "packages/svelte"
   },
   "scripts": {
