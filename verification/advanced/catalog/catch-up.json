@@ -17,7 +17,7 @@
     },
     {
       "id": "dropped-frame-catch-up",
-      "name": "Periodic catch-up of a dropped final burst frame",
+      "name": "Automatic catch-up of a dropped final burst frame",
       "runtime": "node",
       "module": "./node/catch-up.mjs",
       "entry": "droppedFinalFrameCatchUp"

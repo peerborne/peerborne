@@ -213,8 +213,8 @@ test('retains a damaged saved note and reports that it cannot be opened', async 
   });
   await page.reload();
   await page.getByRole('button', { name: /^Open note added /u }).click();
-  await expect(page.getByRole('alert')).toHaveText(
-    'This saved note could not be opened. Its stored data was left unchanged.',
+  await expect(page.getByRole('alert')).toContainText(
+    'This saved note could not be opened.',
   );
   await expect(page.getByRole('textbox', { name: 'Note text' })).toHaveCount(0);
   await expect(

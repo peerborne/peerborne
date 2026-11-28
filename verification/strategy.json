@@ -3,6 +3,12 @@
   "scope": "Function contracts and named generated properties. A source-file association is not whole-file verification; direct test imports are not execution coverage.",
   "propertyGroups": [
     {
+      "id": "shared-protocol-path-encoding",
+      "formalBoundary": "Generated Unicode paths and fragmented requests exercise the native TextEncoder and TextDecoder, exact registry lookup and byte-for-byte payload preservation. These runtime operations are outside the current proof model.",
+      "evidence": ["packages/core/src/shared-protocol-request.test.ts"],
+      "sources": ["packages/core/src/shared-protocol-request.ts"]
+    },
+    {
       "id": "coordinated-checkpoint-catch-up",
       "formalBoundary": "The production receipt policy admits exact matches and only adopts missing receipts for permitted identities. Checked finite histories preserve accepted heads and keep a receiver's absent own receipt empty. The checkpoint phase policy proves at most one live exposure after authorization, anchoring and a fresh authority check. The restart composition checks activation against accepted journal state, the independent anchor and current authority. Signed runtime schedules interrupt the anchor write, fail the native merge, rotate the epoch before or during acceptance and reconstruct under the current role history. Replacing a conflicting shorter head after verifying the writer's signed suffix chain remains runtime logic exercised by generated signed suffix cases. Cryptographic verification, anchor durability, the CRDT merge and independently protected storage remain runtime dependencies.",
       "evidence": ["packages/core/src/document-catch-up-properties.test.ts"],

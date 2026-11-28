@@ -176,34 +176,37 @@ async function expectWireCodeAsync(
 }
 
 describe('public invitation wire format', () => {
-  test('round-trips offer, join, and acceptance through canonical codecs', async () => {
-    const issuer = await signingIdentity();
-    const recipient = await signingIdentity();
-    const offer = await makeOffer(issuer);
-    const request = await makeJoinRequest(offer, recipient);
-    const acceptance = await makeAcceptance(offer, request, issuer);
+  test.each(['/documents/launch-plan', '\uFEFF/documents/設計'])(
+    'round-trips offer, join, and acceptance for %p through canonical codecs',
+    async (documentId) => {
+      const issuer = await signingIdentity();
+      const recipient = await signingIdentity();
+      const offer = await makeOffer(issuer, { documentId });
+      const request = await makeJoinRequest(offer, recipient);
+      const acceptance = await makeAcceptance(offer, request, issuer);
 
-    const decodedOffer = decodeInvitationOffer(encodeInvitationOffer(offer));
-    const decodedRequest = decodeInvitationJoinRequest(
-      encodeInvitationJoinRequest(request),
-    );
-    const decodedAcceptance = decodeInvitationAcceptance(
-      encodeInvitationAcceptance(acceptance),
-    );
+      const decodedOffer = decodeInvitationOffer(encodeInvitationOffer(offer));
+      const decodedRequest = decodeInvitationJoinRequest(
+        encodeInvitationJoinRequest(request),
+      );
+      const decodedAcceptance = decodeInvitationAcceptance(
+        encodeInvitationAcceptance(acceptance),
+      );
 
-    expect(decodedOffer).toEqual(offer);
-    expect(decodedRequest).toEqual(request);
-    expect(decodedAcceptance).toEqual(acceptance);
-    expect(encodeInvitationOffer(decodedOffer)).toEqual(
-      encodeInvitationOffer(offer),
-    );
-    expect(encodeInvitationJoinRequest(decodedRequest)).toEqual(
-      encodeInvitationJoinRequest(request),
-    );
-    expect(encodeInvitationAcceptance(decodedAcceptance)).toEqual(
-      encodeInvitationAcceptance(acceptance),
-    );
-  });
+      expect(decodedOffer).toEqual(offer);
+      expect(decodedRequest).toEqual(request);
+      expect(decodedAcceptance).toEqual(acceptance);
+      expect(encodeInvitationOffer(decodedOffer)).toEqual(
+        encodeInvitationOffer(offer),
+      );
+      expect(encodeInvitationJoinRequest(decodedRequest)).toEqual(
+        encodeInvitationJoinRequest(request),
+      );
+      expect(encodeInvitationAcceptance(decodedAcceptance)).toEqual(
+        encodeInvitationAcceptance(acceptance),
+      );
+    },
+  );
 
   test('signatures are domain-separated and bound to wire identities', async () => {
     const issuer = await signingIdentity();

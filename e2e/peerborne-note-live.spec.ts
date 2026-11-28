@@ -7,6 +7,13 @@ test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 let lastTestFinishedAt: number | undefined;
 
+function savedNoteButton(page: Page) {
+  return page.getByRole('button', {
+    name: /^Open (?:saved note(?: \d+)?$|note added )/u,
+  });
+}
+
+
 test.beforeEach(async () => {
   if (
     process.env.PEERBORNE_NOTE_LIVE_URL?.startsWith('http://127.0.0.1:') &&
@@ -221,7 +228,7 @@ test('deployed editor invitation converges fresh edits in both directions', asyn
     failOnRuntimeErrors(recipient, recipientErrors);
     const diagnostics = await recoveryDiagnostics(recipient);
     await recipient.goto(new URL(shared.invitationUrl).origin);
-    await recipient.getByRole('button', { name: /^Open note added /u }).click();
+    await savedNoteButton(recipient).click();
     const restoredEditor = recipient.getByRole('textbox', {
       name: 'Note text',
     });
@@ -282,7 +289,7 @@ test('deployed founding browser resumes invitations and live sharing after full 
     founder = await founderContext.newPage();
     failOnRuntimeErrors(founder, founderErrors);
     await founder.goto('/');
-    await founder.getByRole('button', { name: /^Open note added /u }).click();
+    await savedNoteButton(founder).click();
     await expect(
       founder.getByRole('textbox', { name: 'Note text' }),
     ).toHaveValue(initial);
@@ -319,7 +326,7 @@ test('deployed founding browser resumes invitations and live sharing after full 
     founder = await founderContext.newPage();
     failOnRuntimeErrors(founder, founderErrors);
     await founder.goto('/');
-    await founder.getByRole('button', { name: /^Open note added /u }).click();
+    await savedNoteButton(founder).click();
     const restoredEditor = founder.getByRole('textbox', { name: 'Note text' });
     await expect(restoredEditor).toHaveValue(offlineEdit);
     const resumedEdit = `Resumed founder ${crypto.randomUUID()}`;
@@ -385,7 +392,7 @@ test('deployed reader invitation receives edits and remains read-only after a br
     recipient = await recipientContext.newPage();
     failOnRuntimeErrors(recipient, recipientErrors);
     await recipient.goto(new URL(shared.invitationUrl).origin);
-    await recipient.getByRole('button', { name: /^Open note added /u }).click();
+    await savedNoteButton(recipient).click();
     await expect(
       recipient.getByRole('textbox', { name: 'Note text' }),
     ).toHaveValue(offlineEdit);
@@ -524,7 +531,7 @@ test('deployed founder removes a collaborator whose tab closed while accepting, 
       'interrupted before its note was saved here',
     );
     await expect(
-      recipient.getByRole('button', { name: /^Open note added /u }),
+      savedNoteButton(recipient),
     ).toHaveCount(0);
     await recipient.goto('about:blank');
     await recipient.goto(shared.invitationUrl);
@@ -534,7 +541,7 @@ test('deployed founder removes a collaborator whose tab closed while accepting, 
     );
 
     await founder.reload();
-    await founder.getByRole('button', { name: /^Open note added /u }).click();
+    await savedNoteButton(founder).click();
     await expect(
       founder.getByRole('textbox', { name: 'Note text' }),
     ).toHaveValue(shared.initial);
@@ -570,7 +577,7 @@ test('deployed founder removes a collaborator whose tab closed while accepting, 
     ).toHaveValue(rejoinedEdit);
     await recipient.reload();
     await expect(
-      recipient.getByRole('button', { name: /^Open note added /u }),
+      savedNoteButton(recipient),
     ).toBeVisible();
     await expect(recipient.getByRole('status')).toHaveCount(0);
     expect(founderErrors, 'founder runtime errors').toEqual([]);

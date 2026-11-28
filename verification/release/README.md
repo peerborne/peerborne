@@ -37,6 +37,9 @@ The browser gate exercises:
 - Next.js and TanStack Start server rendering and hydrated document mutations.
 - Separate-identity Note invitations, reader/editor roles, browser-process
   relaunch, encrypted checkpoint recovery, failed writes and damaged storage.
+- A founder's interrupted collaborator removal survives failed checkpoint writes
+  and a browser restart. The founder completes removal before reopening, keeps
+  the saved content, and can invite a replacement through the owned relay.
 - Both writers editing during an owned relay outage, both browser processes
   restarting, automatic same-epoch history repair after the relay returns,
   convergence without duplicated additions and a fresh post-recovery edit.
