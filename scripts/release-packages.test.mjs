@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertStrictSemver, packages } from './release-packages.mjs';
+import { assertProvenanceRepository, assertStrictSemver, packages } from './release-packages.mjs';
 
 test('release package allowlist is exact and ordered', () => {
   assert.deepEqual(packages.map(({ name }) => name), [
@@ -16,6 +16,22 @@ test('release package allowlist is exact and ordered', () => {
     '@peerborne/loro',
     '@peerborne/tanstack-db',
   ]);
+});
+
+test('npm provenance requires the exact repository URL in packed metadata', () => {
+  const name = '@peerborne/store';
+  const url = 'git+https://github.com/peerborne/peerborne.git';
+  assert.doesNotThrow(() => assertProvenanceRepository({ name, repository: { url } }));
+  for (const repository of [
+    undefined,
+    { url: 'git+https://github.com/Peerborne/peerborne.git' },
+    { url: 'git+https://github.com/peerborne/other.git' },
+  ]) {
+    assert.throws(
+      () => assertProvenanceRepository({ name, repository }),
+      { message: `${name} repository.url must be ${url} for npm provenance` },
+    );
+  }
 });
 
 test('strict SemVer accepts releases and prereleases', () => {

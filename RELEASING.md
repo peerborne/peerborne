@@ -45,6 +45,8 @@ Use `scripts/tag-release.sh` without `--push` to create the tag locally for insp
 
 ## Secretless artifact validation
 
+Artifact validation checks that every packed manifest names the canonical GitHub repository with the exact case required for npm provenance.
+
 Pull requests, manual workflow dispatches, and `v*` tag pushes install, build, test, pack, inspect, and exercise the exact tarballs in a clean npm consumer. Validation covers ESM imports, native CommonJS loading, shared export identity, TypeScript NodeNext declarations for both module styles, and a Vite browser build. The gate also audits the installed production graph, verifies tarball identity after adding application tooling, and executes the framework-free/framework/editor, SSR and Note recovery cases in Chromium, Firefox and WebKit. The Note profile covers a bounded relay outage, retained identities, same-epoch repair and a Chromium process crash; it is not a general offline-delivery or key-recovery guarantee. Legacy CommonJS output is excluded from the package contents. Pull requests and manual dispatches have no npm environment, npm token, or OIDC permission and can never publish. A tag must exactly match the eleven package versions, use strict SemVer, and point to a commit contained in `origin/main`.
 
 To reproduce artifact validation locally:
