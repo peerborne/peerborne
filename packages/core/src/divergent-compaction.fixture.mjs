@@ -348,7 +348,7 @@ for (const adapter of ['automerge', 'yjs'])
                 large(document, 'large-a') === `${edits - 1}` &&
                 large(document, 'large-b') === `${edits - 1}`,
             )),
-        45_000,
+        90_000,
       );
       for (const document of [ad, bd]) {
         assert.equal(

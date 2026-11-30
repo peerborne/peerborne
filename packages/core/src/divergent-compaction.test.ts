@@ -6,6 +6,6 @@ test('writers whose snapshots diverged while disconnected converge and keep edit
   await promisify(execFile)(
     process.execPath,
     ['--test', `${__dirname}/divergent-compaction.fixture.mjs`],
-    { timeout: 420_000 },
+    { timeout: 300_000 },
   );
-}, 430_000);
+}, 310_000);
