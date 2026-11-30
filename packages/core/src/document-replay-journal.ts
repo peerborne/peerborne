@@ -162,12 +162,15 @@ const DOMAIN = Uint8Array.from(
   'peerborne/document-replay-journal/v1\0',
   (value) => value.charCodeAt(0),
 );
-/** Frames a checkpoint carries: a full outbox of 16 publications of 1,024 frames, and its own. */
+/**
+ * Frames a checkpoint carries: as many as a full outbox of 16 publications of
+ * 1,024 frames, counting those kept for the controller, and its own.
+ */
 export const MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES = 16 * 1024 + 1;
 /**
- * Encoded bound of carried frames: an outbox of changes and the frame being
- * written, twice the 4 MiB of unsent paths for a re-sign in progress, each
- * frame's signed binding, and framing.
+ * Encoded bound of carried frames: 16 MiB of changes in the outbox or kept
+ * for the controller and the frame being written, twice the 4 MiB of carried
+ * paths for a re-sign in progress, each frame's signed binding, and framing.
  */
 const MAX_CARRIED_BYTES = 28 * 1024 * 1024;
 const MAX_SNAPSHOT = 64 * 1024 * 1024,

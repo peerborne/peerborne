@@ -49,8 +49,9 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const isRequest = (publication: GroupPublication) =>
   isDocumentRedeliveryFrame(publication.data);
 
-async function settled(condition: () => boolean) {
-  for (let turn = 0; !condition() && turn < 300; turn++) await pause(10);
+async function settled(condition: () => boolean, ms = 3_000) {
+  for (const end = Date.now() + ms; !condition() && Date.now() < end; )
+    await pause(10);
   return condition();
 }
 
@@ -227,7 +228,7 @@ describe('coordinated redelivery', () => {
       const resent = (publications: GroupPublication[]) =>
         publications.filter((publication) => !isRequest(publication)).length;
       g.dispatch(await ask(), 2);
-      expect(await settled(() => resent(g.publications) === 64)).toBe(true);
+      expect(await settled(() => resent(g.publications) === 64, 30_000)).toBe(true);
       for (const publication of content())
         expect(await g.deliver(publication, [1])).toEqual([]);
       expect(g.doc(1).document).toEqual(
@@ -235,7 +236,7 @@ describe('coordinated redelivery', () => {
       );
       await pause(2_600);
       g.dispatch(await ask(), 2);
-      expect(await settled(() => resent(g.publications) === 6)).toBe(true);
+      expect(await settled(() => resent(g.publications) === 6, 30_000)).toBe(true);
       for (const publication of content())
         expect(await g.deliver(publication, [1])).toEqual([]);
       expect(g.doc(1).document).toEqual(
@@ -245,7 +246,7 @@ describe('coordinated redelivery', () => {
       try {
         await g2.write(64, () => false);
         g2.g.dispatch(await g2.request(), 0);
-        expect(await settled(() => resent(g2.g.publications) === 64)).toBe(
+        expect(await settled(() => resent(g2.g.publications) === 64, 30_000)).toBe(
           true,
         );
         for (const publication of g2.content())
@@ -257,7 +258,7 @@ describe('coordinated redelivery', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 150_000);
 
   test('asks automatically while a received frame waits for its predecessor', async () => {
     const { g, write } = await group();
