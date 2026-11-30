@@ -1,6 +1,6 @@
 # Releasing
 
-The initial release is `0.1.0`, promoted to `latest`. It remains alpha software, not production-ready. The eleven `@peerborne/*` library packages are not yet published to npm. The first release is a bootstrap operation; a successful artifact-validation run does not prove npm authorization or provenance will succeed.
+The initial release is `0.1.0`, promoted to `latest`. It remains alpha software, not production-ready. The eleven `@peerborne/*` package names must exist on npm before each can use Trusted Publishing. Bootstrap the names with a separate staged version and publish `0.1.0` through GitHub Actions with provenance.
 
 Packages ship one ESM build. Both `import` and CommonJS `require()` resolve to it through Node.js 26.13.1 or newer's native ESM interoperability. There is no separate CommonJS compilation or compatibility bundle.
 
@@ -33,7 +33,7 @@ yarn build
 yarn test:serial
 ```
 
-Land the version and release changes through a reviewed pull request. On a clean, synchronized `main`, create an annotated tag:
+Land the version and release changes through a reviewed pull request. After configuring Trusted Publishing for all eleven packages and obtaining release approval, create an annotated tag on a clean, synchronized `main`:
 
 ```sh
 git switch main
@@ -66,17 +66,39 @@ See [installed release acceptance](verification/release/README.md) for evidence 
 
 `release-manifest.json` records package order, filenames, contents, versions, and SHA-512 integrity. Remove the temporary artifact directory afterward.
 
-## Required first-release setup
+## Prepare and reserve the npm package names
 
-Before pushing the first tag:
+Confirm that the npm `@peerborne` scope is owned and its maintainers use 2FA. Prepare the eleven metadata-only bootstrap archives in a new directory outside the repository. This command runs locally:
 
-1. Confirm the npm `@peerborne` scope is owned and all maintainers use 2FA.
-2. Create a short-lived granular npm token with bypass 2FA enabled and only the scope/package write access needed for bootstrap publication and dist-tag changes. Enter it directly into the GitHub environment secret; never put the token in chat, source, shell arguments, or logs.
-3. Create a protected GitHub environment named `npm-publish`; store the token only as its `NPM_TOKEN` environment secret.
-4. Require designated reviewers for that environment, restrict deployment branches/tags to the intended `v*` release tags, and disable administrator bypass. These controls are mandatory because a tag push is the publication approval boundary.
-5. Create the repository variable `NPM_PUBLISH_ENABLED` with value `true` only when publication is operationally enabled. Missing or any other value leaves tag runs in validation-only mode.
+```sh
+yarn release:prepare-bootstrap /path/to/new-bootstrap-directory
+```
 
-For the initial bootstrap, the publish job uses `NPM_TOKEN` and runs `npm whoami` before registry changes. When that secret is absent, it uses GitHub Actions OIDC; this requires trusted publishers to have already been configured for all eleven packages. It has only `contents: read` and `id-token: write`; the latter supports trusted publishing and npm provenance. Validation jobs do not receive that permission.
+The bootstrap manifest records the `0.0.0-bootstrap.0` version, package order, dist-tag, filenames, and SHA-512 integrity of each archive.
+
+Wait for explicit approval before staging. For each new name, staging makes npm's `0.0.0-stage` placeholder public. Use npm 11.15.0 or newer. Sign in as an authorized maintainer using `npm login --registry=https://registry.npmjs.org/` and verify the account with `npm whoami --registry=https://registry.npmjs.org/`. Check the archive hashes against the manifest and stage them in manifest order under the `peerborne-bootstrap` dist-tag. In the bootstrap directory, the command for Core is:
+
+```sh
+npm stage publish ./peerborne-core-0.0.0-bootstrap.0.tgz --access public --tag peerborne-bootstrap --registry=https://registry.npmjs.org/
+```
+
+Record each stage ID. Leave the bootstrap stages pending through the verified `0.1.0` release. npm can configure Trusted Publishing once the package names exist. Each bootstrap archive contains a package manifest, README, and license and uses a version separate from `0.1.0`. See [npm's instructions for staging new packages](https://docs.npmjs.com/staged-publishing/).
+
+## Configure Trusted Publishing
+
+Use a protected GitHub environment named `npm-publish` with designated reviewers, deployment restricted to the intended `v*` release tags, and administrator bypass disabled. Keep `NPM_PUBLISH_ENABLED=false` until the GitHub release is approved. Missing or any other value than `true` leaves tag runs in validation-only mode.
+
+For each of the eleven packages, use maintainer 2FA to add a GitHub Actions trusted publisher in its npm settings:
+
+- GitHub organization `peerborne`
+- Repository `peerborne`
+- Workflow filename `release.yml`
+- Environment `npm-publish`
+- Allowed actions **Allow npm publish** and **Allow npm dist-tag**
+
+A new configuration expires if its first successful publish does not complete within 48 hours. Configure trust close to the approved release and allow time for workflow validation and environment approval.
+
+The publish job authenticates through GitHub Actions OIDC on a GitHub-hosted runner. It has `contents: read` and `id-token: write` and pins npm 11.21.1 for OIDC publication and dist-tag updates. Validation jobs have no OIDC permission. See [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) and [OIDC dist-tag permissions](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing).
 
 ## Publishing and recovery
 
@@ -91,19 +113,7 @@ The tag workflow always validates first. It then publishes each tarball under a 
 
 Registry publication and dist-tag updates are not atomic. A failure can leave a subset under the staging tag or a subset of final dist-tags promoted. Rerunning the same tag workflow is safe for matching artifacts and resumes promotion; never replace a published version. Investigate any integrity mismatch rather than retrying around it.
 
-After publication, verify each package/version and final dist-tag with `npm view`, install all eleven into a fresh consumer, and compare registry integrity with `release-manifest.json`. Remove obsolete temporary staging tags after verification if desired.
-
-## Trusted publishing
-
-The bootstrap token is needed for the first publication because trusted publishing can only be configured for existing packages. After all eleven packages exist, configure each package's npm trusted publisher with:
-
-- GitHub organization: `peerborne`
-- Repository: `peerborne`
-- Workflow filename: `release.yml`
-- Environment: `npm-publish`
-- Allowed operations: direct publishing and dist-tag management
-
-The workflow pins npm 11.21.1, which supports OIDC for both package publication and dist-tag promotion. Verify a release through OIDC before removing the environment's `NPM_TOKEN` and revoking the bootstrap token. `npm whoami` does not validate OIDC permissions. See npm's [trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing) and [setup prerequisites](https://docs.npmjs.com/cli/v11/commands/npm-trust/#prerequisites).
+After publication, verify each package/version and final dist-tag with `npm view`, install all eleven into a fresh consumer, and compare registry integrity with `release-manifest.json`. Check that npm shows provenance for each version and links it to the GitHub release workflow. Remove obsolete temporary staging tags after verification if desired.
 
 ## Release notes
 
