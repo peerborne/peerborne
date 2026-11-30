@@ -12,6 +12,11 @@
  * change, so that its author learns a member holds it.
  */
 
+import {
+  LoadQuorumFailedError,
+  type LoadQuorumFailedReason,
+} from './load-quorum.js';
+
 /** Why a catch-up request was scheduled. */
 export type AntiEntropyTrigger =
   | 'open'
@@ -391,6 +396,28 @@ interface Advertisement {
   readonly writer: boolean;
   readonly at: number;
   readonly soleWriter?: SoleWriterAdvertisement;
+  /** Signed by this replica's own key, which is never penalized. */
+  readonly own: boolean;
+}
+
+// Load failures that show a responder served state it could not back: a
+// response that contradicted its advertisement or named blocks it could not
+// serve, or authorities that disagree. A failure to reach a responder, a
+// timeout or a local conflict blames nobody and only backs off.
+const BLAMED_LOAD_FAILURES: ReadonlySet<LoadQuorumFailedReason> = new Set<
+  LoadQuorumFailedReason
+>([
+  'bind-check-failed-all-agreeing-peers',
+  'divergent-authority',
+  'no-agreement',
+  'conflicting-quorum',
+]);
+
+function blamesResponder(error: unknown): boolean {
+  return (
+    error instanceof LoadQuorumFailedError &&
+    BLAMED_LOAD_FAILURES.has(error.reason)
+  );
 }
 
 /** Settle with `work`, or reject once `signal` aborts, whichever is first. */
@@ -428,7 +455,9 @@ function remember<V>(
  * loads without corroboration, a gap that stays open waits the longest load
  * backoff between loads. A load that leaves an advertised head or a change
  * unknown penalizes that member, or remembers that change as unresolvable, and
- * closes that part of the gap as abandoned rather than repaired.
+ * closes that part of the gap as abandoned rather than repaired. A load that
+ * failed only to reach a responder or in time blames no member and backs off;
+ * this replica's own key is never penalized.
  */
 export class AntiEntropy {
   private closed = false;
@@ -618,7 +647,8 @@ export class AntiEntropy {
   /**
    * A verified request from `member`, sent by `peer`, names `head` as its
    * own head, and this replica lacks it. It replaces that member's earlier
-   * advertisement.
+   * advertisement. `own` marks a request signed by this replica's own key on
+   * another of its devices, which an unresolved head never penalizes.
    */
   advertisement(
     member: string,
@@ -626,6 +656,7 @@ export class AntiEntropy {
     head: string,
     writer: boolean,
     soleWriter?: Pick<SoleWriterAdvertisement, 'writerVersion' | 'issuedAtMs'>,
+    own = false,
   ): void {
     if (this.closed || this.host.isKnown(head)) return;
     remember(
@@ -638,6 +669,7 @@ export class AntiEntropy {
         at: this.clock.now(),
         soleWriter:
           writer && soleWriter ? { ...soleWriter, member, peer } : undefined,
+        own,
       },
       MAX_ADVERTISERS,
     );
@@ -986,6 +1018,7 @@ export class AntiEntropy {
       CATCH_UP_LOAD_DEADLINE_MS,
     );
     let outcome: AntiEntropyLoadOutcome;
+    let blamed = true;
     try {
       outcome = (await untilAborted(
         this.host.load(peer, loading.signal, soleWriter),
@@ -993,8 +1026,9 @@ export class AntiEntropy {
       ))
         ? 'loaded'
         : 'not-served';
-    } catch {
+    } catch (error) {
       outcome = 'failed';
+      blamed = blamesResponder(error);
     } finally {
       this.clock.clearTimeout(deadline);
       release();
@@ -1004,7 +1038,7 @@ export class AntiEntropy {
     if (this.closed) return;
     const at = this.clock.now();
     this.loads++;
-    const penalized = this.penalizeUnresolved(at);
+    const penalized = blamed && this.penalizeUnresolved(at);
     const unresolved = this.abandonMissing(at) || penalized;
     const open = this.refreshGap();
     if (open || unresolved || outcome !== 'loaded')
@@ -1026,7 +1060,11 @@ export class AntiEntropy {
     });
   }
 
-  /** Members whose advertised head a load did not reveal are penalized. */
+  /**
+   * Members whose advertised head a load did not reveal are penalized, after
+   * a load that returned state or none, or whose response failed
+   * verification.
+   */
   private penalizeUnresolved(now: number): boolean {
     let penalized = false;
     for (const [member, { head }] of this.advertised)
@@ -1039,24 +1077,27 @@ export class AntiEntropy {
 
   /**
    * Drop `member`'s advertisement as unresolved and ignore its next ones for
-   * five minutes, doubling with each strike up to two hours.
+   * five minutes, doubling with each strike up to two hours. This replica's
+   * own key is never penalized.
    */
   private penalize(member: string, now: number): void {
-    const strikes = (this.penalties.get(member)?.strikes ?? 0) + 1;
-    remember(
-      this.penalties,
-      member,
-      {
-        strikes,
-        until:
-          now +
-          Math.min(
-            MAX_MEMBER_PENALTY_MS,
-            MEMBER_PENALTY_MS * 2 ** Math.min(strikes - 1, 16),
-          ),
-      },
-      MAX_TRACKED_PEERS,
-    );
+    if (this.advertised.get(member)?.own !== true) {
+      const strikes = (this.penalties.get(member)?.strikes ?? 0) + 1;
+      remember(
+        this.penalties,
+        member,
+        {
+          strikes,
+          until:
+            now +
+            Math.min(
+              MAX_MEMBER_PENALTY_MS,
+              MEMBER_PENALTY_MS * 2 ** Math.min(strikes - 1, 16),
+            ),
+        },
+        MAX_TRACKED_PEERS,
+      );
+    }
     this.advertised.delete(member);
     this.gapAbandoned = true;
   }

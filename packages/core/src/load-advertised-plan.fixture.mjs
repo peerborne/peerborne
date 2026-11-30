@@ -14,6 +14,7 @@ import {
   receiveEncrypted,
   replicaOf,
   signingIdentity,
+  syntheticText,
 } from '../../../verification/fixtures.mjs';
 
 for (const method of ['log', 'info', 'debug', 'warn', 'error'])
@@ -807,4 +808,41 @@ test('a writer collecting garbage under a stream of advertise requests keeps the
   assert.ok(collectable.length >= 3);
   for (const cid of collectable)
     assert.equal(await document._holdsBlock(cid), false);
+});
+
+test('a writer whose snapshot exceeds what a load response can hash declines an advertisement with the load limit warning', async (t) => {
+  const { path, writer } = await soleWriter(t, 'yjs');
+  for (let i = 0; i < 15; i++)
+    await set(writer, 'yjs', `large${i}`, syntheticText(1_200_000, i));
+  await writer.document.snapshot();
+  const warn = console.warn;
+  const error = console.error;
+  const warnings = [];
+  const errors = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  console.error = (...args) => errors.push(args.join(' '));
+  t.after(() => {
+    console.warn = warn;
+    console.error = error;
+  });
+
+  const advertisement = await serve(
+    writer,
+    'handleSecurityAdvertiseRequestData',
+    await loadRequest(
+      writer,
+      path,
+      writer.identity,
+      createInitialLoadChallenge(),
+    ),
+  );
+
+  assert.equal(advertisement, undefined);
+  const size =
+    /carries a (\d+)-byte snapshot, over the 10485760-byte load limit/;
+  const warning = warnings.find((line) => size.test(line));
+  assert.ok(warning, warnings.join('\n'));
+  assert.ok(Number(size.exec(warning)[1]) > 16 * 1024 * 1024);
+  assert.deepEqual(errors, []);
+  assert.equal(writer.document._advertisedLoadResponseCache.size, 0);
 });

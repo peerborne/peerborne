@@ -412,9 +412,13 @@ connected writer that named the head and enforce the configured quorum, so a
 reader of a document with two or more writers, or a writer with two or more
 other writers, loads only once two of them agree. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
-A load that leaves an advertised head unknown penalizes its advertisers, and
-an unfetched change it does not reveal is not escalated again for an hour.
-Each load that leaves anything unresolved doubles the delay before the next,
+A load that returns, or whose responses fail verification, while leaving an
+advertised head unknown penalizes its advertisers, never the replica's own
+key, and an unfetched change it does not reveal is not escalated again for an
+hour. A load that fails only on transport or its deadline, such as a probe
+that times out against a writer slowed by load, penalizes nobody and retries
+after the delay. Each load that leaves anything unresolved doubles the delay
+before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
 without two advertising members, a gap that stays open waits the full
 64 minutes between loads. Only a repair resets the delay.
