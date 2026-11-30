@@ -135,14 +135,17 @@ pull request and push to `main` and uploads failing schedules and logs. The
 `nightly` suite on a schedule and on demand. It does not block pull requests.
 
 The `pr` seeds were chosen because each passed every repeated run on `main`,
-including runs under extra CPU load. Add a seed only after the same check.
+including runs under extra CPU load. Add a seed only after the same check. The
+`pr` Yjs group caps edits at 200,000 characters, which keeps it off the large
+catch-up path; the `nightly` sweep runs uncapped schedules.
 
 ## Regression repros
 
 [`repros/`](repros) holds schedules that reproduced bugs. The `pr` and
-`nightly` suites replay every repro except those listed in `skippedRepros`
-with a reason: the fix is still in an open pull request, or the schedule runs
-into a documented limitation. When such a fix merges, remove its entry. Add a
+`nightly` suites replay every repro except those listed in `skippedRepros`,
+and a seed group skips the seeds in its `skip` map. Each entry gives its
+reason: the fix is still in an open pull request, or the schedule runs into a
+documented limitation. When such a fix merges, remove its entry. Add a
 minimized schedule when a fix lands for a failure the simulation found.
 
 ## Evidence boundary

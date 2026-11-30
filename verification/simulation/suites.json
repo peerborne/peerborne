@@ -1,16 +1,5 @@
 {
   "skippedRepros": {
-    "reader-only-change-after-writer-crash.json": "Fixed by #737",
-    "writer-held-concurrent-branch-after-crash.json": "Fixed by #737",
-    "variant-editor.json": "Fixed by #737",
-    "variant-reader-loads.json": "Fixed by #737",
-    "variant-reader-novalidators.json": "Fixed by #737",
-    "burst-editor-loads.json": "Fixed by #738",
-    "burst-editor-loads-b.json": "Fixed by #738",
-    "burst-editor-loads-nocompaction.json": "Fixed by #738",
-    "burst-editor-loads-nocompaction-small.json": "Fixed by #738",
-    "burst-editor-loads-noquorum.json": "Fixed by #738",
-    "large-catchup-editor-nocompaction.json": "Fixed by #738",
     "burst-1123a.json": "Documented large catch-up limitation: loads are not configured",
     "burst-1123b-churn.json": "Documented large catch-up limitation: loads are not configured",
     "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
@@ -24,12 +13,17 @@
       "seeds": [
         {
           "name": "automerge",
-          "seeds": "2,4,5,6,8,9,10,13,14,16,17,18,20,23,24,25,27,28,30,31,33,35,42,43"
+          "seeds": "2,4,5,6,7,8,9,10,13,14,16,17,18,20,21,23,24,25,27,28,30,31,33,34,35,38,42,43,47,48,49"
         },
         {
           "name": "yjs-two-devices",
-          "seeds": "1,2,3,4,5,7,8,9,10,11,12,13,14,15,17,18,19,21,22,23,24,25,27,28,29,30,31,32,35",
-          "options": { "adapter": "yjs", "devices": 2, "maxSize": 200000 }
+          "seeds": "1..40",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2,
+            "snapshots": "founder",
+            "maxSize": 50000
+          }
         }
       ],
       "repros": true
@@ -38,16 +32,25 @@
       "jobs": 3,
       "caseTimeoutMs": 900000,
       "seeds": [
-        { "name": "automerge", "seeds": "1..240" },
+        {
+          "name": "automerge",
+          "seeds": "1..240"
+        },
         {
           "name": "automerge-long-churn",
           "seeds": "1001..1080",
-          "options": { "ops": 60, "churn": true }
+          "options": {
+            "ops": 60,
+            "churn": true
+          }
         },
         {
           "name": "yjs-two-devices",
           "seeds": "1..160",
-          "options": { "adapter": "yjs", "devices": 2 }
+          "options": {
+            "adapter": "yjs",
+            "devices": 2
+          }
         },
         {
           "name": "yjs-two-devices-long-churn",
@@ -62,7 +65,9 @@
         {
           "name": "yjs",
           "seeds": "3001..3040",
-          "options": { "adapter": "yjs" }
+          "options": {
+            "adapter": "yjs"
+          }
         }
       ],
       "repros": true

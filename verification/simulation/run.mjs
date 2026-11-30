@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -266,26 +265,34 @@ function suiteCases(name) {
   if (!suite) throw new Error(`unknown suite ${name}`);
   const offset = count('seed-offset', { min: 0 });
   const cases = [];
+  const skipped = [];
   for (const group of suite.seeds ?? [])
-    for (const seed of seedList(group.seeds).map((seed) => seed + offset))
+    for (const seed of seedList(group.seeds).map((seed) => seed + offset)) {
+      const id = `${group.name}-seed-${seed}`;
+      const reason = group.skip?.[seed];
+      if (reason) {
+        skipped.push({ id, reason });
+        continue;
+      }
       cases.push({
-        id: `${group.name}-seed-${seed}`,
+        id,
         args: ['--seeds', String(seed), ...cliArgs(group.options ?? {})],
         schedule: () => generate(seed, group.options ?? {}),
       });
-  const skipped = [];
+    }
   if (suite.repros) {
     const directory = join(here, 'repros');
     for (const file of readdirSync(directory).sort()) {
       if (!file.endsWith('.json')) continue;
+      const id = `repro-${file.replace(/\.json$/, '')}`;
       const reason = suites.skippedRepros?.[file];
       if (reason) {
-        skipped.push({ file, reason });
+        skipped.push({ id, reason });
         continue;
       }
       const path = join(directory, file);
       cases.push({
-        id: `repro-${file.replace(/\.json$/, '')}`,
+        id,
         args: ['--replay', path],
         schedule: () => JSON.parse(readFileSync(path, 'utf8')),
       });
@@ -374,8 +381,7 @@ async function suite() {
     definition.jobs ??
     Math.max(1, Math.min(4, availableParallelism() - 1));
   const timeoutMs = (definition.caseTimeoutMs ?? 900_000) * timeScale;
-  for (const { file, reason } of skipped)
-    print(`[skip] repro ${file}: ${reason}`);
+  for (const { id, reason } of skipped) print(`[skip] ${id}: ${reason}`);
   print(
     `suite ${values.suite} shard ${index}/${shards}: ${selected.length} cases, ${jobs} jobs`,
   );
@@ -437,7 +443,7 @@ async function suite() {
     );
   }
   print(
-    `\n${results.length} cases in ${Math.round(summary.ms / 1000)} s, ${failing.length} failing, ${skipped.length} repros skipped`,
+    `\n${results.length} cases in ${Math.round(summary.ms / 1000)} s, ${failing.length} failing, ${skipped.length} skipped`,
   );
   return failing.length === 0;
 }
