@@ -22,14 +22,34 @@ function createPeer(options: Partial<GossipsubOpts>, listen = false) {
     transports: [tcp()],
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
+    // Every test member dials from loopback at once.
+    connectionManager: { inboundConnectionThreshold: 100 },
     services: { identify: identify(), pubsub: gossipsub(options) },
   })
 }
 
-// Members beyond the relay's D_hi are pruned from its mesh and receive frames
-// only by answering its IHAVE gossip with IWANT.
+const config = loadConfig({ WS_LISTEN: '/ip4/127.0.0.1/tcp/0/ws', TCP_LISTEN: '/ip4/127.0.0.1/tcp/0' })
+
+it('keeps every member that grafts it in its mesh past the GossipSub default D_hi', async () => {
+  const relay = await createPeer(relayPubsubOptions(config), true)
+  const members = await Promise.all(Array.from({ length: 14 }, () => createPeer({ emitSelf: false })))
+  try {
+    relay.services.pubsub.subscribe(topic)
+    for (const member of members) {
+      member.services.pubsub.subscribe(topic)
+      await member.dial(relay.getMultiaddrs()[0])
+    }
+    await waitFor('every member to join the relay mesh', () =>
+      relay.services.pubsub.getMeshPeers(topic).length === members.length,
+    )
+  } finally {
+    await Promise.all([...members, relay].map(peer => peer.stop()))
+  }
+}, 30_000)
+
+// A member outside the relay mesh, such as one whose own mesh is full,
+// receives frames only by answering the relay's IHAVE gossip with IWANT.
 it('answers IWANT for frames that exceed one 4 MiB RPC together', async () => {
-  const config = loadConfig({ WS_LISTEN: '/ip4/127.0.0.1/tcp/0/ws', TCP_LISTEN: '/ip4/127.0.0.1/tcp/0' })
   const relay = await createPeer(relayPubsubOptions(config), true)
   const author = await createPeer({ allowPublishToZeroTopicPeers: true, emitSelf: false })
   const member = await createPeer({ D: 0, Dlo: 0, Dhi: 0, Dout: 0, emitSelf: false })
