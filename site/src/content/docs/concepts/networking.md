@@ -396,17 +396,27 @@ so changes in the tree that depend on its history stay pending and open a
 gap. If the tree alone does not fit, no reply arrives and a detected gap
 stays open; a writer's own request still names its head.
 Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
-two members advertise can trigger an authenticated V4 load. Local evidence
-(pending CRDT state or an unfetched change) or a fresh signed advertisement
-from the connected sole writer can trigger up to three loads per gap. For a
-sole-writer advertisement, the load checks the current writer roster and
-queries only the advertising peer. Other loads prefer the newest connected
-writer that named the head. All paths require `resolveLoadSecurityCommitments`
-and enforce the configured quorum. Readers cannot sign load responses.
+two members advertise can trigger an authenticated V4 load. So can local
+evidence (pending CRDT state or an unfetched change) or a fresh signed
+advertisement from the connected sole writer. A writer is the sole writer when
+the verified writer ACL holds no other writer or, on a replica that is itself a
+writer, no writer besides the replica's own key: a founder and its one
+collaborator are each other's sole writer. A sole-writer advertisement is used
+before local evidence. Its load rechecks that the writer ACL has not changed
+and still holds only that writer and the replica's own key, queries only the
+advertising peer, and accepts one valid response from that writer, since no
+other writer exists to agree with it. Adding or removing a writer invalidates
+the advertisement. Other loads prefer the newest connected writer that named
+the head and enforce the configured quorum, so a reader of a document with
+two or more writers, or a writer with two or more other writers, loads only
+once two of them agree. All paths require `resolveLoadSecurityCommitments`.
+Readers cannot sign load responses.
 A load that leaves an advertised head unknown penalizes its advertisers, and
 an unfetched change it does not reveal is not escalated again for an hour.
 Each load that leaves anything unresolved doubles the delay before the next,
-from 60 s (`loadIntervalMs`) up to 64 minutes; only a repair resets it.
+from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
+without two advertising members, a gap that stays open waits the full
+64 minutes between loads. Only a repair resets the delay.
 Closing the document aborts a load in progress.
 
 ### Configuration and status

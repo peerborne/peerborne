@@ -8171,14 +8171,25 @@ export class PeerborneDocument<
     this._beekemForkGuard?.assertAcceptsWork();
     const session = await this._captureLoadSession();
     throwIfLoadAborted(signal);
-    if (
-      soleWriter &&
-      (!this._canLoadFromSoleWriter(soleWriter) ||
+    if (soleWriter) {
+      const local = await requireSerializePublicKey(
+        this._authProvider,
+        'Initial load',
+      )(this._userPublicKey);
+      throwIfLoadAborted(signal);
+      if (
         session.bootstrap ||
-        session.authorities.length !== 1 ||
-        session.authorities[0]?.authorityId !== soleWriter.member)
-    )
-      return false;
+        !session.authorities.some(
+          ({ authorityId }) => authorityId === soleWriter.member,
+        ) ||
+        session.authorities.some(
+          ({ authorityId }) =>
+            authorityId !== soleWriter.member && authorityId !== local,
+        ) ||
+        !this._canLoadFromSoleWriter(soleWriter)
+      )
+        return false;
+    }
 
     const orderedPeers = [...shuffledPeers];
 
@@ -8233,7 +8244,9 @@ export class PeerborneDocument<
         );
       },
       documentPath: this.documentPath,
-      trustedAuthorities: session.authorities.map(({ authorityId }) => authorityId),
+      trustedAuthorities: soleWriter
+        ? [soleWriter.member]
+        : session.authorities.map(({ authorityId }) => authorityId),
       config: {
         enabled: this.swarm.config?.loadQuorumEnabled ?? true,
         k: this.swarm.config?.loadQuorumK ?? DEFAULT_LOAD_QUORUM_K,
@@ -8681,6 +8694,27 @@ export class PeerborneDocument<
     );
   }
 
+  /**
+   * Whether no other writer could corroborate `writers[index]` for this
+   * replica: it is the only writer, or the only one besides this replica's
+   * own writer key.
+   */
+  private async _isSoleWriter(
+    writers: readonly PublicKey[],
+    index: number,
+  ): Promise<boolean> {
+    if (writers.length === 1) return true;
+    if (writers.length !== 2) return false;
+    const serialize = requireSerializePublicKey(
+      this._authProvider,
+      'Sync request',
+    );
+    return (
+      (await serialize(writers[1 - index]!)) ===
+      (await serialize(this._userPublicKey))
+    );
+  }
+
   /** The verified requester's current role, or undefined if unauthenticated. */
   private async _syncRequestRole(
     request: SyncRequest,
@@ -8706,7 +8740,7 @@ export class PeerborneDocument<
         this._deserializeSignature(request.signature),
       )) === true
         ? index < writers.length
-          ? (writers.length === 1 ? 'sole-writer' : 'writer')
+          ? (await this._isSoleWriter(writers, index)) ? 'sole-writer' : 'writer'
           : 'reader'
         : undefined;
     }

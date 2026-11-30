@@ -456,6 +456,25 @@ merges the remaining changes. Every holder of that writer's key is trusted,
 and the first loaded state can be older than another device's. An explicit
 `loadQuorumQ` above 1 cannot be met by such a document.
 
+Automatic catch-up applies the same rule to a replica that is itself a writer
+and whose verified writer ACL holds exactly one other writer, such as a
+founder and its one collaborator. The replica's own devices are the only
+other voters, so any quorum it could reach includes that writer's vote and
+loads that writer's state. The trigger is a fresh sync request that the other
+writer signed and published from the PeerId it names, advertising a head the
+replica lacks; see [large catch-up](../networking/#large-catch-up). The load
+queries only that PeerId and accepts one valid response signed by that writer.
+Before it probes,
+the replica rechecks that its writer ACL has not changed since it verified the
+request, that no writer change is in progress, that the request is still
+within its 60 s freshness window, that this is not a first load, and that the
+ACL holds only that writer and the replica's own key. Challenge, tuple,
+responder, signature, frontier, manifest and snapshot checks still apply.
+Adding a third writer, or removing one, changes the ACL and invalidates the
+advertisement, so a load beside two or more other writers keeps the quorum.
+A reader of such a document, explicit `load()` calls and `open()` keep the
+quorum as well, and an explicit `loadQuorumQ` above 1 disables this fallback.
+
 `loadQuorumEnabled: false` permits one authenticated V4 response and retains
 challenge, tuple, signature, and frontier checks. Unsigned loads are rejected.
 A failed `document.open()` never creates a document. Use `document.create()`
