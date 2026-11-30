@@ -205,6 +205,7 @@ export function actorBindingScenarios(adapter) {
         tampered.lastChangeNodeCID,
         tampered.timestamp,
         tampered.compactedCount,
+        tampered.includes,
       ),
       from.identity.privateKey,
     );

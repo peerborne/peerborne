@@ -34,7 +34,11 @@ import {
 } from './remote-block-fetch.js';
 import { shouldPruneDocumentChildren } from "./policy/graph-reachability.js";
 import { shouldCompact } from './policy/maintenance.js';
-import { buildSnapshotSignaturePayload } from './snapshot-signature-payload.js';
+import {
+  MAX_SNAPSHOT_INCLUDES,
+  buildSnapshotSignaturePayload,
+  snapshotIdentity,
+} from './snapshot-signature-payload.js';
 import { canRetainGcCandidate, gcLeaseIsCurrent } from './policy/retention.js';
 import type {
   InitialLoadSession,
@@ -1023,6 +1027,7 @@ interface DocumentChangeFetchOptions<DocumentKey> {
 const MAX_SECURITY_ADVERTISE_RESPONSE_SIZE = 64 * 1024;
 
 const MAX_SNAPSHOT_COMPACTED_COUNT = 0xffffffff;
+const snapshotIds = new WeakMap<object, Promise<string>>();
 
 /** Bound ordinary encrypted snapshot/document responses before decoding. */
 export const MAX_DOCUMENT_LOAD_RESPONSE_SIZE = 10 * 1024 * 1024;
@@ -1776,7 +1781,14 @@ export class PeerborneDocument<
   // Compaction state.
   private _compactionConfig: CompactionConfig;
   private _latestSnapshot?: CRDTSnapshotNode<ChangesType>;
-  private _latestSnapshotSource?: object;
+  // The last message snapshot whose state this replica holds.
+  private _appliedSnapshotSource?: object;
+  // Identities of other snapshots whose state this replica holds, newest
+  // first, which its next snapshot lists as included.
+  private _includedSnapshots?: string[];
+  // A snapshot was applied that the latest one does not include, so a writer
+  // snapshots the merged state.
+  private _snapshotMergePending = false;
   // Changes the latest snapshot is known to cover: every held change when this
   // replica took it, or the delivered history beneath an adopted one.
   private _snapshotCovered?: Set<string>;
@@ -5041,6 +5053,7 @@ export class PeerborneDocument<
         snapshot.lastChangeNodeCID,
         snapshot.timestamp,
         snapshot.compactedCount,
+        snapshot.includes,
       );
       signature = copyUnsharedUint8Array(
         snapshot.signature,
@@ -5818,8 +5831,9 @@ export class PeerborneDocument<
     const oversized = canBound && frameBytes > RETAINED_TREE_HIGH_BYTES;
     const sizeBound = oversized && !depthBound;
     // A change the retained tree cannot carry reaches peers only through a
-    // snapshot, which catch-up replies, loads and invitations include.
-    const coverage = canBound && uncovered;
+    // snapshot, which catch-up replies, loads and invitations include. So
+    // does history that only the snapshots this replica merged cover.
+    const coverage = canBound && (uncovered || this._snapshotMergePending);
     if (
       !depthBound &&
       !sizeBound &&
@@ -6551,6 +6565,7 @@ export class PeerborneDocument<
     lastChangeNodeCID: string,
     timestamp: number,
     compactedCount: number,
+    includes?: readonly string[],
   ): Uint8Array {
     return buildSnapshotSignaturePayload(
       this.documentPath,
@@ -6558,7 +6573,41 @@ export class PeerborneDocument<
       lastChangeNodeCID,
       timestamp,
       compactedCount,
+      includes,
     );
+  }
+
+  private _snapshotId(snapshot: CRDTSnapshotNode<ChangesType>): Promise<string> {
+    let id = snapshotIds.get(snapshot);
+    if (id === undefined) {
+      try {
+        id = snapshotIdentity(
+          this._buildSnapshotSignPayload(
+            this._changesSerializer.serializeChanges(snapshot.state),
+            snapshot.lastChangeNodeCID,
+            snapshot.timestamp,
+            snapshot.compactedCount,
+            snapshot.includes,
+          ),
+        );
+      } catch (error) {
+        id = Promise.reject(error);
+      }
+      snapshotIds.set(snapshot, id);
+    }
+    return id;
+  }
+
+  /** Identities of the snapshots whose state this replica holds, newest first. */
+  private async _snapshotsHeld(): Promise<string[]> {
+    return [
+      ...new Set([
+        ...(this._latestSnapshot === undefined
+          ? []
+          : [await this._snapshotId(this._latestSnapshot)]),
+        ...(this._includedSnapshots ?? []),
+      ]),
+    ].slice(0, MAX_SNAPSHOT_INCLUDES);
   }
 
   private async _ensureCurrentUserCanWrite() {
@@ -7584,7 +7633,7 @@ export class PeerborneDocument<
                 `not retrieve the missing blocks.`,
             );
           }
-          if (requiresServedSnapshot && !this._isLatestSnapshotFrom(message)) {
+          if (requiresServedSnapshot && !this._holdsSnapshotFrom(message)) {
             console.warn(
               `[${this.documentPath}] Quorum-bound first load did not apply ` +
                 `its agreed snapshot. Recording peer as bind-failed so the ` +
@@ -7687,7 +7736,7 @@ export class PeerborneDocument<
                     : new Set([snapshotBoundaryBeforeSync]),
                 knownBeforeSync,
                 isSnapshotApplied: () =>
-                  this._isLatestSnapshotFrom(message),
+                  this._holdsSnapshotFrom(message),
               },
             )
           : await syncLoadMessage();
@@ -8750,10 +8799,21 @@ export class PeerborneDocument<
         ...(snapshot === undefined || snapshotKnown ? {} : { snapshot }),
       };
       // A reply GossipSub would drop is not sent, and does not use up the
-      // request's replay entry or the response rate limit.
-      const unsignedBytes =
+      // request's replay entry or the response rate limit. A snapshot that
+      // does not fit is left out, so a requester that lacks the tree's
+      // history sees the gap and loads the snapshot.
+      const measure = () =>
         this._syncMessageSerializer.serializeSyncMessage(message).byteLength +
         FRAME_SIGNATURE_PLACEHOLDER.length;
+      let unsignedBytes = measure();
+      if (
+        unsignedBytes > MAX_GOSSIP_SYNC_MESSAGE_BYTES &&
+        message.snapshot !== undefined &&
+        !changeKnown
+      ) {
+        delete message.snapshot;
+        unsignedBytes = measure();
+      }
       if (unsignedBytes > MAX_GOSSIP_SYNC_MESSAGE_BYTES) {
         console.warn(
           `Sync response for ${this.documentPath} exceeds the GossipSub frame limit; the requester must load the document`,
@@ -9132,6 +9192,7 @@ export class PeerborneDocument<
       const hashes = new Set(state.hashes);
       assertCheckpointChangeHistory(this.documentPath, message, hashes);
       const { snapshot, ...retainedMessage } = message;
+      if (snapshot !== undefined) await this._snapshotId(snapshot);
       const beekem = state.beekem === null ? null : new BeeKEM();
       if (beekem !== null && state.beekem !== null) {
         if (!this._kemKeyPair)
@@ -9213,6 +9274,8 @@ export class PeerborneDocument<
       this._ownBlocks = new Set(state.ownBlocks);
       this._gcCandidates = new Set(state.gcCandidates);
       this._latestSnapshot = snapshot;
+      this._includedSnapshots = [...(snapshot?.includes ?? [])];
+      this._snapshotMergePending = false;
       this._documentChangeCount = state.documentChangeCount;
       this._changesSinceSnapshot = state.changesSinceSnapshot;
       this._historyVisibility = state.historyVisibility;
@@ -10477,7 +10540,8 @@ export class PeerborneDocument<
   /**
    * CIDs a sync tree cites without their changes that this replica lacks.
    * `validate` checks and canonicalizes the tree first, as `_syncUnlocked()`
-   * will, and ignores history below a snapshot newer than the latest one.
+   * will, and ignores history below the message's snapshot, whose state this
+   * replica either holds already or applies.
    */
   private _unknownDeferredCids(
     message: CRDTSyncMessage<ChangesType>,
@@ -10485,12 +10549,9 @@ export class PeerborneDocument<
   ): string[] {
     const { changeId, changes } = message;
     if (changeId === undefined || changes === undefined) return [];
-    const boundary =
-      validate &&
-      message.snapshot !== undefined &&
-      this._supersedesLatestSnapshot(message.snapshot)
-        ? message.snapshot.lastChangeNodeCID
-        : undefined;
+    const boundary = validate
+      ? message.snapshot?.lastChangeNodeCID
+      : undefined;
     const known = boundary ? new Set(this._hashes).add(boundary) : this._hashes;
     try {
       return mergeRemoteSyncTree(
@@ -10506,7 +10567,11 @@ export class PeerborneDocument<
     }
   }
 
-  private _supersedesLatestSnapshot(
+  /**
+   * Whether a replica that cannot merge snapshots prefers `incoming` to its
+   * latest one when neither includes the other.
+   */
+  private _ordersAfterLatestSnapshot(
     incoming: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
   ): boolean {
     return (
@@ -10581,7 +10646,7 @@ export class PeerborneDocument<
             snapshotBoundaryBeforeSync === undefined
               ? undefined
               : new Set([snapshotBoundaryBeforeSync]),
-          isSnapshotApplied: () => this._isLatestSnapshotFrom(message),
+          isSnapshotApplied: () => this._holdsSnapshotFrom(message),
         },
       );
       if (!synced) {
@@ -10597,12 +10662,12 @@ export class PeerborneDocument<
     }
   }
 
-  private _isLatestSnapshotFrom(
+  private _holdsSnapshotFrom(
     message: CRDTSyncMessage<ChangesType>,
   ): boolean {
     return (
       message.snapshot !== undefined &&
-      this._latestSnapshotSource === message.snapshot
+      this._appliedSnapshotSource === message.snapshot
     );
   }
 
@@ -10874,105 +10939,148 @@ export class PeerborneDocument<
     const applyIncomingSnapshot = async (
       incoming: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
     ): Promise<void> => {
+      let incomingId: string;
+      try {
+        incomingId = await this._snapshotId(incoming);
+      } catch {
+        console.warn(
+          `Rejected snapshot for ${this.documentPath}: malformed snapshot fields`,
+        );
+        return;
+      }
       if (context === 'ordinary-sync-v1' && signingEnabled) {
         try {
           const stateBytes = this._changesSerializer.serializeChanges(incoming.state);
-          const payload = this._buildSnapshotSignPayload(stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount);
+          const payload = this._buildSnapshotSignPayload(stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount, incoming.includes);
           if (await this._verifySnapshotSignature(payload, incoming.signature)) {
             receivedSnapshotHint = await syncSnapshotHint(incoming.signature);
           }
         } catch {}
       }
-      if (this._supersedesLatestSnapshot(incoming)) {
-        // Verify the snapshot signature against the deterministic payload
-        // by trying all authorized writers.
-        // When signing is disabled, skip serialization and signature
-        // verification -- accept the snapshot unconditionally.
-        // WARNING: This means any peer can inject arbitrary snapshot state when
-        // signing is disabled. Only disable signing in trusted or development
-        // environments where all peers are known and authenticated by other means.
-        let snapshotSignatureValid = !signingEnabled || receivedSnapshotHint !== undefined;
-        if (signingEnabled && context !== 'ordinary-sync-v1') {
-          try {
-            const stateBytes = this._changesSerializer.serializeChanges(incoming.state);
-            const signPayload = this._buildSnapshotSignPayload(
-              stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount,
-            );
-            snapshotSignatureValid = await awaitLoadWork(
-              this._verifySnapshotSignature(signPayload, incoming.signature),
-              changeFetchOptions.signal,
-            );
-          } catch {
-            console.warn(
-              `Rejected snapshot for ${this.documentPath}: malformed snapshot fields`,
-            );
-          }
-        }
-        let snapshotActors:
-          | Awaited<ReturnType<typeof this._verifySnapshotActors>>
-          | undefined;
-        if (!snapshotSignatureValid) {
+      const held = await this._snapshotsHeld();
+      if (held.includes(incomingId)) {
+        this._appliedSnapshotSource = sourceSnapshot;
+        return;
+      }
+      // The latest snapshot may be the only cover of history this replica
+      // pruned, so only a snapshot that includes it replaces it. Any other
+      // state is applied as well, and a writer then snapshots the merged state.
+      const supersedes =
+        this._latestSnapshot === undefined ||
+        incoming.includes?.includes(held[0]!) === true;
+      // Verify the snapshot signature against the deterministic payload
+      // by trying all authorized writers.
+      // When signing is disabled, skip serialization and signature
+      // verification -- accept the snapshot unconditionally.
+      // WARNING: This means any peer can inject arbitrary snapshot state when
+      // signing is disabled. Only disable signing in trusted or development
+      // environments where all peers are known and authenticated by other means.
+      let snapshotSignatureValid = !signingEnabled || receivedSnapshotHint !== undefined;
+      if (signingEnabled && context !== 'ordinary-sync-v1') {
+        try {
+          const stateBytes = this._changesSerializer.serializeChanges(incoming.state);
+          const signPayload = this._buildSnapshotSignPayload(
+            stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount, incoming.includes,
+          );
+          snapshotSignatureValid = await awaitLoadWork(
+            this._verifySnapshotSignature(signPayload, incoming.signature),
+            changeFetchOptions.signal,
+          );
+        } catch {
           console.warn(
-            `Rejected snapshot for ${this.documentPath}: no authorized writer produced a valid signature`,
-          );
-        } else if (this._actorBinding() !== undefined) {
-          try {
-            snapshotActors = await awaitLoadWork(
-              this._verifySnapshotActors(incoming.state),
-              changeFetchOptions.signal,
-            );
-          } catch (error) {
-            throwIfLoadAborted(changeFetchOptions.signal);
-            snapshotSignatureValid = false;
-            console.warn(
-              `Rejected snapshot for ${this.documentPath}: its actor manifest does not bind its state`,
-            );
-          }
-          assertStillActive();
-        }
-        if (snapshotSignatureValid) {
-          // Apply the snapshot state. Use applySnapshot when available (e.g.
-          // Automerge save format differs from incremental changes), otherwise
-          // fall back to remoteChange (works for Yjs where snapshots are valid updates).
-          beginStateApplication();
-          const state = snapshotActors?.state ?? incoming.state;
-          this._document = this._crdtProvider.applySnapshot
-            ? this._crdtProvider.applySnapshot(this._document, state)
-            : this._crdtProvider.remoteChange(this._document, state);
-          if (snapshotActors !== undefined)
-            this._actorBindings.record(
-              snapshotActors.bindings,
-              await this._currentWriterAuthorities(),
-            );
-          this._latestSnapshot = incoming;
-          this._latestSnapshotSource = sourceSnapshot;
-          appliedSnapshot = true;
-          // Ensure our local document change count is at least as high as
-          // the snapshot's compactedCount. This prevents re-triggering
-          // compaction below the threshold after applying a remote snapshot.
-          this._documentChangeCount = Math.max(
-            this._documentChangeCount,
-            incoming.compactedCount,
-          );
-          this._changesSinceSnapshot = 0;
-          // Mark the snapshot boundary CID as seen so _mergeSyncTree skips
-          // it and all ancestor nodes. This prevents re-applying pre-snapshot
-          // changes (which the snapshot already covers) and avoids inflating
-          // _documentChangeCount / _changesSinceSnapshot.
-          this._snapshotCovered = undefined;
-          if (incoming.lastChangeNodeCID) {
-            this._hashes.add(incoming.lastChangeNodeCID);
-            this._snapshotCovered = collectCoveredBySnapshot(
-              message.changeId,
-              changeTreePreflight?.changes,
-              incoming.lastChangeNodeCID,
-            );
-            this._stopWaitingFor(this._snapshotCovered);
-          }
-          console.log(
-            `Applied remote snapshot for ${this.documentPath}: ${incoming.compactedCount} nodes compacted`,
+            `Rejected snapshot for ${this.documentPath}: malformed snapshot fields`,
           );
         }
+      }
+      let snapshotActors:
+        | Awaited<ReturnType<typeof this._verifySnapshotActors>>
+        | undefined;
+      if (!snapshotSignatureValid) {
+        console.warn(
+          `Rejected snapshot for ${this.documentPath}: no authorized writer produced a valid signature`,
+        );
+      } else if (this._actorBinding() !== undefined) {
+        try {
+          snapshotActors = await awaitLoadWork(
+            this._verifySnapshotActors(incoming.state),
+            changeFetchOptions.signal,
+          );
+        } catch (error) {
+          throwIfLoadAborted(changeFetchOptions.signal);
+          snapshotSignatureValid = false;
+          console.warn(
+            `Rejected snapshot for ${this.documentPath}: its actor manifest does not bind its state`,
+          );
+        }
+        assertStillActive();
+      }
+      const merge =
+        snapshotSignatureValid &&
+        !supersedes &&
+        !this._snapshotUnsupported &&
+        this._crdtProvider.getSnapshot !== undefined &&
+        (await retryLoadACLConflict(
+          () => this._writers.check(this._userPublicKey),
+          changeFetchOptions.signal,
+        )) === true;
+      assertStillActive();
+      if (snapshotSignatureValid) {
+        // Apply the snapshot state. Use applySnapshot when available (e.g.
+        // Automerge save format differs from incremental changes), otherwise
+        // fall back to remoteChange (works for Yjs where snapshots are valid updates).
+        beginStateApplication();
+        const state = snapshotActors?.state ?? incoming.state;
+        this._document = this._crdtProvider.applySnapshot
+          ? this._crdtProvider.applySnapshot(this._document, state)
+          : this._crdtProvider.remoteChange(this._document, state);
+        if (snapshotActors !== undefined)
+          this._actorBindings.record(
+            snapshotActors.bindings,
+            await this._currentWriterAuthorities(),
+          );
+        const replace =
+          supersedes || (!merge && this._ordersAfterLatestSnapshot(incoming));
+        const included = replace
+          ? [...(incoming.includes ?? []), ...held]
+          : [incomingId, ...(incoming.includes ?? []), ...held.slice(1)];
+        this._includedSnapshots = [...new Set(included)].slice(
+          0,
+          MAX_SNAPSHOT_INCLUDES,
+        );
+        if (replace) this._latestSnapshot = incoming;
+        if (merge) this._snapshotMergePending = true;
+        this._appliedSnapshotSource = sourceSnapshot;
+        appliedSnapshot = true;
+        // Ensure our local document change count is at least as high as
+        // the snapshot's compactedCount. This prevents re-triggering
+        // compaction below the threshold after applying a remote snapshot.
+        this._documentChangeCount = Math.max(
+          this._documentChangeCount,
+          incoming.compactedCount,
+        );
+        this._changesSinceSnapshot = 0;
+        // Mark the snapshot boundary CID as seen so _mergeSyncTree skips
+        // it and all ancestor nodes. This prevents re-applying pre-snapshot
+        // changes (which the snapshot already covers) and avoids inflating
+        // _documentChangeCount / _changesSinceSnapshot.
+        const previouslyCovered = replace ? undefined : this._snapshotCovered;
+        this._snapshotCovered = previouslyCovered;
+        if (incoming.lastChangeNodeCID) {
+          this._hashes.add(incoming.lastChangeNodeCID);
+          const covered = collectCoveredBySnapshot(
+            message.changeId,
+            changeTreePreflight?.changes,
+            incoming.lastChangeNodeCID,
+          );
+          this._snapshotCovered =
+            previouslyCovered === undefined
+              ? covered
+              : new Set([...previouslyCovered, ...covered]);
+          this._stopWaitingFor(covered);
+        }
+        console.log(
+          `Applied remote snapshot for ${this.documentPath}: ${incoming.compactedCount} nodes compacted`,
+        );
       }
     };
     // Apply snapshot if present and more recent than ours.
@@ -11078,6 +11186,14 @@ export class PeerborneDocument<
       assertStillActive();
       this._knownSyncSnapshots.add(receivedSnapshotHint);
       if (this._knownSyncSnapshots.size > 32) this._knownSyncSnapshots.delete(this._knownSyncSnapshots.values().next().value!);
+    }
+    if (this._snapshotMergePending) {
+      assertStillActive();
+      if (this._isStateApplicationBlocked()) {
+        this._bootstrapCompactionDeferred = true;
+      } else {
+        await this._maybeCompact(changeFetchOptions.signal);
+      }
     }
     return true;
   }
@@ -12392,11 +12508,13 @@ export class PeerborneDocument<
       MAX_SNAPSHOT_COMPACTED_COUNT,
     );
     const stateBytes = this._changesSerializer.serializeChanges(state);
+    const includes = await this._snapshotsHeld();
+    const signPayload = this._buildSnapshotSignPayload(
+      stateBytes, lastChangeNodeCID, timestamp, compactedCount, includes,
+    );
+    const id = snapshotIdentity(signPayload);
     let signature: Uint8Array;
     if (this._isSigningEnabled()) {
-      const signPayload = this._buildSnapshotSignPayload(
-        stateBytes, lastChangeNodeCID, timestamp, compactedCount,
-      );
       signature = await this._authProvider.sign(signPayload, this._userKey);
       throwIfLoadAborted(signal);
     } else {
@@ -12407,12 +12525,16 @@ export class PeerborneDocument<
       state,
       lastChangeNodeCID,
       compactedCount,
+      ...(includes.length > 0 ? { includes } : {}),
       signature,
       timestamp,
     };
+    snapshotIds.set(snapshotNode, id);
+    await id;
 
     this._latestSnapshot = snapshotNode;
-    this._latestSnapshotSource = undefined;
+    this._includedSnapshots = includes;
+    this._snapshotMergePending = false;
     this._snapshotCovered = new Set(this._hashes);
     this._changesSinceSnapshot = 0;
 

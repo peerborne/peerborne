@@ -294,6 +294,17 @@ When compaction runs:
 4. Older nodes are pruned from the in-memory sync tree when `pruneAfterSnapshot` is enabled, and always for a depth-bound snapshot
 5. Eligible pruned blocks are scheduled for deletion only when both `pruneAfterSnapshot` and `gcAfterPrune` are enabled
 
+A replica's snapshot may be the only cover of history it pruned, so a replica
+replaces its snapshot only with one that includes it. Each snapshot lists, in
+its signed metadata, up to 32 earlier snapshots whose state it includes: the
+one its writer held and those it merged, with theirs. A snapshot that does not
+include the replica's own is applied as well, and a writer then snapshots the
+merged state, which lists both. Two writers that each compacted while
+disconnected therefore exchange their snapshots through catch-up replies or
+loads, and each ends up holding a snapshot that covers both pruned histories.
+A reader cannot snapshot, so it keeps the snapshot with the higher compacted
+count and still applies the other's state.
+
 Each document also remembers the CIDs of the changes it has seen, so it does
 not apply one twice. Writers and readers bound that memory with or without
 compaction. They keep the CIDs of the retained tree, the snapshot boundary, the
