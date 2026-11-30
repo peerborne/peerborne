@@ -52,7 +52,7 @@ export function captureConsole() {
         /Sync response for (\S+) exceeds the GossipSub frame limit/.exec(line);
       if (oversized) oversizedReplies.add(oversized[1]);
       const oversizedLoad =
-        /Load response for (\S+) is \d+ bytes, over the \d+-byte load limit/.exec(
+        /Load response for (\S+) (?:is \d+ bytes|carries a \d+-byte snapshot), over the \d+-byte load limit/.exec(
           line,
         );
       if (oversizedLoad)
@@ -86,6 +86,7 @@ function measured(fn) {
 }
 
 const BUSY_UTILIZATION = 0.5;
+const LOAD_RESPONSE_LIMIT = 10 * 1024 * 1024;
 
 class Progress {
   constructor(marker) {
@@ -372,6 +373,14 @@ class Device {
     return this.doc.change((draft) => {
       draft[key] = value;
     });
+  }
+
+  stateBytes() {
+    const document = this.state();
+    if (!document) return 0;
+    return this.adapter === 'yjs'
+      ? Y.encodeStateAsUpdate(document).byteLength
+      : A.save(document).byteLength;
   }
 
   heads() {
@@ -1400,6 +1409,15 @@ export class Simulation {
           id: 'L-reader-held-frames',
           detail: this.divergenceReport(),
         });
+      } else if (this.onlyHeldFrames({ writers: true })) {
+        const before = this.divergenceReport();
+        if (await this.repairProbe())
+          result.known.push({ id: 'L-writer-held-frames', detail: before });
+        else
+          result.failures.push({
+            kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:permanent`,
+            detail: `${before} || after probe: ${this.divergenceReport()}`,
+          });
       } else if (
         !this.schedule.config.loads &&
         oversizedReplies.has(this.path)
@@ -1503,6 +1521,12 @@ export class Simulation {
   }
 
   onlyReaderHeldFrames() {
+    return this.onlyHeldFrames({ writers: false });
+  }
+
+  // Every key some member lacks is an edit its crash-restored author lacks
+  // and no member held when the author crashed, or one only readers held.
+  onlyHeldFrames({ writers }) {
     const members = this.members().filter((device) => device.doc);
     const all = new Set(members.flatMap((device) => device.keys()));
     let lacking = false;
@@ -1512,7 +1536,8 @@ export class Simulation {
         return false;
       if (holders.length === members.length) continue;
       lacking = true;
-      if (holders.some((device) => device.role !== 'reader')) return false;
+      if (!writers && holders.some((device) => device.role !== 'reader'))
+        return false;
       const entry = this.expected.get(key);
       const author = entry
         ? entry.readerHeld && entry.device
@@ -1634,6 +1659,11 @@ export class Simulation {
       (device) => new Set(device.keys()).size < all.size,
     );
     const refusals = oversizedLoads.get(this.path) ?? [];
+    // A member whose state exceeds the limit cannot serve a load, whether or
+    // not its responder warned with the size.
+    const oversized = members.some(
+      (device) => device.stateBytes() > LOAD_RESPONSE_LIMIT,
+    );
     return (
       behind.length > 0 &&
       behind.every(({ doc }) => {
@@ -1641,7 +1671,8 @@ export class Simulation {
         return (
           last !== undefined &&
           last.outcome !== 'loaded' &&
-          refusals.some((at) => at <= last.at && at >= last.at - 300_000)
+          (oversized ||
+            refusals.some((at) => at <= last.at && at >= last.at - 300_000))
         );
       })
     );
