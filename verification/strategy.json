@@ -642,7 +642,7 @@
       "evidence": ["examples/password-manager/src/document-checkpoint.test.ts"]
     },
     {
-      "boundary": "Seeded randomized schedules of real Automerge and Yjs documents with up to three replicas over a simulated transport, with loss, partitions, crashes, compaction and membership changes; randomized testing, not proof",
+      "boundary": "Seeded randomized schedules of real Automerge and Yjs documents with up to three current members over a simulated transport, with loss, partitions, crashes, compaction and membership changes; randomized testing, not proof",
       "evidence": [
         "verification/simulation/README.md",
         "verification/simulation/suites.json",

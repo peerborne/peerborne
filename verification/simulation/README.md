@@ -135,24 +135,27 @@ pull request and push to `main` and uploads failing schedules and logs. The
 `nightly` suite on a schedule and on demand. It does not block pull requests.
 
 The `pr` seeds were chosen because each passed every repeated run on `main`,
-including runs under extra CPU load. Add a seed only after the same check. The
-`pr` Yjs group caps edits at 200,000 characters, which keeps it off the large
-catch-up path; the `nightly` sweep runs uncapped schedules.
+including runs under extra CPU load. Add a seed only after the same check. In
+the `pr` Yjs group only the founder snapshots and edits are capped at 50,000
+characters, which keeps it away from divergent two-device snapshots and large
+catch-up; the `nightly` sweep runs full schedules.
 
 ## Regression repros
 
 [`repros/`](repros) holds schedules that reproduced bugs. The `pr` and
 `nightly` suites replay every repro except those listed in `skippedRepros`,
 and a seed group skips the seeds in its `skip` map. Each entry gives its
-reason: the fix is still in an open pull request, or the schedule runs into a
-documented limitation. When such a fix merges, remove its entry. Add a
-minimized schedule when a fix lands for a failure the simulation found.
+reason: the fix is still in an open pull request, the failure is an open bug,
+or the schedule runs into a documented limitation. When a fix merges, remove
+its entry. Add a minimized schedule when a fix lands for a failure the
+simulation found. A repro's config can set `editDuringAcceptance`, which makes
+the founder edit right after each invitation's `beforeAcceptance` checkpoint.
 
 ## Evidence boundary
 
 The stand-in transport has no GossipSub mesh, scoring, IHAVE/IWANT, peer
 exchange, relay or backpressure, and delivers in one process. Schedules use at
-most three replicas, the default document mode, and the Automerge and Yjs
-adapters; Loro, coordinated documents, browser storage, malicious peers and
+most three current members plus removed collaborators, the default document
+mode, and the Automerge and Yjs adapters; Loro, coordinated documents, browser storage, malicious peers and
 larger groups are outside this evidence. Real-network behavior is covered by
 the relay-backed suites described in the [feature audit](../../docs/feature-audit.md).
