@@ -141,7 +141,6 @@ async function peer(relayAddress, keys = {}) {
     pubsubDocumentPrefix: DEFAULT_DOCUMENT_TOPIC_PREFIX,
     enableTopicValidators: true,
     loadQuorumEnabled: false,
-    loadQuorumTimeoutMs: 30_000,
   });
   await swarm.connect([relayAddress]);
   let circuit;
@@ -275,6 +274,65 @@ test('automerge: a founder reopened from its latest checkpoint holds the edit it
     () => get(joined, 'after') === 2,
   );
   assert.deepEqual(contents(restored), contents(joined));
+});
+
+test('automerge: a second checkpoint slower than the load deadline still completes the acceptance', async (t) => {
+  const path = `/invitation-checkpoint/slow-${crypto.randomUUID()}`;
+  const join = await network(t, path);
+  const founder = await join();
+  const member = await join();
+  const document = await founded(founder, path);
+  const saved = [];
+  const offer = await document.createInvitation({
+    role: 'reader',
+    rendezvous: [founder.circuit],
+    beforeAcceptance: async () => {
+      if (saved.length === 1) await delay(6_500);
+      saved.push(await document.exportPlaintextCheckpoint());
+      if (saved.length === 1) await set(document, 'unsaved', 1);
+    },
+  });
+  const joined = await member.swarm.acceptInvitation(offer, member.kem);
+  assert.equal(saved.length, 2);
+  assert.equal(get(joined, 'unsaved'), 1);
+
+  const [, restored] = await reopen(join, founder, path, saved.at(-1));
+  assert.equal(get(restored, 'unsaved'), 1);
+  await set(restored, 'after', 2);
+  await until(
+    'the reader receives a later edit',
+    () => get(joined, 'after') === 2,
+  );
+  assert.deepEqual(contents(restored), contents(joined));
+});
+
+test('automerge: a declined catch-up fails the acceptance, and the recipient completes it by retrying', async (t) => {
+  const path = `/invitation-checkpoint/declined-${crypto.randomUUID()}`;
+  const join = await network(t, path);
+  const founder = await join();
+  const member = await join();
+  const document = await founded(founder, path);
+  const saved = [];
+  let failures = 1;
+  const offer = await document.createInvitation({
+    role: 'reader',
+    rendezvous: [founder.circuit],
+    beforeAcceptance: async () => {
+      if (saved.length === 1 && failures-- > 0)
+        throw new Error('Checkpoint storage is unavailable');
+      saved.push(await document.exportPlaintextCheckpoint());
+      if (saved.length === 1) await set(document, 'unsaved', 1);
+    },
+  });
+  await assert.rejects(member.swarm.acceptInvitation(offer, member.kem));
+  assert.equal(member.swarm.hasLocalDocument(path), false);
+  assert.equal(saved.length, 1);
+
+  const joined = await member.swarm.acceptInvitation(offer, member.kem);
+  assert.equal(saved.length, 2);
+  assert.equal(get(joined, 'unsaved'), 1);
+  const [, restored] = await reopen(join, founder, path, saved.at(-1));
+  assert.equal(get(restored, 'unsaved'), 1);
 });
 
 test('automerge: an edit made while the new reader catches up returns to a reopened founder from the reader', async (t) => {

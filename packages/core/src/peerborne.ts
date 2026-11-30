@@ -154,8 +154,9 @@ export interface CreateInvitationOptions {
    *
    * It runs again before the founder answers the claimant's catch-up when the
    * document changed after its last run, so every change the claimant
-   * receives outside a published frame is in a stored checkpoint. A rejection
-   * or timeout then declines that catch-up.
+   * receives outside a published frame is in a stored checkpoint. The
+   * catch-up waits up to 10 seconds for it; a rejection or timeout declines
+   * that catch-up, and the claimant's exact retry runs it again.
    *
    * It must settle within 10 seconds and before the offer expires. A rejection
    * or timeout withholds the acceptance; the claimant's exact retry runs it
@@ -1237,9 +1238,12 @@ export class Peerborne<
             console.warn(`Shared doc-load handler: ${reason}, dropping`);
             return [];
           }
+          // A catch-up can also wait for the founder checkpoint callback.
           await runSharedProtocolHandlerPhase(
             stream,
-            requestTimeoutMs,
+            invitationCatchUp
+              ? requestTimeoutMs + INVITATION_BEFORE_ACCEPTANCE_TIMEOUT_MS
+              : requestTimeoutMs,
             'doc-load',
             async (admission) => {
               const doc = this._documentRegistry.get(request.documentId);

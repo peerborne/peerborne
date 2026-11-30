@@ -97,10 +97,14 @@ changed after `beforeAcceptance` last ran, the founder runs it again before it
 answers, so every change the recipient receives outside a published frame is
 in a stored checkpoint. Otherwise a founder that edited during the acceptance
 and then restored its checkpoint would lack an edit the recipient shows, and a
-reader cannot return a change it did not receive as a frame. A rejection or
-timeout of this run declines the catch-up, and the recipient's acceptance
-fails. Only the founder process that produced the acceptance answers its
-catch-up, until 60 seconds after the offer expires.
+reader cannot return a change it did not receive as a frame. The founder
+waits up to 10 seconds for this run before it answers. A rejection or timeout
+declines the catch-up, and `acceptInvitation()` rejects; calling it again with
+the same offer from the same recipient process retries the catch-up until the
+offer expires. Only the founder process that produced the acceptance answers
+its catch-up, until 60 seconds after the offer expires. The callback can
+therefore run more than once per invitation, so it should only store a
+checkpoint.
 
 `beforeAcceptance` must settle within 10 seconds and before the offer expires.
 A rejection or timeout withholds the acceptance. The recipient's retry from the

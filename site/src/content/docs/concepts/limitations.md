@@ -119,10 +119,14 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
   collaborator. Note stores its checkpoint in the callback. The founder runs
   the callback again before it answers the claimant's catch-up if the
   document changed since its last run, so the claimant never holds a change
-  outside a frame that the stored checkpoint lacks. A rejection or timeout of
-  that run declines the catch-up and fails the claimant's acceptance. A founder
-  answers a catch-up only from the process that produced the acceptance, and
-  only until 60 seconds after the offer expires.
+  outside a frame that the stored checkpoint lacks. The catch-up waits up to
+  10 seconds for that run on top of the load request deadline, 5 seconds by
+  default. A rejection or timeout declines the catch-up and fails the
+  claimant's acceptance, which is not retried automatically; the claimant's
+  exact retry from the same process runs the callback again and can complete
+  it until the offer expires. A founder answers a catch-up only from the
+  process that produced the acceptance, and only until 60 seconds after the
+  offer expires.
 - **A failed acceptance holds the collaborator slot until its offer expires.**
   A `beforeAcceptance` rejection or 10-second timeout, a signing failure, or a
   removal that races the acceptance withholds it. The claimant's exact retry
