@@ -42,7 +42,8 @@ and the old link cannot be claimed again.
 
 Both editors' typing is merged. Unsaved text in one browser is rebased onto
 edits that arrive from the other, and the cursor stays with the surrounding
-characters. The status line shows whether the relay is connected, how many
+characters. While an input method is composing text, arriving edits are merged
+when the composition ends. The status line shows whether the relay is connected, how many
 peers are online and whether a local edit failed to reach them. Closing the tab
 while **Saving…** is shown asks for confirmation; a pending edit is written
 first when the page is hidden.

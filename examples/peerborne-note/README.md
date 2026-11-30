@@ -29,8 +29,9 @@ and backup across devices remain separate work.
 
 Two editors can type at the same time. Each edit is applied relative to the
 note version the text area was last synchronized with, and edits that arrive
-while you type are merged into the text area without moving your cursor. The
-status line shows the relay connection, online peers, and edits that did not
+while you type are merged into the text area without moving your cursor. While
+an input method is composing text, arriving edits are merged when the
+composition ends. The status line shows the relay connection, online peers, and edits that did not
 reach a peer. Leaving the page with unsaved text asks for confirmation.
 
 The founding browser lists its collaborator's fingerprint and can remove the

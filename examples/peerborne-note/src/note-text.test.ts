@@ -12,11 +12,14 @@ import {
 } from '@automerge/automerge';
 import {
   applyTextEdit,
+  carryEdit,
   noteVersion,
   rebaseText,
   sameHeads,
+  textSplices,
   type NoteData,
   type NoteVersion,
+  type TextSplice,
 } from './note-text.js';
 
 function edit(
@@ -194,5 +197,217 @@ test('concurrent random edits converge and keep both sides inserted text', () =>
       rebased.body.slice(0, rebased.selection!.start).endsWith(localInsert),
     ).toBe(true);
     expect(merge(remoteEdited, committed).body).toBe(rebased.body);
+  }
+});
+
+function applySplices(text: string, splices: readonly TextSplice[]): string {
+  let result = text;
+  for (const splice of [...splices].reverse())
+    result =
+      result.slice(0, splice.index) +
+      splice.insert +
+      result.slice(splice.index + splice.remove);
+  return result;
+}
+
+function codePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+function editDistance(previous: string, next: string): number {
+  const before = Array.from(previous);
+  const after = Array.from(next);
+  let common = after.map(() => 0).concat(0);
+  for (const character of before) {
+    const row = [0];
+    for (const [index, other] of after.entries())
+      row.push(
+        character === other
+          ? common[index] + 1
+          : Math.max(common[index + 1], row[index]),
+      );
+    common = row;
+  }
+  return before.length + after.length - 2 * common[after.length];
+}
+
+function splitsSurrogatePair(text: string, index: number): boolean {
+  const before = text.charCodeAt(index - 1);
+  const after = text.charCodeAt(index);
+  return (
+    before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+  );
+}
+
+function randomText(next: () => number, length: number): string {
+  const alphabet = ['a', 'b', 'c', '😀', '😁', '\n'];
+  return Array.from(
+    { length: Math.floor(next() * (length + 1)) },
+    () => alphabet[Math.floor(next() * alphabet.length)],
+  ).join('');
+}
+
+test('splices turn one text into another with the fewest inserted and deleted characters', () => {
+  const next = random(29);
+  for (let round = 0; round < 500; round++) {
+    const previous = randomText(next, 14);
+    const edited = randomText(next, 14);
+    const { local, base } = pair(previous);
+
+    const splices = textSplices(previous, edited);
+
+    expect(applySplices(previous, splices)).toBe(edited);
+    expect(commit(local, base, edited).body).toBe(edited);
+    expect(
+      splices.reduce(
+        (total, splice) =>
+          total +
+          codePoints(
+            previous.slice(splice.index, splice.index + splice.remove),
+          ) +
+          codePoints(splice.insert),
+        0,
+      ),
+    ).toBe(editDistance(previous, edited));
+    for (const [position, splice] of splices.entries()) {
+      expect(splitsSurrogatePair(previous, splice.index)).toBe(false);
+      expect(splitsSurrogatePair(previous, splice.index + splice.remove)).toBe(
+        false,
+      );
+      expect(splice.remove + splice.insert.length).toBeGreaterThan(0);
+      if (position > 0) {
+        const before = splices[position - 1];
+        expect(splice.index).toBeGreaterThan(before.index + before.remove);
+      }
+    }
+  }
+});
+
+test('splices replace the changed range at once when a shortest edit is too long to find', () => {
+  const previous = `${'a'.repeat(2_000)}Z${'b'.repeat(2_000)}`;
+  const edited = `${'b'.repeat(2_000)}Z${'a'.repeat(2_000)}`;
+
+  expect(textSplices(previous, edited)).toEqual([
+    { index: 0, remove: previous.length, insert: edited },
+  ]);
+});
+
+test('edits next to emoji keep surrogate pairs whole in the note', () => {
+  for (const [previous, edited] of [
+    ['😀', '😁😀'],
+    ['x😀y', 'x😁y'],
+    ['😀😀', '😀😁😀'],
+  ]) {
+    const { local, base } = pair(previous);
+
+    expect(commit(local, base, edited).body).toBe(edited);
+  }
+});
+
+test('separate local edits keep a concurrent remote edit between them', () => {
+  const { local, remote, base } = pair('one two three');
+  const remoteEdited = edit(remote, 4, 4);
+
+  const committed = commit(local, base, 'ONE two three!');
+
+  expect(merge(committed, remoteEdited).body).toBe('ONE three!');
+});
+
+test('stale text deletes only the characters it lacks', () => {
+  const body = 'BASE-LINE-'.repeat(3);
+  const { local, remote } = pair(body);
+  const remoteEdited = edit(remote, 0, 0, 'REMOTE-EDIT');
+  const live = merge(local, remoteEdited);
+
+  const replaced = commit(live, noteVersion(live), `${body}!`);
+  const concurrent = edit(remoteEdited, 'REMOTE-EDIT'.length + 4, 1, '_');
+
+  expect(merge(replaced, concurrent).body).toBe(
+    `${body.slice(0, 4)}_${body.slice(5)}!`,
+  );
+});
+
+test('carries a keystroke on text the editor has not redrawn onto the rebased text', () => {
+  const initial = `Founder ${'x'.repeat(30)}`;
+  const shown = `aaa${initial}`;
+
+  expect(
+    carryEdit(shown, `aaaa${initial}`, `${shown} Remote`, {
+      start: 4,
+      end: 4,
+    }),
+  ).toEqual({
+    body: `aaaa${initial} Remote`,
+    selection: { start: 4, end: 4 },
+  });
+});
+
+test('adopts the edited text when the editor shows the current text', () => {
+  expect(carryEdit('abc', 'abXc', 'abc', { start: 3, end: 3 })).toEqual({
+    body: 'abXc',
+    selection: { start: 3, end: 3 },
+  });
+});
+
+test('moves the selection onto the rebased text when nothing was typed', () => {
+  expect(
+    carryEdit('hello world', 'hello world', '>> hello rld', {
+      start: 11,
+      end: 11,
+    }),
+  ).toEqual({ body: '>> hello rld', selection: { start: 12, end: 12 } });
+});
+
+test('a keystroke made before rebased text is drawn saves both editors text', () => {
+  const initial = `Founder ${'x'.repeat(30)}`;
+  const { local, remote, base } = pair(initial);
+  const remoteEdited = edit(remote, initial.length, 0, ' Remote');
+  const typed = `aaa${initial}`;
+  const live = merge(local, remoteEdited);
+
+  const rebased = rebaseText(live, base, typed, { start: 3, end: 3 });
+  const carried = carryEdit(typed, `aaaa${initial}`, rebased.body, {
+    start: 4,
+    end: 4,
+  });
+  const committed = commit(live, rebased.note, carried.body);
+
+  expect(carried.selection).toEqual({ start: 4, end: 4 });
+  expect(merge(remoteEdited, committed).body).toBe(`aaaa${initial} Remote`);
+});
+
+test('random edits carried onto rebased text keep both sides inserted text', () => {
+  const next = random(23);
+  for (let round = 0; round < 200; round++) {
+    const shown = Array.from({ length: Math.floor(next() * 12) }, () =>
+      String.fromCharCode(97 + Math.floor(next() * 3)),
+    ).join('');
+    const remoteIndex = Math.floor(next() * (shown.length + 1));
+    const remoteInsert = `<R${round}>`;
+    const body =
+      shown.slice(0, remoteIndex) +
+      remoteInsert +
+      shown.slice(
+        remoteIndex + Math.floor(next() * (shown.length - remoteIndex + 1)),
+      );
+    const localIndex = Math.floor(next() * (shown.length + 1));
+    const localRemove = Math.floor(next() * (shown.length - localIndex + 1));
+    const localInsert = `<L${round}>`;
+    const edited =
+      shown.slice(0, localIndex) +
+      localInsert +
+      shown.slice(localIndex + localRemove);
+    const caret = localIndex + localInsert.length;
+
+    const carried = carryEdit(shown, edited, body, {
+      start: caret,
+      end: caret,
+    });
+
+    expect(carried.body).toContain(localInsert);
+    expect(carried.body).toContain(remoteInsert);
+    expect(
+      carried.body.slice(0, carried.selection!.start).endsWith(localInsert),
+    ).toBe(true);
   }
 });
