@@ -1,0 +1,42 @@
+{
+  "seed": 5014,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "off",
+    "gc": false,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 4,
+    "snapshotInterval": 6,
+    "churn": false,
+    "inviteRole": "reader"
+  },
+  "ops": [
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_unsaved",
+      "size": 0,
+      "seed": 2
+    },
+    {
+      "op": "wait",
+      "ms": 500
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": true,
+      "kind": "plaintext"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_after",
+      "size": 0,
+      "seed": 3
+    }
+  ]
+}

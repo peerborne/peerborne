@@ -1,0 +1,65 @@
+{
+  "seed": 7002,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "founder",
+    "gc": false,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 2,
+    "snapshotInterval": 4,
+    "churn": false,
+    "late": false,
+    "inviteRole": "reader"
+  },
+  "ops": [
+    {
+      "op": "partition",
+      "groups": [["F"], ["C"]]
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_big1",
+      "size": 1100000,
+      "seed": 11
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_big2",
+      "size": 1100000,
+      "seed": 12
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_big3",
+      "size": 1100000,
+      "seed": 13
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_s1",
+      "size": 0,
+      "seed": 14
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_s2",
+      "size": 0,
+      "seed": 15
+    },
+    {
+      "op": "snapshot",
+      "replica": "F"
+    },
+    {
+      "op": "heal"
+    }
+  ]
+}

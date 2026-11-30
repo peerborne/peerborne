@@ -1,0 +1,41 @@
+{
+  "seed": 6012,
+  "config": {
+    "adapter": "yjs",
+    "founderDevices": 2,
+    "compactionMode": "off",
+    "gc": false,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 4,
+    "snapshotInterval": 6,
+    "churn": false
+  },
+  "ops": [
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_unsaved",
+      "size": 0,
+      "seed": 2
+    },
+    {
+      "op": "wait",
+      "ms": 500
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": true,
+      "kind": "plaintext"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_after",
+      "size": 0,
+      "seed": 3
+    }
+  ]
+}
