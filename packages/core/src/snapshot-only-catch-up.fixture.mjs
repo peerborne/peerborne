@@ -283,8 +283,10 @@ for (const adapter of ['yjs', 'automerge'])
     await until('F records its load from F2', () =>
       f.events.some((event) => loaded(event) && event.peer === peerOf(f2)),
     );
-    await until('the collaborator records its load from F2', () =>
-      e.events.some((event) => loaded(event) && event.peer === peerOf(f2)),
+    // The collaborator's only other writer is the founder, so it may load
+    // from whichever peer serves the founder's state.
+    await until('the collaborator records its load', () =>
+      e.events.some(loaded),
     );
     await until('F closes its gap', () => !f.document.antiEntropyStatus.gap);
   });
