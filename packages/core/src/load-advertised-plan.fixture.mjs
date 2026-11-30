@@ -498,7 +498,9 @@ test('a doc-load during an ACL merge waits for it and does not serve the plan ad
   const merge = acl.merge.bind(acl);
   let release;
   const gate = new Promise((resolve) => (release = resolve));
+  let merging = false;
   acl.merge = async (changes) => {
+    merging = true;
     await gate;
     return merge(changes);
   };
@@ -514,20 +516,14 @@ test('a doc-load during an ACL merge waits for it and does not serve the plan ad
   });
 
   const applying = receiveEncrypted(writer, removal);
-  for (
-    let i = 0;
-    i < 1_000 && writer.document._readerMutationsInFlight === 0;
-    i++
-  )
-    await delay(1);
-  assert.equal(writer.document._readerMutationsInFlight, 1);
-  const served = await servedDigest(
-    writer,
-    path,
-    'handleLoadRequestData',
-    asked,
-  );
-  release();
+  let served;
+  try {
+    for (let i = 0; i < 1_000 && !merging; i++) await delay(1);
+    assert.equal(merging, true);
+    served = await servedDigest(writer, path, 'handleLoadRequestData', asked);
+  } finally {
+    release();
+  }
   assert.equal(await applying, true);
 
   assert.notEqual(served, undefined);
@@ -634,35 +630,38 @@ test('a requester with advertisements in preparation is declined another', async
       await request(readers[0]),
     ),
   );
-  for (
-    let i = 0;
-    i < 1_000 &&
-    writer.document._advertisedLoadResponseCache?.preparing !==
-      MAX_RESPONSES_PER_SIGNER;
-    i++
-  )
-    await delay(1);
+  try {
+    for (
+      let i = 0;
+      i < 1_000 &&
+      writer.document._advertisedLoadResponseCache?.preparing !==
+        MAX_RESPONSES_PER_SIGNER;
+      i++
+    )
+      await delay(1);
 
-  assert.equal(
-    await serve(
-      writer,
-      'handleSecurityAdvertiseRequestData',
-      await request(readers[0]),
-    ),
-    undefined,
-  );
-  assert.notEqual(
-    await Promise.race([
-      serve(
+    assert.equal(
+      await serve(
         writer,
         'handleSecurityAdvertiseRequestData',
-        await request(readers[1]),
+        await request(readers[0]),
       ),
-      delay(50).then(() => 'pending'),
-    ]),
-    undefined,
-  );
-  release();
+      undefined,
+    );
+    assert.notEqual(
+      await Promise.race([
+        serve(
+          writer,
+          'handleSecurityAdvertiseRequestData',
+          await request(readers[1]),
+        ),
+        delay(50).then(() => 'pending'),
+      ]),
+      undefined,
+    );
+  } finally {
+    release();
+  }
   for (const advertisement of await Promise.all(preparing))
     assert.notEqual(advertisement, undefined);
 });
@@ -687,10 +686,17 @@ test('an advertisement still being prepared when the document closes retains not
     'handleSecurityAdvertiseRequestData',
     await request(readers[0]),
   ).catch(() => undefined);
-  await pausedPromise;
-  const responses = writer.document._advertisedLoadResponseCache;
-  await writer.document.close();
-  release();
+  let responses;
+  try {
+    assert.equal(
+      await Promise.race([pausedPromise, delay(5_000).then(() => 'timeout')]),
+      undefined,
+    );
+    responses = writer.document._advertisedLoadResponseCache;
+    await writer.document.close();
+  } finally {
+    release();
+  }
   await advertising;
 
   assert.equal(responses.size, 0);

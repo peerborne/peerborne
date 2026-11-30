@@ -445,21 +445,34 @@ available. Distinct compromised authorities can still collude; independent
 trust configuration is essential.
 
 A responder serves a loader the response it advertised to it. When it answers
-a security advertisement, it captures its tree and snapshot as soon as the
-state transition it is applying finishes, ahead of the frames still queued,
-signs the full load response for that request, and keeps it for 30 s. A
-snapshot-load or doc-load that repeats the same signed request, with the same
-challenge and signature, receives exactly that response, so edits the
-responder applies in between do not make it serve a digest other than the one
-it advertised; live sync delivers them after the load. Another requester,
-another challenge, an expired response, or any reader or writer ACL change
-since the capture gets a freshly captured response instead. A document keeps
-at most 16 such responses and 32 MiB of them, evicting the oldest first, and
-block GC keeps every block they name. Before sending any load response or
-advertisement, the responder rechecks the requester against its current
-reader and writer ACLs without waiting for queued frames, and sends nothing
-if the requester lost access or a retained response's ACLs changed while it
-was being sent.
+a security advertisement, it captures its tree, snapshot and keychain as soon
+as the state transition it is applying finishes, ahead of the frames still
+queued, signs the full load response for that request, and keeps it for
+30 s. A snapshot-load or doc-load that repeats the same signed request, with
+the same challenge and signature, receives exactly that response, so edits
+the responder applies in between do not make it serve a digest other than
+the one it advertised; live sync delivers them after the load.
+
+A retained response is served only while the responder's applied reader and
+writer ACLs, history visibility, invitation epoch and local revocations are
+those it was captured under, and while the application still resolves the
+same security commitments. Another requester, another challenge, an expired
+response or any of those changes gets a freshly captured response instead. A
+lookup that finds an ACL change in flight waits for the running state
+transition to finish first. Each requesting key may have two responses in
+preparation and two retained per document, and evicts its own oldest first;
+a further advertise request from that key is declined while two are in
+preparation. A document keeps at most 16 responses, and one byte budget of
+64 MiB per node counts every document's retained responses and the estimated
+size of those in preparation, evicting the oldest retained responses first.
+Block GC keeps the blocks that retained responses and responses in
+preparation name, and keeps collecting every other block.
+
+Before sending any load response or advertisement, the responder rechecks the
+requester against the reader and writer ACLs it has applied, without waiting
+for queued frames, so a removal that has arrived but is still queued does not
+stop that response. It sends nothing if the requester lost access, or if a
+retained response's ACLs changed while it was being sent.
 
 When the trusted writer set captured for a load has exactly one authority, no
 second authority can agree, so the default quorum could never pass for a

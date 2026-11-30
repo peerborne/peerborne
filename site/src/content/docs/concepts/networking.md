@@ -432,9 +432,10 @@ snapshot.
 A responder captures the state it serves a load as soon as the frame it is
 applying finishes, ahead of the frames queued behind it, serves the response
 it captured when it advertised that state, and rechecks the requester's
-access just before sending without waiting for the queue. Neither edits nor
-a burst of incoming frames between the advertisement and the load make the
-load fail or wait for the whole burst; see
+access against its applied ACLs just before sending, without waiting for the
+queue. In-process fixtures show that edits between the advertisement and the
+load do not make the load fail, and that a burst of frames slower to apply
+than the 5 s deadline does not delay it past the frame being applied; see
 [initial-load quorum](../security/#initial-load-quorum).
 
 A load response carries the snapshot and the retained tree in one encrypted
