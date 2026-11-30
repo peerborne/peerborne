@@ -53,7 +53,12 @@ A tip that cannot be carried is not cross-linked. This happens when its
 history does not fit, after a checkpoint restore, which does not keep that
 history, or when a change is recorded only once a later message delivers its
 dependency. A writer then takes a snapshot after its change, and catch-up
-replies, loads and invitations convey the tip through that snapshot.
+replies, loads and invitations convey the tip through that snapshot. A member
+can hold every head such a writer names and still lack the tip, for example
+when a Yjs writer restored a checkpoint and its later edits, under a new
+client, do not depend on it. When a catch-up reply cannot carry the snapshot,
+the writer's [load notice](../networking/#large-catch-up) tells the member
+whether it lacks some of the writer's state, and the member loads.
 
 Before a replica answers a load or builds an invitation bootstrap, it checks
 that it stores every block its tree cites without the change above its latest

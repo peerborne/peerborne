@@ -167,9 +167,11 @@ half:
   because the snapshot already holds the edit.
 
 A `requestSync()` reply that does not fit GossipSub, usually because of its
-snapshot, is not sent and does not use up the request or the response rate
-limit. The responder logs a warning, and the requester loads the document
-instead; see [large catch-up](#large-catch-up).
+snapshot, is not sent and does not use up the response rate limit. The
+responder logs a warning and, when the reply needed a snapshot the requester
+lacks, publishes a small signed load notice instead, so a requester that lacks
+some of the writer's state loads the document; see
+[large catch-up](#large-catch-up).
 
 ### IP colocation scoring
 
@@ -318,6 +320,8 @@ updates without an application call. It sends the signed sync request that
 - when a frame names a change that cannot be fetched;
 - when a verified member's request names, as its own head, a change this
   replica does not hold;
+- when a current writer's [load notice](#large-catch-up) shows that this
+  replica lacks some of the writer's state;
 - 1 to 2 s after a frame adds a change this replica did not hold, so the
   change's author sees a member's request that names it even when the frame
   reached members only through a relay; changes applied before the request
@@ -388,37 +392,88 @@ topic, so one request repairs every replica that is behind in the same way.
 ### Large catch-up
 
 A reply carries the responder's retained tree and, when the requester lacks
-it, the snapshot. If that does not fit a GossipSub frame, no reply arrives
-and a detected gap stays open; a writer's own request still names its head.
+it, the snapshot. When a reply that carries the snapshot does not fit a
+GossipSub frame, the writer answers the request with a load notice instead.
+The notice names the request, the writer's PeerId and the snapshot, and, when
+the CRDT provider can encode one in 16 KiB, the writer's state version:
+Automerge heads, a Loro version vector, or a Yjs state vector with its delete
+set. It is signed by the writer, encrypted under the document key like a
+frame, and at most 32 KiB; a notice that does not fit with the version, as
+with very long keys, is sent without it. A writer sends one notice per
+request, at most one every 2 s to each requesting peer, and at most four every
+2 s in all.
+
+The snapshot can be the only cover of a change. A Yjs writer that restores a
+checkpoint writes under a new client, so its later edits do not depend on its
+own earlier changes that no member received. Once compaction prunes those
+changes from its tree, a member can hold every head the writer names and
+still lack them, and only the snapshot carries them. The notice is how that
+member learns it.
+
+A requester accepts a notice only from the GossipSub publisher it names, only
+within 60 s of one of its own eight latest requests, once per writer and
+request, and only when a current writer's signature verifies. One writer's
+notice is checked at most once per `peerCooldownMs`, and the checks share the
+advertisement budget. Topic validators, which also run on peers that only
+relay the notice, verify every notice that names a current writer's key, as
+they do requests, and reject a forged one, so GossipSub penalizes its sender.
+
+A requester whose document already covers the noticed version loads nothing.
+It remembers that writer's notice for that state and answers the writer's
+next one without verifying it, but it does not list the snapshot as known:
+nothing binds the snapshot a notice names to the writer that signed it, so
+another writer could otherwise stop a requester from receiving that snapshot.
+The writer therefore keeps answering the requester's requests with notices.
+Otherwise the notice counts as that writer advertising state this replica
+lacks, until the document covers the version or, without a version, holds
+the snapshot or one that includes it. A request that names a head this
+replica holds does not retract it. Without a version, a requester that lacks
+the snapshot always loads, since it cannot tell what the snapshot holds. A
+writer's notices that stay unresolved for three periodic intervals, counted
+from the first, close the gap as `abandoned` and penalize that writer, as an
+unresolved advertisement does.
+
 Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
-two members advertise can trigger an authenticated V4 load. So can local
-evidence (pending CRDT state or an unfetched change) or a fresh signed
-advertisement from the connected sole writer. A writer is the sole writer when
-the verified writer ACL holds no other writer or, on a replica that is itself a
-writer, no writer besides the replica's own key: a founder and its one
-collaborator are each other's sole writer. A sole-writer advertisement is used
-before local evidence. Its load rechecks that the writer ACL has not changed
-and still holds only that writer and the replica's own key, queries only the
-advertising peer, and accepts one valid response from that writer, since no
-other writer exists to agree with it. Adding or removing a writer invalidates
-the advertisement. Every other catch-up load of a replica that is itself a
+two members advertise, or notices from two writers, can trigger an
+authenticated V4 load. So can local evidence (pending CRDT state or an
+unfetched change) or a fresh signed advertisement or notice from the connected
+sole writer, or a fresh notice that the replica's own key signed on another of
+its devices. A writer is the sole writer when the verified writer ACL holds no
+other writer or, on a replica that is itself a writer, no writer besides the
+replica's own key: a founder and its one collaborator are each other's sole
+writer. A load on a notice from the replica's own key queries only the device
+that sent it and accepts one valid response signed by that key, however many
+other writers exist, since the replica trusts its own key. Such a notice is
+never penalized, and a penalty that an unresolved advertisement from another
+of the replica's devices earns does not hold it back. A sole-writer advertisement or notice is used before local
+evidence.
+Its load rechecks that the writer ACL has not changed and still holds only
+that writer and the replica's own key, queries only the advertising peer, and
+accepts one valid response from that writer, since no other writer exists to
+agree with it. Adding or removing a writer invalidates the advertisement or
+notice. Every other catch-up load of a replica that is itself a
 writer, beside exactly one other writer, such as one that local evidence
 triggered, likewise accepts one valid response from that writer, from
 whichever connected peer serves it: the replica's own devices are the only
 other voters, so any quorum it could reach would load that writer's state.
 Its session captures the writer ACL, and the load fails if the ACL changes
 before the response applies. Other loads prefer the newest
-connected writer that named the head and enforce the configured quorum, so a
-reader of a document with two or more writers, or a writer with two or more
-other writers, loads only once two of them agree. All paths require
+connected writer that named the head or sent a notice and enforce the
+configured quorum, so a reader of a document with two or more writers, or a
+writer with two or more other writers, loads only once two of them agree. One
+such writer's notice opens a gap that no load repairs, and notices from two
+writers lead to a quorum load that fails while their load responses differ,
+as they do when each writer signed its own snapshot, so such a replica can
+stay behind until the writers converge. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
 A load that returns, or whose responses fail verification, while leaving an
 advertised head unknown penalizes its advertisers, never the replica's own
-key, and an unfetched change it does not reveal is not escalated again for an
-hour. A load that fails only on transport or its deadline, such as a probe
-that times out against a writer slowed by load, penalizes nobody and retries
-after the delay. Each load that leaves anything unresolved doubles the delay
-before the next,
+key. Under the same conditions, a load from a writer's peer that leaves that
+writer's noticed state unheld penalizes that writer, and an unfetched change
+the load does not reveal is not escalated again for an hour. A load that fails
+only on transport or its deadline, such as a probe that times out against a
+writer slowed by load, penalizes nobody and retries after the delay.
+Each load that leaves anything unresolved doubles the delay before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
 without two advertising members, a gap that stays open waits the full
 64 minutes between loads. Only a repair resets the delay.
