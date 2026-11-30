@@ -4455,14 +4455,28 @@ export class PeerborneDocument<
     return this._handleLoadRequestData(message, stream, 'load-response-v4', admission);
   }
 
+  /**
+   * Answer an invitation catch-up. `beforeResponse` runs after the response
+   * state is captured and before it is sent; the response is declined when
+   * it rejects.
+   *
+   * @internal
+   */
   public async handleInvitationCatchUpRequestData(
     message: CRDTLoadRequest,
     stream: ProtocolWriteStream,
     admission?: SharedProtocolHandlerAdmission,
+    beforeResponse?: () => Promise<void>,
   ): Promise<void> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
-    return this._handleLoadRequestData(message, stream, 'invitation-catch-up-v1', admission);
+    return this._handleLoadRequestData(
+      message,
+      stream,
+      'invitation-catch-up-v1',
+      admission,
+      beforeResponse,
+    );
   }
 
   /**
@@ -6367,6 +6381,7 @@ export class PeerborneDocument<
     stream: ProtocolWriteStream,
     context: 'load-response-v4' | 'invitation-catch-up-v1',
     admission?: SharedProtocolHandlerAdmission,
+    beforeResponse?: () => Promise<void>,
   ): Promise<void> {
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
@@ -6387,6 +6402,8 @@ export class PeerborneDocument<
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       const loadMessage = await this._createLoadResponsePlan(message, context);
+      await beforeResponse?.();
+      if (!isSharedProtocolHandlerActive(admission)) return;
 
       // Sign new message.
       this._assertLoadResponseFits(
@@ -13658,6 +13675,17 @@ export class PeerborneDocument<
       );
     }
     return beekemWelcomeForJoiner;
+  }
+
+  /**
+   * Identifies the changes this instance holds: it changes whenever a change
+   * is recorded, so a checkpoint exported after it was read holds every
+   * change a response captured while it is unchanged.
+   *
+   * @internal
+   */
+  public invitationCheckpointMark(): string {
+    return JSON.stringify([this._currentFrontier().sort(), this._hashes.size]);
   }
 
   /**

@@ -185,11 +185,18 @@ never answers a reader or a removed writer this way.
 
 The change stays missing while no member that holds it is online. A reader
 cannot return it after reopening itself, after dropping the frame for space,
-or when the change reached it in a load, an invitation or a reply that carried
-a snapshot. A writer that keeps neither a concurrent branch's delivered
-history nor its frame, as after its own restore, returns the branch only in
-its next change. Exporting a checkpoint after each change remains the only way to
-keep a change on the device that made it.
+or when the change reached it in a load or a reply that carried a snapshot. An
+invitation delivers no change that way: the founder's `beforeAcceptance`
+checkpoint is stored after the bootstrap is built, and before the founder
+answers the new member's catch-up with changes made since that checkpoint, it
+runs `beforeAcceptance` again, so a founder reopened from its latest
+checkpoint already has them. A change the founder makes after that catch-up
+captured its state reaches the member as a frame, which the member keeps, even
+when it arrives before its invitation completes, and re-serves. A writer that
+keeps neither a concurrent branch's delivered history nor its frame, as after
+its own restore, returns the branch only in its next change. Exporting a
+checkpoint after each change remains the only way to keep a change on the
+device that made it.
 
 ### Several tabs of one origin
 
