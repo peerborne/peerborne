@@ -100,7 +100,10 @@ import {
   estimateLoadResponseBytes,
   type AdvertisedLoadResponse,
 } from './advertised-load-responses.js';
-import { loadResponseManifestHash } from './load-response-manifest.js';
+import {
+  MAX_LOAD_RESPONSE_MANIFEST_PAYLOAD_BYTES,
+  loadResponseManifestHash,
+} from './load-response-manifest.js';
 import type { SignerAttributedLoadQuorumVote } from './load-quorum-orchestrator.js';
 import { assertPositiveSafeByteLimit } from './internal/byte-limits.js';
 import {
@@ -4819,15 +4822,14 @@ export class PeerborneDocument<
 
   private async _loadResponseManifestHash(
     message: CRDTSyncMessage<ChangesType>,
+    snapshotBytes?: Uint8Array,
   ): Promise<Uint8Array> {
     message = snapshotSyncMessageForContext<ChangesType>(message, 'load-response-v4');
     return loadResponseManifestHash({
       changeId: message.changeId,
       changes: message.changes,
       snapshot: message.snapshot === undefined ? undefined : {
-        stateBytes: this._changesSerializer.serializeChanges(
-          this._bareSnapshotState(message.snapshot.state),
-        ),
+        stateBytes: snapshotBytes ?? this._loadResponseSnapshotBytes(message)!,
         lastChangeNodeCID: message.snapshot.lastChangeNodeCID,
       },
       keychainChangesBytes: message.keychainChanges === undefined ? undefined :
@@ -7078,9 +7080,14 @@ export class PeerborneDocument<
               revision = captured;
           },
         );
+        const snapshotBytes = this._loadResponseSnapshotBytes(responsePlan);
+        if (!this._loadResponseSnapshotFits(snapshotBytes)) {
+          await writeStream(stream, [] as Iterable<Uint8Array>);
+          return;
+        }
         const hash = await loadAdvertisementHash(
           this.documentPath, responsePlan.tips!, responsePlan.loadSecurityState!,
-          await this._loadResponseManifestHash(responsePlan),
+          await this._loadResponseManifestHash(responsePlan, snapshotBytes),
         );
 
         const advertisement: CRDTSyncMessage<ChangesType> = {
@@ -7159,6 +7166,34 @@ export class PeerborneDocument<
         // The shared handler owns final stream teardown.
       }
     }
+  }
+
+  /** The serialized state of the snapshot `message` serves, if any. */
+  private _loadResponseSnapshotBytes(
+    message: CRDTSyncMessage<ChangesType>,
+  ): Uint8Array | undefined {
+    return message.snapshot === undefined
+      ? undefined
+      : this._changesSerializer.serializeChanges(
+          this._bareSnapshotState(message.snapshot.state),
+        );
+  }
+
+  /**
+   * Whether a load response's snapshot can be hashed and served. One over the
+   * manifest's payload bound is far over the load limit, so it is refused
+   * with the load limit's warning before any hashing.
+   */
+  private _loadResponseSnapshotFits(snapshotBytes: Uint8Array | undefined): boolean {
+    if (
+      snapshotBytes === undefined ||
+      snapshotBytes.byteLength <= MAX_LOAD_RESPONSE_MANIFEST_PAYLOAD_BYTES
+    )
+      return true;
+    console.warn(
+      `Load response for ${this.documentPath} carries a ${snapshotBytes.byteLength}-byte snapshot, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
+    );
+    return false;
   }
 
   /** Refuse, before sending, a load response over the load limit. */
@@ -9434,6 +9469,7 @@ export class PeerborneDocument<
       return;
     const writerVersion = this._writerKeysVersion;
     const verified = await role();
+    const own = request.requester === (await this._localSignerAuthority());
     if (verified === undefined || !isCurrent()) return;
     this._noteMemberPeer(request.requesterPeer);
     if (held) antiEntropy.retractAdvertisement(request.requester);
@@ -9446,6 +9482,7 @@ export class PeerborneDocument<
         verified === 'sole-writer' && writerVersion === this._writerKeysVersion
           ? { writerVersion, issuedAtMs: request.issuedAtMs }
           : undefined,
+        own,
       );
   }
 

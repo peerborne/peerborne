@@ -466,10 +466,13 @@ writers lead to a quorum load that fails while their load responses differ,
 as they do when each writer signed its own snapshot, so such a replica can
 stay behind until the writers converge. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
-A load that leaves an advertised head unknown penalizes its advertisers, a
-load from a writer's peer that leaves that writer's noticed state unheld
-penalizes that writer, and an unfetched change a load does not reveal is not
-escalated again for an hour.
+A load that returns, or whose responses fail verification, while leaving an
+advertised head unknown penalizes its advertisers, never the replica's own
+key. Under the same conditions, a load from a writer's peer that leaves that
+writer's noticed state unheld penalizes that writer, and an unfetched change
+the load does not reveal is not escalated again for an hour. A load that fails
+only on transport or its deadline, such as a probe that times out against a
+writer slowed by load, penalizes nobody and retries after the delay.
 Each load that leaves anything unresolved doubles the delay before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
 without two advertising members, a gap that stays open waits the full

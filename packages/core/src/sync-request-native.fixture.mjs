@@ -883,7 +883,7 @@ test('a verified member request with an unknown head records the member and the 
     [writerKey, writerPeer, otherRoot, true, {
       writerVersion: 1,
       issuedAtMs: signed.issuedAtMs,
-    }],
+    }, true],
   ]);
   const witness = {
     ...calls.advertisements[0][4],
@@ -901,7 +901,7 @@ test('a verified member request with an unknown head records the member and the 
   const responder = observedHarness();
   await handle(responder.document, await request(reader));
   assert.deepEqual(responder.calls.advertisements, [
-    [readerKey, readerPeer, otherRoot, false, undefined],
+    [readerKey, readerPeer, otherRoot, false, undefined, false],
   ]);
   assert.equal(responder.published.length, 1);
   assert.equal(responder.work.verifications, 1);
@@ -926,7 +926,7 @@ test('the only other writer of a writer replica is its sole writer, unless a thi
       [writerKey, writerPeer, otherRoot, true, {
         writerVersion: 1,
         issuedAtMs: signed.issuedAtMs,
-      }],
+      }, false],
     ]);
     const witness = {
       ...editor.calls.advertisements[0][4],
@@ -940,17 +940,17 @@ test('the only other writer of a writer replica is its sole writer, unless a thi
       [collaboratorKey, laptop, otherRoot, true, {
         writerVersion: 1,
         issuedAtMs: own.issuedAtMs,
-      }],
+      }, false],
     ]);
     assert.deepEqual(await observe(collaborator, pair, own), [
-      [collaboratorKey, laptop, otherRoot, true, undefined],
+      [collaboratorKey, laptop, otherRoot, true, undefined, true],
     ]);
     assert.deepEqual(
       await observe(collaborator, [writer, collaborator, stranger], signed),
-      [[writerKey, writerPeer, otherRoot, true, undefined]],
+      [[writerKey, writerPeer, otherRoot, true, undefined, false]],
     );
     assert.deepEqual(await observe(reader, pair, signed), [
-      [writerKey, writerPeer, otherRoot, true, undefined],
+      [writerKey, writerPeer, otherRoot, true, undefined, false],
     ]);
     for (const forged of [
       { ...signed, signature: Base64.fromUint8Array(new Uint8Array(96)) },

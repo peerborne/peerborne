@@ -12,8 +12,18 @@ import {
   type AntiEntropyHost,
   type AntiEntropyRequestOutcome,
 } from './anti-entropy.js';
+import { LoadQuorumFailedError, type LoadQuorumFailedReason } from './load-quorum.js';
 
 const START = 1_000_000;
+
+const quorumFailure = (reason: LoadQuorumFailedReason) =>
+  new LoadQuorumFailedError({
+    documentPath: '/doc',
+    reason,
+    respondingCount: 0,
+    requiredQ: 1,
+    agreement: new Map(),
+  });
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -797,6 +807,93 @@ describe('anti-entropy evidence and abuse bounds', () => {
       ),
       { seed: 1946, numRuns: 100 },
     );
+  });
+
+  test.each([
+    ['a probe timeout', () => quorumFailure('insufficient-responses')],
+    ['an unreachable cohort', () => quorumFailure('agreeing-peers-unreachable')],
+    ['a transport error', () => new Error('stream reset')],
+    ['the load deadline', () => new Error('Catch-up load deadline exceeded')],
+  ])(
+    'a sole-writer load that fails on %s blames nobody and retries after the backoff',
+    async (_name, failure) => {
+      const { time, host, state, events, antiEntropy } = setup({
+        loadIntervalMs: 20_000,
+      });
+      host.canLoadFromSoleWriter = () => true;
+      state.connected = new Set(['w']);
+      let attempt = 0;
+      state.load = async () => {
+        if (attempt++ === 0) throw failure();
+        state.known.add('head');
+        return true;
+      };
+      antiEntropy.start();
+      await time.to(1_000);
+      antiEntropy.advertisement('m', 'w', 'head', true, {
+        writerVersion: 1,
+        issuedAtMs: START + 1_000,
+      });
+      await time.to(21_000);
+      expect(events.at(-1)).toMatchObject({ type: 'load', outcome: 'failed' });
+      expect(antiEntropy.status().gap).toBe(true);
+      await time.to(61_000);
+
+      expect(state.loads).toEqual([
+        { peer: 'w', at: 21_000 },
+        { peer: 'w', at: 61_000 },
+      ]);
+      expect(events.some((event) => event.type === 'repaired')).toBe(true);
+      expect(events.some((event) => event.type === 'abandoned')).toBe(false);
+      expect(antiEntropy.admitAdvertisement('m', 'next')).toBe(true);
+      antiEntropy.close();
+    },
+  );
+
+  test.each([
+    'bind-check-failed-all-agreeing-peers',
+    'divergent-authority',
+    'no-agreement',
+    'conflicting-quorum',
+  ] as const)(
+    'a load whose responses fail verification (%s) penalizes the advertiser',
+    async (reason) => {
+      const { time, host, state, events, antiEntropy } = setup({
+        loadIntervalMs: 20_000,
+      });
+      host.canLoadFromSoleWriter = () => true;
+      state.connected = new Set(['w']);
+      state.load = async () => {
+        throw quorumFailure(reason);
+      };
+      antiEntropy.start();
+      await time.to(1_000);
+      antiEntropy.advertisement('m', 'w', 'head', true, {
+        writerVersion: 1,
+        issuedAtMs: START + 1_000,
+      });
+      await time.to(61_000);
+
+      expect(state.loads).toEqual([{ peer: 'w', at: 21_000 }]);
+      expect(events.some((event) => event.type === 'abandoned')).toBe(true);
+      expect(antiEntropy.admitAdvertisement('m', 'next')).toBe(false);
+      antiEntropy.close();
+    },
+  );
+
+  test("an unresolved advertisement from this replica's own key is dropped without a penalty", async () => {
+    const { time, state, antiEntropy } = setup();
+    state.connected = new Set(['own-device', 'w']);
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('own', 'own-device', 'own-head', true, undefined, true);
+    antiEntropy.advertisement('other', 'w', 'other-head', true);
+    await time.to(200_000);
+
+    expect(antiEntropy.status().gap).toBe(false);
+    expect(antiEntropy.admitAdvertisement('own', 'next')).toBe(true);
+    expect(antiEntropy.admitAdvertisement('other', 'next')).toBe(false);
+    antiEntropy.close();
   });
 
   test('a head only one member advertises is asked for, then abandoned with a growing penalty, never loaded', async () => {

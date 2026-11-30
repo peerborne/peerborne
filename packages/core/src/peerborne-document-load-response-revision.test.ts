@@ -240,3 +240,45 @@ describe('advertised load response lookup', () => {
     expect(responses.size).toBe(0);
   });
 });
+
+describe('catch-up advertisements', () => {
+  test.each([
+    ['own-key', true],
+    ['other-key', false],
+  ])('marks a request signed by %s as own: %s', async (requester, own) => {
+    const advertisement = jest.fn();
+    const document = fakeDocument({
+      _antiEntropy: {
+        admitAdvertisement: () => true,
+        advertisement,
+      },
+      _localSigner: Promise.resolve('own-key'),
+      _localPeerId: () => 'local-peer',
+      _holdsChange: () => false,
+      _noteMemberPeer: () => undefined,
+    });
+    const now = Date.now();
+
+    await document._observeSyncRequest(
+      {
+        documentId: '/load-response-revision',
+        requester,
+        requesterPeer: 'other-device',
+        issuedAtMs: now,
+        knownTips: ['unknown-head'],
+      },
+      now,
+      async () => 'writer',
+      () => true,
+    );
+
+    expect(advertisement).toHaveBeenCalledWith(
+      requester,
+      'other-device',
+      'unknown-head',
+      true,
+      undefined,
+      own,
+    );
+  });
+});
