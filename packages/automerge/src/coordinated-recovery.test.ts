@@ -70,10 +70,11 @@ test('recovers a lost Automerge frame from a causal chain through redelivery', a
 test('re-signs an Automerge edit written offline across an epoch change', async () => {
   const result = await retiredEpochScenario(adapter);
   expect(result.offline).toContain('Document change committed');
+  // The controller never showed it holds m1a, so m1a is re-signed too.
   expect(result.update).toEqual({
-    resent: 1,
+    resent: 2,
     waiting: 0,
-    skipped: 1,
+    skipped: 0,
     dropped: 0,
     diverged: false,
   });

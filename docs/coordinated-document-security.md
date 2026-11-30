@@ -81,28 +81,47 @@ Peers in a new group context cannot decrypt a frame from the retired one, even
 one the author already published there. When `applySecurityAuthorityUpdate`
 installs a new context, the author re-signs its frames from the retired
 context that peers may lack, in original write order, as new frames in the new
-context with the same native delta. Peers may lack a frame that is still in
-the outbox, which holds every frame not yet known to have reached a member,
-including frames GossipSub handed only to a relay. They may also lack one
-written after the last frame the author accepted from a peer in that context.
-Earlier frames reached a reachable group and are not re-sent, so re-signing
-does not repeat every epoch. The controller of the
-retired context commits its successor itself, so it published all its frames
-there while that context was current for every member. It carries only the
-frames still in its outbox, and a member that missed one catches up from the
-controller's checkpoint. Duplicates are harmless
-because native CRDT changes are idempotent. The document keeps every own frame
-still in the outbox, and beside them its author's latest delivered frames, up
-to 16,448 frames and 32 MiB of deltas and recorded paths, apart from the shared
+context with the same native delta. The author re-signs three kinds of
+frame:
+
+- a frame still in the outbox, which holds every frame not yet known to have
+  reached a member, including frames GossipSub handed only to a relay;
+- a frame the controller has not shown it holds, even when other members
+  hold it. The controller is the only checkpoint source, so nothing could
+  supply such a frame in the new context. Only the controller's signed
+  request, listing the author's head at or past the frame, shows it holds it;
+- a frame written after the last frame the author accepted from a peer in that
+  context.
+
+Other frames are not re-sent, so re-signing does not repeat every epoch. A
+member other than the controller that missed one of them gets its content
+only from a later controller checkpoint. The controller of the retired
+context holds its own frames and committed its successor itself, so it
+carries only the frames still in its outbox. Duplicates are harmless because
+native CRDT changes are idempotent.
+
+The document keeps every own frame still in the outbox or not shown held by
+the controller, and beside them its author's latest delivered frames, up to
+16,448 frames and 32 MiB of deltas and recorded paths, apart from the shared
 retention pool. Each own frame is found inside a coalesced publication by its
 encryption nonce, which its journal entry records. After a restart the
 document rebuilds its own frames from the journal entries since its last
-checkpoint and from the checkpoint itself, which carries every own frame still
-in the outbox whose entry it folds: its context, sequence, nonce, native
-delta, exact recorded paths, and the authority head, parent hash and content
-hash its signed frame binds. The paths of frames in the outbox count against
-4 MiB as the journal encodes them, so a local edit that would exceed it fails
-before commit with `DocumentPublicationBacklogError`, as a full outbox does.
+checkpoint and from the checkpoint itself. The checkpoint carries every own
+frame whose entry it folds that is still in the outbox or not shown held by
+the controller: its context, sequence, nonce, native delta, exact recorded
+paths, and the authority head, parent hash and content hash its signed frame
+binds. The controller's acknowledgments are not persisted, so after a restart
+the document keeps every restored frame until the controller shows it holds
+it again.
+
+These frames, in the outbox or kept for the controller, count together
+against 16 MiB of deltas, 16,385 frames and 4 MiB of paths as the journal
+encodes them. A local edit that would exceed any of these fails before
+commit with `DocumentPublicationBacklogError`, as a full outbox does, until
+peers or the controller acknowledge enough of them. A writer that only
+members other than the controller reach can therefore write about as much as
+an offline one. A document opened without a publication outbox keeps
+nothing for the controller.
 
 Re-signed frames join the outbox's tail publication like local edits. A
 retired frame leaves the outbox only after its re-signed copy is accepted: its
@@ -300,10 +319,12 @@ on the controller to decide which authenticated members get one; any answer but
 `true`, or a failure, refuses. Without it, every current member does. The
 application-relayed path is its own decision point and does not consult it.
 Re-signing does not consult it either. When an epoch change adds a member,
-every author re-signs into the new context the frames no member has shown it
-holds, and the added member receives them as live frames. For the controller
-these are usually its edits from the last few seconds, before members
-acknowledged them.
+every author re-signs into the new context the frames that re-signing
+carries: those still in its outbox, those the controller has not shown it
+holds, and those written after the last frame it accepted from a peer. The
+added member receives them as live frames. For the controller these are only
+the frames still in its outbox, usually its edits from the last few seconds
+before members acknowledged them.
 
 The encoded snapshot a checkpoint carries is bounded to 512 KiB. When the
 controller's snapshot is larger, or `authorizeCatchUp` refuses, it answers with
@@ -591,8 +612,9 @@ not already hold. Another author's frames come from the exact encrypted
 frames it retains, and only when it holds the complete suffix and its own
 frame at that head has the same hash. The author resends its own frames at
 once, from the requester's head as far as one answer allows, from the own
-frames it keeps: every frame still in its outbox and its latest delivered
-ones, rebuilt from its journal after a restart. The first of them must name
+frames it keeps: every frame still in its outbox or not shown held by the
+controller, and its latest delivered ones, rebuilt from its journal after a
+restart. The first of them must name
 the requester's head hash as its parent. A frame the author no longer retains
 as ciphertext is signed again and sealed under the current epoch with a fresh
 nonce. Its content is the accepted content, which the rebuilt bytes must hash
@@ -670,6 +692,10 @@ unsent ciphertext, are queued. Whether a frame fits is decided by its actual
 size, and the outbox is read only when its tail is unknown, such as after a
 restart or a delivery. Beyond that bound, a change fails before visible commit
 with `DocumentPublicationBacklogError`, a `DocumentJournalCapacityError`.
+Frames that left the outbox but that the controller has not acknowledged
+share the 16 MiB a checkpoint carries, as described under
+[re-signing](#trust-and-setup), so a writer whose edits only other members
+acknowledge reaches the same error at about the same size.
 The
 document retries publications in order when it opens, when a peer subscribes
 to the topic, after the next change, or on `retrySecurityPublications()`, which

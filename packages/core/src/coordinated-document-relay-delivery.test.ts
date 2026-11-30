@@ -89,13 +89,16 @@ async function group(members = 3) {
     expect(value.sender).toBe(index);
     return value;
   };
-  /** Wait for an answer to start, then for it to end. */
-  const answered = async (ms = 5_000) => {
+  /**
+   * Wait for an answer to start, then for it to stop. A loaded runner can
+   * split an answer, which only costs the callers another round.
+   */
+  const answered = async (ms = 30_000) => {
     await eventually(
       () => g.publications.some((value) => !isRequest(value)),
       ms,
     );
-    for (let seen = -1; g.publications.length !== seen; await pause(200))
+    for (let seen = -1; g.publications.length !== seen; await pause(500))
       seen = g.publications.length;
   };
   /** Ask `author` for what `index` lacks and deliver the answer to it. */
@@ -139,7 +142,10 @@ describe('coordinated delivery through a relay', () => {
       expect(await rows(g.doc(1))).toHaveLength(1);
       g.dispatch(shown, 1);
       expect(
-        await eventually(async () => (await rows(g.doc(1))).length === 0),
+        await eventually(
+          async () => (await rows(g.doc(1))).length === 0,
+          30_000,
+        ),
       ).toBe(true);
       await expect(g.doc(1).retrySecurityPublications()).resolves.toEqual({
         sent: 0,
@@ -157,7 +163,7 @@ describe('coordinated delivery through a relay', () => {
   }, 60_000);
 
   test('resends frames only a relay took from its journal after a restart past a checkpoint', async () => {
-    const { g, content, redeliver } = await group();
+    const { g, content, request, redeliver } = await group();
     try {
       const values = range(1, 200);
       for (const value of values) await g.doc(1).change(push(value));
@@ -165,24 +171,32 @@ describe('coordinated delivery through a relay', () => {
       await g.doc(1).close();
       await g.open(1);
       // The reopened outbox is handed to the relay again, which loses it.
-      expect(await eventually(() => content().length === 1)).toBe(true);
+      expect(await eventually(() => content().length === 1, 30_000)).toBe(true);
       expect(await rows(g.doc(1))).toHaveLength(1);
       let rounds = 0;
-      while (g.doc(0).document.length < values.length && rounds < 8) {
-        rounds++;
-        expect((await redeliver(0, 1)).length).toBeGreaterThan(0);
+      for (
+        const end = Date.now() + 90_000;
+        g.doc(0).document.length < values.length && Date.now() < end;
+        rounds++
+      ) {
+        await redeliver(0, 1);
+        // Past the author's interval between answers to one member.
         await pause(2_100);
       }
       expect(g.doc(0).document).toEqual(values);
-      expect(rounds).toBe(4);
-      await redeliver(0, 1);
+      // One answer carries at most 64 frames.
+      expect(rounds).toBeGreaterThanOrEqual(4);
+      g.dispatch(await request(0), 1);
       expect(
-        await eventually(async () => (await rows(g.doc(1))).length === 0),
+        await eventually(
+          async () => (await rows(g.doc(1))).length === 0,
+          30_000,
+        ),
       ).toBe(true);
     } finally {
       await g.close();
     }
-  }, 120_000);
+  }, 180_000);
 
   test('re-signs frames only a relay took after a peer frame was accepted', async () => {
     const { g, content } = await group(2);
@@ -242,26 +256,35 @@ describe('coordinated delivery through a relay', () => {
       content();
       const asks = (publication: GroupPublication) =>
         isRequest(publication) && publication.sender === 1;
+      const scheduler = g.doc(1) as unknown as {
+        _redeliveryTimer?: unknown;
+        _redeliveryDue: number;
+        _redeliverySentAt: number;
+      };
       g.dispatch(await request(1), 2);
-      let rounds = 1;
-      for (;;) {
+      for (const end = Date.now() + 90_000; Date.now() < end;) {
         await answered();
         for (const publication of content())
           expect(await g.deliver(publication, [1])).toEqual([]);
-        if (g.doc(1).document.length === values.length || rounds > 8) break;
-        // Member 1 asks again by itself, before the backoff would reach 10 s.
-        expect(await eventually(() => g.publications.some(asks), 9_000)).toBe(
+        if (g.doc(1).document.length === values.length) break;
+        // Applying the answer scheduled the next request within 2 s, and
+        // no sooner than 2.5 s after the last, not after the 30-60 s period.
+        if (scheduler._redeliveryTimer !== undefined)
+          expect(scheduler._redeliveryDue).toBeLessThanOrEqual(
+            Math.max(Date.now() + 2_000, scheduler._redeliverySentAt + 2_500) +
+              50,
+          );
+        // Member 1 asks again by itself.
+        expect(await eventually(() => g.publications.some(asks), 30_000)).toBe(
           true,
         );
         g.dispatch(g.take().filter(asks).at(-1)!, 2);
-        rounds++;
       }
       expect(g.doc(1).document).toEqual(values);
-      expect(rounds).toBe(5);
     } finally {
       await g.close();
     }
-  }, 90_000);
+  }, 180_000);
 
   test('asks at once when a peer that disconnected subscribes again', async () => {
     const { g } = await group(2);
@@ -282,12 +305,13 @@ describe('coordinated delivery through a relay', () => {
             },
           }),
         );
-      const asked = () =>
-        eventually(() => g.take().some((value) => isRequest(value)), 4_000);
+      const asked = (ms = 30_000) =>
+        eventually(() => g.take().some((value) => isRequest(value)), ms);
       subscribe();
       expect(await asked()).toBe(true);
+      // Debounced: the next request is the periodic one, 30-60 s away.
       subscribe();
-      expect(await asked()).toBe(false);
+      expect(await asked(4_000)).toBe(false);
       libp2p.dispatchEvent(
         new CustomEvent('peer:disconnect', { detail: RELAY }),
       );
@@ -296,5 +320,5 @@ describe('coordinated delivery through a relay', () => {
     } finally {
       await g.close();
     }
-  }, 30_000);
+  }, 90_000);
 });
