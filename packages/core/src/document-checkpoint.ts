@@ -226,6 +226,8 @@ export interface DocumentCheckpointState {
   recentTips: [string, string][];
   ownBlocks: string[];
   gcCandidates: string[];
+  /** Known changes the latest snapshot covers, so a restored replica serves without snapshotting again. */
+  snapshotCovered: string[];
   documentChangeCount: number;
   changesSinceSnapshot: number;
   historyVisibility: 'full_history' | 'current_only' | 'since_invited';
@@ -329,6 +331,7 @@ export function decodeCheckpointState(
     'recentTips',
     'ownBlocks',
     'gcCandidates',
+    'snapshotCovered',
     'documentChangeCount',
     'changesSinceSnapshot',
     'historyVisibility',
@@ -431,6 +434,14 @@ export function decodeCheckpointState(
     )
       throw new TypeError('Invalid checkpoint garbage collection candidate');
     gcCandidates.add(candidate);
+  }
+  array(state.snapshotCovered);
+  const snapshotCovered = new Set<string>();
+  for (const covered of state.snapshotCovered) {
+    cid(covered);
+    if (snapshotCovered.has(covered) || !hashes.has(covered))
+      throw new TypeError('Invalid checkpoint snapshot coverage');
+    snapshotCovered.add(covered);
   }
   if (
     state.invitationEpoch !== null &&

@@ -269,7 +269,8 @@ wire encoding. Its limits:
 - A snapshot's content is attested only by its signer, who can still place
   operations under another writer's actor inside a snapshot it signs. Quorum
   loading, not the manifest, defends a loader against one malicious
-  snapshotter.
+  snapshotter, except where the loader trusts a single writer: the only
+  writer, or a writer replica's only other writer in catch-up.
 - The envelope proves authorship; the outer writer signature still decides
   whether a message is accepted. An author does not need to be a current
   writer, so a removed writer's earlier changes keep syncing. A writer can
@@ -460,21 +461,21 @@ Automatic catch-up applies the same rule to a replica that is itself a writer
 and whose verified writer ACL holds exactly one other writer, such as a
 founder and its one collaborator. The replica's own devices are the only
 other voters, so any quorum it could reach includes that writer's vote and
-loads that writer's state. Two triggers use this rule; see
-[large catch-up](../networking/#large-catch-up). The first is a fresh sync
-request that the other writer signed and published from the PeerId it names,
-advertising a head the replica lacks. Its load queries only that PeerId and
-accepts one valid response signed by that writer. Before it probes, the
-replica rechecks that its writer ACL has not changed since it verified the
-request, that no writer change is in progress, that the request is still
-within its 60 s freshness window, that this is not a first load, and that the
-ACL holds only that writer and the replica's own key. The second is local
-evidence of a gap, pending CRDT state or an unfetched change, which only a
-writer's signed frame can create. Its load captures the writer ACL, is not a
-first load, accepts one valid response signed by the only writer besides the
-replica's own key from any connected peer it probes, and fails if the ACL
-changes before the response applies. Challenge, tuple, responder, signature,
-frontier, manifest and snapshot checks still apply to both. Adding a third
+loads that writer's state. Every catch-up load of such a replica therefore
+trusts only that writer; see [large catch-up](../networking/#large-catch-up).
+A load that a fresh sync request triggered, one that the other writer signed
+and published from the PeerId it names, advertising a head the replica lacks,
+queries only that PeerId. Before it probes, the replica rechecks that its
+writer ACL has not changed since it verified the request, that no writer
+change is in progress, that the request is still within its 60 s freshness
+window, that this is not a first load, and that the ACL holds only that
+writer and the replica's own key. Any other catch-up load, such as one that
+local evidence of a gap triggered, captures the writer ACL, is not a first
+load, accepts one valid response signed by that writer from any connected
+peer it probes, and fails if the ACL changes before the response applies.
+Challenge, tuple, responder, signature, frontier, manifest and snapshot checks
+still apply to both, so that writer's load can give the replica only state
+it could already send in its own signed frames and replies. Adding a third
 writer, or removing one, changes the ACL and invalidates the advertisement, so
 a load beside two or more other writers keeps the quorum.
 A reader of such a document, explicit `load()` calls and `open()` keep the

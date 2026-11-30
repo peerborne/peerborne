@@ -406,12 +406,13 @@ before local evidence. Its load rechecks that the writer ACL has not changed
 and still holds only that writer and the replica's own key, queries only the
 advertising peer, and accepts one valid response from that writer, since no
 other writer exists to agree with it. Adding or removing a writer invalidates
-the advertisement. A load on local evidence by a replica that is itself a
-writer, beside exactly one other writer, likewise accepts one valid response
-from that writer, from whichever connected peer serves it: the replica's own
-devices are the only other voters, so any quorum it could reach would load
-that writer's state. Its session captures the writer ACL, and the load fails
-if the ACL changes before the response applies. Other loads prefer the newest
+the advertisement. Every other catch-up load of a replica that is itself a
+writer, beside exactly one other writer, such as one that local evidence
+triggered, likewise accepts one valid response from that writer, from
+whichever connected peer serves it: the replica's own devices are the only
+other voters, so any quorum it could reach would load that writer's state.
+Its session captures the writer ACL, and the load fails if the ACL changes
+before the response applies. Other loads prefer the newest
 connected writer that named the head and enforce the configured quorum, so a
 reader of a document with two or more writers, or a writer with two or more
 other writers, loads only once two of them agree. All paths require
@@ -435,9 +436,9 @@ snapshot.
 
 A load response carries the snapshot and the retained tree in one encrypted
 response of at most 10 MiB. A responder whose response would be larger logs a
-warning that names its size and the limit and sends nothing, and the loader
-logs that a responder that advertised the document sent an empty response.
-That replica cannot serve the document by load; see
+warning that names its size and the limit and sends nothing. A quorum-bound
+loader logs that a responder that advertised the document sent an empty
+response. That replica cannot serve the document by load; see
 [limitations](../limitations/#networking-and-availability).
 
 ### Configuration and status

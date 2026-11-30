@@ -5059,6 +5059,38 @@ export class PeerborneDocument<
    * once and verified against each distinct writer key, the response signer
    * first.
    */
+  /**
+   * Whether a load's served snapshot verifies against the current writer ACL
+   * and binds its actors, checked before the load changes any state.
+   */
+  private async _servedSnapshotVerifies(
+    snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const payload = this._buildSnapshotSignPayload(
+        this._changesSerializer.serializeChanges(snapshot.state),
+        snapshot.lastChangeNodeCID,
+        snapshot.timestamp,
+        snapshot.compactedCount,
+        snapshot.includes,
+      );
+      if (
+        !(await awaitLoadWork(
+          this._verifySnapshotSignature(payload, snapshot.signature),
+          signal,
+        ))
+      )
+        return false;
+      if (this._actorBinding() !== undefined)
+        await awaitLoadWork(this._verifySnapshotActors(snapshot.state), signal);
+      return true;
+    } catch {
+      throwIfLoadAborted(signal);
+      return false;
+    }
+  }
+
   private async _isServedSnapshotSignedByServedWriter(
     session: InitialLoadSession<PublicKey>,
     message: CRDTSyncMessage<ChangesType>,
@@ -6357,6 +6389,9 @@ export class PeerborneDocument<
       const loadMessage = await this._createLoadResponsePlan(message, context);
 
       // Sign new message.
+      this._assertLoadResponseFits(
+        this._syncMessageSerializer.serializeSyncMessage(loadMessage).byteLength,
+      );
       loadMessage.signature = await this._signAsWriterUnconditional(loadMessage);
 
       const serializedLoad =
@@ -6380,7 +6415,7 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt sync message! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
-      this._reportOversizedLoadResponse(assembled.byteLength);
+      this._assertLoadResponseFits(assembled.byteLength);
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted document-load response',
@@ -6451,6 +6486,10 @@ export class PeerborneDocument<
       }
 
       const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
+      this._assertLoadResponseFits(
+        this._syncMessageSerializer.serializeSyncMessage(snapshotMessage)
+          .byteLength,
+      );
       snapshotMessage.signature =
         await this._signAsWriterUnconditional(snapshotMessage);
 
@@ -6471,7 +6510,7 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt snapshot response! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
-      this._reportOversizedLoadResponse(assembled.byteLength);
+      this._assertLoadResponseFits(assembled.byteLength);
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted snapshot-load response',
@@ -6619,11 +6658,13 @@ export class PeerborneDocument<
     }
   }
 
-  private _reportOversizedLoadResponse(byteLength: number): void {
-    if (byteLength > MAX_DOCUMENT_LOAD_RESPONSE_SIZE)
-      console.warn(
-        `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
-      );
+  /** Refuse, before signing or sending, a load response over the load limit. */
+  private _assertLoadResponseFits(byteLength: number): void {
+    if (byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE) return;
+    console.warn(
+      `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
+    );
+    throw new RangeError('Load response exceeds the load limit');
   }
 
   private _buildSnapshotSignPayload(
@@ -6837,7 +6878,7 @@ export class PeerborneDocument<
         if (assembled.length === 0) {
           if (expectedTipsHashHex !== null)
             console.warn(
-              `Load response for ${this.documentPath} was empty although its responder advertised the document; a responder declines a response over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit and logs its size`,
+              `Load response for ${this.documentPath} was empty although its responder advertised the document; the responder declined to serve it, as it does, with a warning that names the size, when the response would exceed the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit`,
             );
           return false;
         }
@@ -7551,18 +7592,34 @@ export class PeerborneDocument<
               stopBelow,
               knownBeforeSync,
             );
-          const treeCids = cidsToInstall(provenSnapshotBoundariesBeforeSync);
           const expectedCids =
             servedBoundary === undefined
-              ? treeCids
+              ? cidsToInstall(provenSnapshotBoundariesBeforeSync)
               : cidsToInstall(
                   new Set([
                     ...provenSnapshotBoundariesBeforeSync,
                     servedBoundary,
                   ]),
                 ).filter((cid) => cid !== servedBoundary);
+          const servedSnapshotHeld =
+            message.snapshot !== undefined &&
+            (await this._snapshotsHeld()).includes(
+              await this._snapshotId(message.snapshot),
+            );
           const reliesOnServedSnapshot =
-            expectedCids.length < treeCids.length;
+            servedBoundary !== undefined &&
+            !knownBeforeSync.has(servedBoundary) &&
+            !servedSnapshotHeld;
+          if (
+            servedBoundary !== undefined &&
+            !servedSnapshotHeld &&
+            !(await this._servedSnapshotVerifies(message.snapshot!, signal))
+          ) {
+            throw new _QuorumBindCheckFailedError(
+              '(untrusted-snapshot-signature)',
+              'Quorum-bound load snapshot is not signed by a current writer or does not bind its actors',
+            );
+          }
 
           stripInlineChanges(message.changes);
           if (requiresServedSnapshot) {
@@ -9296,6 +9353,12 @@ export class PeerborneDocument<
         recentTips: this._recentTips.map(({ cid, kind }) => [cid, kind]),
         ownBlocks: [...this._ownBlocks],
         gcCandidates: [...this._gcCandidates],
+        snapshotCovered:
+          this._latestSnapshot === undefined
+            ? []
+            : [...(this._snapshotCovered ?? [])].filter((cid) =>
+                this._hashes.has(cid),
+              ),
         documentChangeCount: this._documentChangeCount,
         changesSinceSnapshot: this._changesSinceSnapshot,
         historyVisibility: this._historyVisibility,
@@ -9584,7 +9647,10 @@ export class PeerborneDocument<
       this._missingChanges = undefined;
       this._tipNodes = undefined;
       this._heldFrames = undefined;
-      this._snapshotCovered = undefined;
+      this._snapshotCovered =
+        snapshot === undefined || state.snapshotCovered.length === 0
+          ? undefined
+          : new Set(state.snapshotCovered);
       this._keychain = keychain;
       this._lastSyncMessage = retainedMessage;
       this._hashes = hashes;
@@ -11456,7 +11522,15 @@ export class PeerborneDocument<
         this._snapshotCovered = previouslyCovered;
         if (incoming.lastChangeNodeCID) {
           this._hashes.add(incoming.lastChangeNodeCID);
-          this._waiting?.entries.delete(incoming.lastChangeNodeCID);
+          const boundaryWaiting = this._waiting?.entries.get(
+            incoming.lastChangeNodeCID,
+          );
+          if (
+            boundaryWaiting?.kind === crdtDocumentChangeNode &&
+            boundaryWaiting.unmerged === undefined &&
+            this._refusedChanges?.has(incoming.lastChangeNodeCID) !== true
+          )
+            this._waiting!.entries.delete(incoming.lastChangeNodeCID);
           const covered = collectCoveredBySnapshot(
             message.changeId,
             changeTreePreflight?.changes,
@@ -11465,7 +11539,12 @@ export class PeerborneDocument<
           this._snapshotCovered =
             previouslyCovered === undefined
               ? covered
-              : new Set([...previouslyCovered, ...covered]);
+              : new Set([
+                  ...[...previouslyCovered].filter((cid) =>
+                    this._hashes.has(cid),
+                  ),
+                  ...covered,
+                ]);
           this._stopWaitingFor(covered);
         }
         console.log(

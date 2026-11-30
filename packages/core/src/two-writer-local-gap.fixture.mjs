@@ -92,6 +92,12 @@ async function missHistory(adapter, founder, ...members) {
 const catchUpLoad = (fixture) =>
   fixture.document._loadAuthenticated(undefined, undefined, undefined, true);
 
+const state = (fixture) => ({
+  contents: contents(fixture),
+  hashes: [...fixture.document._hashes].sort(),
+  waiting: [...(fixture.document._waiting?.entries.keys() ?? [])].sort(),
+});
+
 for (const adapter of ['automerge', 'yjs']) {
   test(`${adapter}: an editor's catch-up load on local evidence loads from its only other writer`, async (t) => {
     const {
@@ -122,5 +128,113 @@ for (const adapter of ['automerge', 'yjs']) {
     });
     assert.notDeepEqual(contents(reader), contents(founder));
     assert.ok(editor);
+  });
+
+  test(`${adapter}: an editor's catch-up load answered only by a reader is refused`, async (t) => {
+    const {
+      founder,
+      members: [editor, reader],
+    } = await founded(t, adapter, ['editor', 'reader']);
+    for (let i = 0; i < 6; i++) {
+      await set(founder, adapter, `missed${i}`, i);
+      await reader.document.sync(await publishedMessage(founder));
+    }
+    await founder.document.snapshot();
+    await set(founder, adapter, 'next', 1);
+    for (const member of [reader, editor])
+      await member.document.sync(await publishedMessage(founder));
+    assert.deepEqual(contents(reader), contents(founder));
+    const before = state(editor);
+    linkLoads(editor, reader);
+
+    await assert.rejects(catchUpLoad(editor), {
+      name: 'LoadQuorumFailedError',
+    });
+    assert.deepEqual(state(editor), before);
+  });
+
+  test(`${adapter}: an editor's catch-up load beside two other writers keeps the quorum`, async (t) => {
+    const {
+      founder,
+      members: [editor, other],
+    } = await founded(t, adapter, ['editor', 'editor']);
+    await missHistory(adapter, founder, editor);
+    linkLoads(editor, founder);
+
+    await assert.rejects(catchUpLoad(editor), {
+      name: 'LoadQuorumFailedError',
+    });
+    assert.ok(other);
+  });
+
+  test(`${adapter}: an explicit loadQuorumQ of 2 keeps the quorum for an editor's catch-up load`, async (t) => {
+    const {
+      founder,
+      members: [editor],
+    } = await founded(t, adapter);
+    await missHistory(adapter, founder, editor);
+    linkLoads(editor, founder);
+    editor.document.swarm._config = {
+      ...editor.document.swarm._config,
+      loadQuorumQ: 2,
+    };
+
+    await assert.rejects(catchUpLoad(editor), {
+      name: 'LoadQuorumFailedError',
+    });
+  });
+
+  test(`${adapter}: an editor's catch-up load fails while a writer change is in progress`, async (t) => {
+    const {
+      founder,
+      members: [editor],
+    } = await founded(t, adapter);
+    await missHistory(adapter, founder, editor);
+    linkLoads(editor, founder);
+    const before = state(editor);
+    editor.document._writerMutationsInFlight = 1;
+
+    await assert.rejects(catchUpLoad(editor));
+    editor.document._writerMutationsInFlight = 0;
+    assert.deepEqual(state(editor), before);
+  });
+
+  test(`${adapter}: an editor's catch-up load fails without changing state when the writer ACL changes while the founder answers`, async (t) => {
+    const {
+      founder,
+      members: [editor],
+    } = await founded(t, adapter);
+    await missHistory(adapter, founder, editor);
+    linkLoads(editor, founder);
+    const before = state(editor);
+    for (const name of [
+      'handleLoadRequestData',
+      'handleSnapshotLoadRequestData',
+    ]) {
+      const handle = founder.document[name].bind(founder.document);
+      founder.document[name] = async (...args) => {
+        editor.document._writerKeysVersion++;
+        return handle(...args);
+      };
+    }
+
+    await assert.rejects(catchUpLoad(editor));
+    assert.deepEqual(state(editor), before);
+  });
+
+  test(`${adapter}: an editor's catch-up load fails without changing state when the served snapshot does not verify`, async (t) => {
+    const {
+      founder,
+      members: [editor],
+    } = await founded(t, adapter);
+    await missHistory(adapter, founder, editor);
+    linkLoads(editor, founder);
+    const before = state(editor);
+    editor.document._verifySnapshotSignature = async () => false;
+
+    await assert.rejects(catchUpLoad(editor), {
+      name: 'LoadQuorumFailedError',
+    });
+    assert.deepEqual(state(editor), before);
   });
 }
