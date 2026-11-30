@@ -82,6 +82,10 @@ import {
 } from './initial-load-auth.js';
 import { createInitialLoadChallenge, cloneInitialLoadChallenge, initialLoadChallengeEquals, initialLoadRequestSignaturePayload, validateInitialLoadResponder } from './initial-load-challenge.js';
 import { loadAdvertisementHash } from './load-advertisement-hash.js';
+import {
+  AdvertisedLoadResponses,
+  type AdvertisedLoadResponse,
+} from './advertised-load-responses.js';
 import { loadResponseManifestHash } from './load-response-manifest.js';
 import type { SignerAttributedLoadQuorumVote } from './load-quorum-orchestrator.js';
 import { assertPositiveSafeByteLimit } from './internal/byte-limits.js';
@@ -872,6 +876,13 @@ interface CapturedPreparedWriterChange<ChangesType> {
   readonly commit: CapturedDataMethod;
 }
 
+interface LoadResponseState<ChangesType> {
+  readonly message?: CRDTSyncMessage<ChangesType>;
+  readonly snapshot?: CRDTSnapshotNode<ChangesType>;
+  readonly hashes: readonly string[];
+  readonly covered?: ReadonlySet<string>;
+}
+
 interface PreparedBeeKEMReaderRegistration {
   readonly welcome: BeeKEMWelcomeV2;
   readonly install?: () => void;
@@ -1286,6 +1297,11 @@ export class PeerborneDocument<
   // inbound ACL merges own `_mutationQueue`; reject an accidental direct merge
   // while a detached reader delta is awaiting publication.
   private _readerPublicationsInFlight = 0;
+  // Bumped after each reader ACL merge or publication; with the writer
+  // version it marks when a load response's authorization went stale.
+  private _readerACLVersion = 0;
+  private _readerMutationsInFlight = 0;
+  private _advertisedLoadResponseCache?: AdvertisedLoadResponses;
 
   // List of document encryption keys. Lower index numbers mean more recent.
   // Since the document is created from change history, all keys are needed.
@@ -2742,8 +2758,11 @@ export class PeerborneDocument<
     }
   }
 
-  private _createSyncMessage(context: SyncMessageContext): CRDTSyncMessage<ChangesType> {
-    const { snapshot: _snapshot, ...retained } = this._lastSyncMessage || {
+  private _createSyncMessage(
+    context: SyncMessageContext,
+    lastSyncMessage = this._lastSyncMessage,
+  ): CRDTSyncMessage<ChangesType> {
+    const { snapshot: _snapshot, ...retained } = lastSyncMessage || {
       documentId: this.documentPath,
     };
     return { ...retained, signatureContext: context };
@@ -2942,9 +2961,12 @@ export class PeerborneDocument<
    * store, and with `complete`, held changes that the tree neither carries
    * nor cites as stored blocks and that the snapshot is not known to cover.
    */
-  private async _unservableChanges(complete = false): Promise<number> {
-    const message = this._lastSyncMessage;
-    const boundary = this._latestSnapshot?.lastChangeNodeCID;
+  private async _unservableChanges(
+    complete = false,
+    state = this._captureLoadResponseState(),
+  ): Promise<number> {
+    const { message, snapshot, hashes, covered } = state;
+    const boundary = snapshot?.lastChangeNodeCID;
     const inline = new Set<string>();
     const cited = new Set<string>();
     if (message?.changes !== undefined)
@@ -2963,14 +2985,27 @@ export class PeerborneDocument<
     let unservable = 0;
     for (const cid of cited) if (!(await servable(cid))) unservable++;
     if (complete)
-      for (const cid of this._hashes)
+      for (const cid of hashes)
         if (
           !cited.has(cid) &&
-          this._snapshotCovered?.has(cid) !== true &&
+          covered?.has(cid) !== true &&
           !(await servable(cid))
         )
           unservable++;
     return unservable;
+  }
+
+  /**
+   * The state a load response serves, captured at one instant so that its
+   * tree, snapshot and the changes checked against them agree.
+   */
+  private _captureLoadResponseState(): LoadResponseState<ChangesType> {
+    return {
+      message: this._lastSyncMessage,
+      snapshot: this._latestSnapshot,
+      hashes: [...(this._hashes ?? [])],
+      covered: this._snapshotCovered,
+    };
   }
 
   /**
@@ -4214,7 +4249,8 @@ export class PeerborneDocument<
     signal?: AbortSignal,
   ): Promise<boolean | void> {
     let applied = false;
-    let changed: boolean | void;
+    let changed: boolean | void = true;
+    this._readerMutationsInFlight = (this._readerMutationsInFlight ?? 0) + 1;
     try {
       changed = await retryLoadACLConflict(async () => {
         if (this._readerPublicationsInFlight > 0) {
@@ -4237,6 +4273,10 @@ export class PeerborneDocument<
     } catch (error) {
       if (applied) this._markDocumentStatePoisoned();
       throw error;
+    } finally {
+      this._readerMutationsInFlight--;
+      if (changed !== false)
+        this._readerACLVersion = (this._readerACLVersion ?? 0) + 1;
     }
     if (!this._isStateApplicationBlocked()) {
       this._schedulePendingWelcomeDrain();
@@ -4387,30 +4427,86 @@ export class PeerborneDocument<
     }
   }
 
+  /**
+   * Identifies the reader and writer ACLs and bootstrap state a load response
+   * is authorized against, or `undefined` while either ACL is changing or
+   * state application is blocked. Every ACL change moves it.
+   */
+  private _loadResponseRevision(): string | undefined {
+    if (
+      (this._writerMutationsInFlight ?? 0) !== 0 ||
+      (this._writerPublicationsInFlight ?? 0) !== 0 ||
+      (this._readerMutationsInFlight ?? 0) !== 0 ||
+      (this._readerPublicationsInFlight ?? 0) !== 0 ||
+      this._isStateApplicationBlocked()
+    )
+      return undefined;
+    return `${this._writerKeysVersion ?? 0}:${this._readerACLVersion ?? 0}:${this._bootstrapLoadApplicationRevision ?? 0}`;
+  }
+
+  /** The blocks a loader of `plan` may fetch from this replica. */
+  private _loadResponseBlocks(plan: CRDTSyncMessage<ChangesType>): string[] {
+    const cids =
+      plan.changes === undefined
+        ? []
+        : collectBoundedChangeTree(plan.changeId, plan.changes).flatMap(
+            ({ nodeId }) => (nodeId === undefined ? [] : [nodeId]),
+          );
+    const boundary = plan.snapshot?.lastChangeNodeCID;
+    return boundary === undefined ? cids : [...cids, boundary];
+  }
+
+  private _advertisedLoadResponses(): AdvertisedLoadResponses {
+    return (this._advertisedLoadResponseCache ??= new AdvertisedLoadResponses());
+  }
+
+  /** The load response this document advertised to exactly this request. */
+  private _advertisedLoadResponse(
+    request: CRDTLoadRequest,
+  ): AdvertisedLoadResponse | undefined {
+    return this._advertisedLoadResponseCache?.get(
+      bytesToHex(cloneInitialLoadChallenge(request.loadChallenge)),
+      request.signature,
+      this._loadResponseRevision(),
+    );
+  }
+
+  /**
+   * Capture the state a load response serves. The tree and snapshot are read
+   * together, without the state queue, and checked as captured; only state
+   * that names changes it cannot serve takes the queue, to cover them with a
+   * snapshot first.
+   */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
     context: 'load-response-v4' | 'invitation-catch-up-v1',
   ): Promise<CRDTSyncMessage<ChangesType>> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    if ((await this._unservableChanges(true)) > 0) {
-      const unservable = await this._runStateMutation(async () => {
+    let state = this._captureLoadResponseState();
+    if ((await this._unservableChanges(true, state)) > 0) {
+      const covered = await this._runStateMutation(async () => {
         await this._coverUnservableChangesUnlocked(true);
-        return this._unservableChanges(complete);
+        const current = this._captureLoadResponseState();
+        return {
+          state: current,
+          unservable: await this._unservableChanges(complete, current),
+        };
       });
-      if (unservable > 0) {
+      if (covered.unservable > 0) {
         console.warn(
-          `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
+          `[${this.documentPath}] Declining a load: this replica cannot serve ${covered.unservable} of the changes its tree names`,
         );
         throw new Error('Load response names changes it cannot serve');
       }
+      state = covered.state;
     }
-    const message = this._createSyncMessage(context);
+    const message = this._createSyncMessage(context, state.message);
     delete message.signature;
     message.loadChallenge = challenge;
     message.keychainChanges = await this._keychainChangesForVisibility();
     if (message.keychainChanges === undefined) throw new Error('Load response requires keychain changes');
-    if (this._latestSnapshot) message.snapshot = this._latestSnapshot;
+    if (state.snapshot) message.snapshot = state.snapshot;
     message.tips = computeServedFrontier(
       message.changeId, message.changes, message.snapshot?.lastChangeNodeCID,
     );
@@ -4531,16 +4627,52 @@ export class PeerborneDocument<
     return false;
   }
 
+  /**
+   * Send a load response once the requester is still authorized. The
+   * requester is rechecked against the current ACLs without the state queue,
+   * and the response is dispatched only if no ACL changed meanwhile, so a
+   * response does not wait behind queued frames. While an ACL is changing,
+   * the recheck takes a queue slot instead. A response captured under
+   * `capturedRevision` is declined once the ACLs have moved past it.
+   */
   private async _sendAuthorizedLoadResponse(
     message: CRDTLoadRequest,
     stream: ProtocolWriteStream,
     data: Iterable<Uint8Array>,
     bootstrapRevision: number,
     admission?: SharedProtocolHandlerAdmission,
+    capturedRevision?: string,
   ): Promise<void> {
+    const dispatch = (authorized: boolean, revision: string | undefined) => {
+      if (
+        !authorized ||
+        (capturedRevision !== undefined && revision !== capturedRevision)
+      ) {
+        return writeStream(stream, [] as Iterable<Uint8Array>);
+      }
+      this._assertBootstrapResponseRevision(bootstrapRevision);
+      return writeStream(stream, data);
+    };
+    for (;;) {
+      if (!isSharedProtocolHandlerActive(admission)) return;
+      const revision = this._loadResponseRevision();
+      if (revision === undefined) break;
+      let authorized: boolean;
+      try {
+        authorized = await this._isLoadRequesterAuthorized(message, false);
+      } catch (error) {
+        if (!(error instanceof ACLOperationInProgressError)) throw error;
+        await error.waitForSettlement();
+        continue;
+      }
+      if (!isSharedProtocolHandlerActive(admission)) return;
+      if (revision !== this._loadResponseRevision()) break;
+      await dispatch(authorized, revision);
+      return;
+    }
     for (;;) {
       let conflict: ACLOperationInProgressError | undefined;
-      const dispatch = await this._runStateMutation(async () => {
+      const queued = await this._runStateMutation(async () => {
         if (!isSharedProtocolHandlerActive(admission)) return;
         // A provider-reported conflict cannot be awaited while this operation
         // owns the document FIFO. Release the queue, wait for settlement, and
@@ -4554,14 +4686,10 @@ export class PeerborneDocument<
           return;
         }
         if (!isSharedProtocolHandlerActive(admission)) return;
-        if (!authorized) {
-          return { completion: writeStream(stream, [] as Iterable<Uint8Array>) };
-        }
-        this._assertBootstrapResponseRevision(bootstrapRevision);
-        return { completion: writeStream(stream, data) };
+        return { completion: dispatch(authorized, this._loadResponseRevision()) };
       });
       if (conflict === undefined) {
-        await dispatch?.completion;
+        await queued?.completion;
         return;
       }
       await (conflict as ACLOperationInProgressError).waitForSettlement();
@@ -4936,6 +5064,7 @@ export class PeerborneDocument<
       });
     } finally {
       this._readerPublicationsInFlight--;
+      this._readerACLVersion = (this._readerACLVersion ?? 0) + 1;
     }
   }
 
@@ -6303,6 +6432,8 @@ export class PeerborneDocument<
             const root = message?.changes;
             const boundary = snapshot?.lastChangeNodeCID;
             const tips = this._recentTips.map((tip) => ({ ...tip }));
+            const responses = this._advertisedLoadResponseCache;
+            const responseGeneration = responses?.generation;
             const isCurrent = () =>
               gcLeaseIsCurrent(
                 this._lastSyncMessage === message && message?.changes === root,
@@ -6316,17 +6447,23 @@ export class PeerborneDocument<
                   ),
                 !this._gcClosed &&
                   this._gcLifecycle === lifecycle &&
-                  !this._isStateApplicationBlocked(),
+                  !this._isStateApplicationBlocked() &&
+                  this._advertisedLoadResponseCache === responses &&
+                  responses?.generation === responseGeneration,
               );
             const protectedCids = [
               ...(boundary ? [boundary] : []),
               ...tips.map((tip) => tip.cid),
+              ...(responses?.protectedCids() ?? []),
             ];
             const candidates = [...this._gcCandidates].filter((cid) =>
               this._ownBlocks.has(cid),
             );
+            // An advertised load response may name blocks the retained tree
+            // no longer does; one still being prepared defers collection.
             const selected =
-              message?.changeId && root && snapshot
+              message?.changeId && root && snapshot &&
+              responses?.isPreparing() !== true
                 ? filterDeletableCIDs(
                     candidates,
                     message.changeId,
@@ -6401,15 +6538,23 @@ export class PeerborneDocument<
       }
       if (!isSharedProtocolHandlerActive(admission)) return;
 
-      const loadMessage = await this._createLoadResponsePlan(message, context);
-      await beforeResponse?.();
-      if (!isSharedProtocolHandlerActive(admission)) return;
+      const advertised =
+        context === 'load-response-v4'
+          ? this._advertisedLoadResponse(message)
+          : undefined;
+      let serializedLoad: Uint8Array;
+      if (advertised !== undefined) {
+        serializedLoad = advertised.plaintext;
+      } else {
+        const loadMessage = await this._createLoadResponsePlan(message, context);
+        await beforeResponse?.();
+        if (!isSharedProtocolHandlerActive(admission)) return;
 
-      // Sign new message.
-      loadMessage.signature = await this._signAsWriterUnconditional(loadMessage);
-
-      const serializedLoad =
-        this._syncMessageSerializer.serializeSyncMessage(loadMessage);
+        loadMessage.signature =
+          await this._signAsWriterUnconditional(loadMessage);
+        serializedLoad =
+          this._syncMessageSerializer.serializeSyncMessage(loadMessage);
+      }
 
       // Encrypt the load response so keychain is not sent in plaintext.
       // NOTE: This uses the current key, which works for existing peers requesting
@@ -6442,6 +6587,7 @@ export class PeerborneDocument<
         [assembled] as Iterable<Uint8Array>,
         bootstrapRevision,
         admission,
+        advertised?.revision,
       );
     } catch {
       console.error('Shared doc-load request handling failed');
@@ -6491,7 +6637,8 @@ export class PeerborneDocument<
       }
       if (!isSharedProtocolHandlerActive(admission)) return;
 
-      if (!this._latestSnapshot) {
+      const advertised = this._advertisedLoadResponse(message);
+      if (advertised ? !advertised.hasSnapshot : !this._latestSnapshot) {
         // No snapshot available -- respond with empty payload so the peer
         // can fall back to the normal doc-load protocol.
         console.log('No snapshot available; sending an empty response');
@@ -6499,12 +6646,16 @@ export class PeerborneDocument<
         return;
       }
 
-      const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
-      snapshotMessage.signature =
-        await this._signAsWriterUnconditional(snapshotMessage);
-
-      const serialized =
-        this._syncMessageSerializer.serializeSyncMessage(snapshotMessage);
+      let serialized: Uint8Array;
+      if (advertised !== undefined) {
+        serialized = advertised.plaintext;
+      } else {
+        const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
+        snapshotMessage.signature =
+          await this._signAsWriterUnconditional(snapshotMessage);
+        serialized =
+          this._syncMessageSerializer.serializeSyncMessage(snapshotMessage);
+      }
 
       // Encrypt the response.
       const [documentKeyID, documentKey] = await this._keychain.current();
@@ -6533,6 +6684,7 @@ export class PeerborneDocument<
         [assembled] as Iterable<Uint8Array>,
         bootstrapRevision,
         admission,
+        advertised?.revision,
       );
     } catch {
       console.error('Shared snapshot-load request handling failed');
@@ -6609,52 +6761,83 @@ export class PeerborneDocument<
       }
       if (!isSharedProtocolHandlerActive(admission)) return;
 
-      const responsePlan = await this._createLoadResponsePlan(message, 'load-response-v4');
-      const hash = await loadAdvertisementHash(
-        this.documentPath, responsePlan.tips!, responsePlan.loadSecurityState!,
-        await this._loadResponseManifestHash(responsePlan),
-      );
+      // The doc-load or snapshot-load that follows this advertisement serves
+      // the plan captured here, under the authorization revision read with it.
+      const revision = this._loadResponseRevision();
+      const responses = this._advertisedLoadResponses();
+      const release = responses.reserve();
+      try {
+        const responsePlan = await this._createLoadResponsePlan(message, 'load-response-v4');
+        const hash = await loadAdvertisementHash(
+          this.documentPath, responsePlan.tips!, responsePlan.loadSecurityState!,
+          await this._loadResponseManifestHash(responsePlan),
+        );
 
-      const advertisement: CRDTSyncMessage<ChangesType> = {
-        documentId: this.documentPath,
-        signatureContext: 'security-advertisement-v1',
-        signerAuthority: responsePlan.signerAuthority,
-        tipsHash: hash,
-        loadChallenge: responsePlan.loadChallenge,
-        loadSecurityState: responsePlan.loadSecurityState,
-      };
+        const advertisement: CRDTSyncMessage<ChangesType> = {
+          documentId: this.documentPath,
+          signatureContext: 'security-advertisement-v1',
+          signerAuthority: responsePlan.signerAuthority,
+          tipsHash: hash,
+          loadChallenge: responsePlan.loadChallenge,
+          loadSecurityState: responsePlan.loadSecurityState,
+        };
 
-      advertisement.signature =
-        await this._signAsWriterUnconditional(advertisement);
+        advertisement.signature =
+          await this._signAsWriterUnconditional(advertisement);
 
-      const serialized =
-        this._syncMessageSerializer.serializeSyncMessage(advertisement);
+        const serialized =
+          this._syncMessageSerializer.serializeSyncMessage(advertisement);
 
-      // Encrypt the response with the document's current key so that an
-      // unauthorized peer that managed to connect to us but does not have
-      // the key cannot read (or use as an oracle) the tip hash.
-      const [documentKeyID, documentKey] = await this._keychain.current();
-      if (!documentKey) {
-        throw new Error(`Document ${this.documentPath} has an empty keychain!`);
+        // Encrypt the response with the document's current key so that an
+        // unauthorized peer that managed to connect to us but does not have
+        // the key cannot read (or use as an oracle) the tip hash.
+        const [documentKeyID, documentKey] = await this._keychain.current();
+        if (!documentKey) {
+          throw new Error(`Document ${this.documentPath} has an empty keychain!`);
+        }
+        const { nonce, data } = await this._authProvider.encrypt(
+          serialized,
+          documentKey,
+          this._payloadAAD(documentKeyID, 'response'),
+        );
+        if (!nonce) {
+          throw new Error(`Failed to encrypt security-advertise response! Nonce cannot be empty`);
+        }
+        const assembled = concatBytes([documentKeyID, nonce, data]);
+
+        if (revision !== undefined) {
+          responsePlan.signature =
+            await this._signAsWriterUnconditional(responsePlan);
+          const plaintext =
+            this._syncMessageSerializer.serializeSyncMessage(responsePlan);
+          if (
+            plaintext.byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE &&
+            isSharedProtocolHandlerActive(admission)
+          ) {
+            responses.put(
+              bytesToHex(responsePlan.loadChallenge!),
+              message.signature,
+              {
+                plaintext,
+                hasSnapshot: responsePlan.snapshot !== undefined,
+                revision,
+                cids: this._loadResponseBlocks(responsePlan),
+              },
+            );
+          }
+        }
+        console.log('Sending encrypted shared security-advertise response');
+
+        await this._sendAuthorizedLoadResponse(
+          message,
+          stream,
+          [assembled] as Iterable<Uint8Array>,
+          bootstrapRevision,
+          admission,
+        );
+      } finally {
+        release();
       }
-      const { nonce, data } = await this._authProvider.encrypt(
-        serialized,
-        documentKey,
-        this._payloadAAD(documentKeyID, 'response'),
-      );
-      if (!nonce) {
-        throw new Error(`Failed to encrypt security-advertise response! Nonce cannot be empty`);
-      }
-      const assembled = concatBytes([documentKeyID, nonce, data]);
-      console.log('Sending encrypted shared security-advertise response');
-
-      await this._sendAuthorizedLoadResponse(
-        message,
-        stream,
-        [assembled] as Iterable<Uint8Array>,
-        bootstrapRevision,
-        admission,
-      );
     } catch {
       console.error('Shared security-advertise request handling failed');
       // Ensure the stream is closed so the requester doesn't hang.
@@ -10802,6 +10985,7 @@ export class PeerborneDocument<
     this._gossipReceiveAdmission?.close();
     this._gossipReceiveAdmission = undefined;
     this._remoteBlockFetches?.abortAll();
+    this._advertisedLoadResponseCache?.clear();
     this._gcClosed = true;
     this._gcLifecycle = {};
     if (this._redeliveryTimer !== undefined) clearTimeout(this._redeliveryTimer);

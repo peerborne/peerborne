@@ -429,6 +429,13 @@ and installs only the changes above the served snapshot's boundary, which the
 agreed digest binds, and fails unless it applies or already holds that
 snapshot.
 
+A responder answers a load without waiting behind the frames it is still
+applying. It serves the response it captured when it advertised its state,
+and rechecks the requester's access just before sending, so neither edits
+nor a burst of incoming frames between the advertisement and the load make
+the load fail or exceed the 5 s handler deadline; see
+[initial-load quorum](../security/#initial-load-quorum).
+
 A load response carries the snapshot and the retained tree in one encrypted
 response of at most 10 MiB. A responder whose response would be larger logs a
 warning that names its size and the limit and sends nothing. A quorum-bound
