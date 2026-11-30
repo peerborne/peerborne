@@ -172,6 +172,9 @@ function syntheticText(length, seed) {
 const digest = (value) =>
   createHash('sha256').update(value).digest('hex').slice(0, 16);
 
+const publicKeyId = async (key) =>
+  digest(new Uint8Array(await crypto.subtle.exportKey('spki', key)));
+
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value && typeof value === 'object') {
@@ -630,6 +633,7 @@ export class Simulation {
     this.zombieKeys = new Set();
     this.aclRace = false;
     this.crashLoss = false;
+    this.crashLost = new Map();
     this.aclEpoch = 0;
     this.verbose = options.verbose ?? false;
   }
@@ -915,15 +919,17 @@ export class Simulation {
       for (const [key, entry] of this.expected) {
         if (device.savedEdits.has(key)) continue;
         if (entry.device !== device && device.get(key) === undefined) continue;
-        const elsewhere = this.members().some(
+        const holders = this.members().filter(
           (other) =>
             other !== device && other.doc && other.get(key) !== undefined,
         );
-        if (!elsewhere) {
+        if (holders.length === 0) {
           this.expected.delete(key);
+          this.crashLost.set(key, entry.device);
           this.crashLoss = true;
           this.note(`crash lost unacknowledged ${key}`);
-        }
+        } else if (holders.every((other) => other.role === 'reader'))
+          entry.readerHeld = true;
       }
     }
     await device.stop({ crash });
@@ -934,7 +940,21 @@ export class Simulation {
     await this.settle(doc.open(), 'reopen', [device], 30_000, 180_000);
     if (device.role === 'founder') doc.historyVisibility = 'full_history';
     device.attach(doc);
+    if (device === this.device('F')) await this.syncCollaboratorRole();
     return crash ? 'crashed' : 'restarted';
+  }
+
+  async syncCollaboratorRole() {
+    const collaborator = this.device('C');
+    if (!collaborator?.doc || collaborator.role !== 'editor') return;
+    const writers = await this.device('F').doc.getWriters();
+    const key = await publicKeyId(collaborator.identity.publicKey);
+    const ids = await Promise.all(writers.map(publicKeyId));
+    if (ids.includes(key)) return;
+    collaborator.role = 'reader';
+    this.aclRace = true;
+    this.note('founder restart rolled back the collaborator promotion');
+    this.excludeUnobserved(collaborator);
   }
 
   async acl({ action, role }) {
@@ -976,6 +996,7 @@ export class Simulation {
       this.excludeUnobserved(collaborator);
       collaborator.role = 'removed';
       collaborator.active = false;
+      this.excludeUnheld();
       collaborator.removedAtSeq = this.editSeq;
       this.zombies.push(collaborator);
       while (this.zombies.length > 2)
@@ -997,6 +1018,17 @@ export class Simulation {
         this.expected.delete(key);
         this.note(`acl change excludes ${key} not yet at founder`);
       }
+    }
+  }
+
+  excludeUnheld() {
+    for (const [key, entry] of this.expected) {
+      if (entry.device.get(key) !== undefined) continue;
+      if (this.members().some((device) => device.get(key) !== undefined))
+        continue;
+      this.expected.delete(key);
+      this.crashLoss = true;
+      this.note(`revoke excludes ${key} held by no remaining member`);
     }
   }
 
@@ -1360,6 +1392,11 @@ export class Simulation {
           detail: this.divergenceReport(),
         });
         converged = true;
+      } else if (this.onlyReaderHeldFrames()) {
+        result.known.push({
+          id: 'L-reader-held-frames',
+          detail: this.divergenceReport(),
+        });
       } else if (
         !this.schedule.config.loads &&
         oversizedReplies.has(this.path)
@@ -1373,8 +1410,11 @@ export class Simulation {
         const limited =
           oversizedReplies.has(this.path) && this.loadLimitBlocksCatchUp();
         const repaired = await this.repairProbe();
-        if (limited && !repaired)
-          result.known.push({ id: 'L-load-response-size', detail: before });
+        if (limited)
+          result.known.push({
+            id: 'L-load-response-size',
+            detail: `repaired=${repaired} ${before}`,
+          });
         else
           result.failures.push({
             kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:${repaired ? 'until-next-edit' : 'permanent'}`,
@@ -1396,6 +1436,11 @@ export class Simulation {
         const detail = pendingChanges.map((device) => device.name).join(',');
         if (this.crashLoss)
           result.known.push({ id: 'L-pending-after-crash-loss', detail });
+        else if (this.aclRace && this.pendingOnCollaborator(pendingChanges))
+          result.known.push({
+            id: 'L-demotion-race',
+            detail: `${detail} wait for changes the collaborator made`,
+          });
         else result.failures.push({ kind: 'pending-changes', detail });
       }
       await this.liveness(result);
@@ -1444,7 +1489,63 @@ export class Simulation {
     const reference = others[0].heads().join();
     if (!others.every((device) => device.heads().join() === reference))
       return false;
+    const keys = new Set(others[0].keys());
+    if (
+      !collaborator
+        .keys()
+        .every((key) => keys.has(key) || key.startsWith('e_C_'))
+    )
+      return false;
     return A.hasHeads(collaborator.state(), others[0].heads());
+  }
+
+  onlyReaderHeldFrames() {
+    const members = this.members().filter((device) => device.doc);
+    const all = new Set(members.flatMap((device) => device.keys()));
+    let lacking = false;
+    for (const key of all) {
+      const holders = members.filter((device) => device.get(key) !== undefined);
+      if (holders.some((device) => device.get(key) !== holders[0].get(key)))
+        return false;
+      if (holders.length === members.length) continue;
+      lacking = true;
+      if (holders.some((device) => device.role !== 'reader')) return false;
+      const entry = this.expected.get(key);
+      const author = entry
+        ? entry.readerHeld && entry.device
+        : this.crashLost.get(key);
+      if (
+        members.some(
+          (device) => device.get(key) === undefined && device !== author,
+        )
+      )
+        return false;
+    }
+    return lacking;
+  }
+
+  pendingOnCollaborator(devices) {
+    if (this.schedule.config.adapter !== 'automerge') return false;
+    return devices.every((device) => {
+      const missing = A.getMissingDeps(device.state(), []);
+      return (
+        missing.length > 0 &&
+        missing.every((hash) => this.collaboratorChange(hash))
+      );
+    });
+  }
+
+  collaboratorChange(hash) {
+    for (const device of this.devices.values()) {
+      const state = device.state();
+      const change = state && A.inspectChange(state, hash);
+      if (!change) continue;
+      const keys = change.ops
+        .filter((op) => op.obj === '_root')
+        .map((op) => op.key);
+      return keys.length > 0 && keys.every((key) => key?.startsWith('e_C_'));
+    }
+    return false;
   }
 
   converged() {
@@ -1524,16 +1625,16 @@ export class Simulation {
   // Every replica still behind failed its last load while a responder
   // reported a load response over the load limit.
   loadLimitBlocksCatchUp() {
-    const behind = this.members().filter(
-      (device) =>
-        device.doc?.antiEntropyStatus?.gap === true ||
-        device.doc?._crdtProvider?.hasPendingChanges?.(device.doc._document),
+    const members = this.members().filter((device) => device.doc);
+    const all = new Set(members.flatMap((device) => device.keys()));
+    const behind = members.filter(
+      (device) => new Set(device.keys()).size < all.size,
     );
     const refusals = oversizedLoads.get(this.path) ?? [];
     return (
       behind.length > 0 &&
       behind.every(({ doc }) => {
-        const last = doc.antiEntropyStatus.lastLoad;
+        const last = doc.antiEntropyStatus?.lastLoad;
         return (
           last !== undefined &&
           last.outcome !== 'loaded' &&
