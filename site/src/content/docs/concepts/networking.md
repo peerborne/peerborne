@@ -329,11 +329,15 @@ snapshots and its libp2p PeerId. It is signed by a current reader or writer
 and encrypted with the document key. A request is ignored, and rejected by
 topic validators, unless that PeerId is the GossipSub publisher of its frame,
 so a member cannot speak for other peers. Members learn the requester's
-PeerId, which GossipSub's signed `from` field already shows them. A writer answers only
-when the requester lacks its head or its snapshot, with an ordinary signed
+PeerId, which GossipSub's signed `from` field already shows them. A writer answers
+when the requester lacks its head or its snapshot, or else a concurrent
+branch whose delivered history the writer keeps, with an ordinary signed
 update, so every reply passes the normal signature, ACL and admission checks.
-Replies go to the whole topic, so one request repairs every replica that is
-behind in the same way.
+A reader answers only a current writer whose request shows it lacks a change
+in a frame it signed itself, as after it reopened from an earlier checkpoint,
+by publishing that frame again unchanged; see
+[local checkpoints](../storage/#local-checkpoints). Replies go to the whole
+topic, so one request repairs every replica that is behind in the same way.
 
 ### Bounds
 
@@ -366,9 +370,9 @@ behind in the same way.
   catch-up load runs at a time, and at most one per peer every 10 s. A
   catch-up load is aborted after 5 minutes, and its slot is released then
   even if the load has not stopped.
-- Responders keep the existing limits: one reply per document every 2 s, a
-  60 s freshness window and a 128-entry replay ledger, however many members
-  ask.
+- Responders, including readers that re-serve a frame, keep the existing
+  limits: one reply per document every 2 s, a 60 s freshness window and a
+  128-entry replay ledger, however many members ask.
 - Change blocks a frame cites without carrying are fetched within that
   frame's bounded fetches; the ones left unfetched, failed or waiting out a
   retry delay are reported to catch-up as missing changes. A missing change
@@ -376,9 +380,10 @@ behind in the same way.
   open and later replies are walked down to it until it arrives. A
   cross-linked change whose inline copy sits below a change the replica
   already holds, such as a snapshot boundary, is taken from the frame instead
-  of being fetched. A writer carries a concurrent branch it received inline
-  in its next change, so a reply repairs that branch after its author leaves;
-  see [which blocks a replica can serve](../storage/#which-blocks-a-replica-can-serve).
+  of being fetched. A writer replies with a concurrent branch it received
+  inline to a requester whose head it holds, and carries the branch in its
+  next change, so a reply repairs that branch after its author leaves; see
+  [which blocks a replica can serve](../storage/#which-blocks-a-replica-can-serve).
 
 ### Large catch-up
 
@@ -386,17 +391,27 @@ A reply carries the responder's retained tree and, when the requester lacks
 it, the snapshot. If that does not fit a GossipSub frame, no reply arrives
 and a detected gap stays open; a writer's own request still names its head.
 Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
-two members advertise can trigger an authenticated V4 load. Local evidence
-(pending CRDT state or an unfetched change) or a fresh signed advertisement
-from the connected sole writer can trigger up to three loads per gap. For a
-sole-writer advertisement, the load checks the current writer roster and
-queries only the advertising peer. Other loads prefer the newest connected
-writer that named the head. All paths require `resolveLoadSecurityCommitments`
-and enforce the configured quorum. Readers cannot sign load responses.
+two members advertise can trigger an authenticated V4 load. So can local
+evidence (pending CRDT state or an unfetched change) or a fresh signed
+advertisement from the connected sole writer. A writer is the sole writer when
+the verified writer ACL holds no other writer or, on a replica that is itself a
+writer, no writer besides the replica's own key: a founder and its one
+collaborator are each other's sole writer. A sole-writer advertisement is used
+before local evidence. Its load rechecks that the writer ACL has not changed
+and still holds only that writer and the replica's own key, queries only the
+advertising peer, and accepts one valid response from that writer, since no
+other writer exists to agree with it. Adding or removing a writer invalidates
+the advertisement. Other loads prefer the newest connected writer that named
+the head and enforce the configured quorum, so a reader of a document with
+two or more writers, or a writer with two or more other writers, loads only
+once two of them agree. All paths require `resolveLoadSecurityCommitments`.
+Readers cannot sign load responses.
 A load that leaves an advertised head unknown penalizes its advertisers, and
 an unfetched change it does not reveal is not escalated again for an hour.
 Each load that leaves anything unresolved doubles the delay before the next,
-from 60 s (`loadIntervalMs`) up to 64 minutes; only a repair resets it.
+from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
+without two advertising members, a gap that stays open waits the full
+64 minutes between loads. Only a repair resets the delay.
 Closing the document aborts a load in progress.
 
 ### Configuration and status

@@ -24,8 +24,8 @@ import {
 
 const auth = new SubtleCrypto();
 const serializer = new JSONSerializer();
-const [writer, reader, stranger] = await Promise.all(
-  Array.from({ length: 3 }, () =>
+const [writer, reader, stranger, collaborator] = await Promise.all(
+  Array.from({ length: 4 }, () =>
     crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, [
       'sign',
       'verify',
@@ -45,7 +45,7 @@ const readerPeer = '12D3KooWReaderNode';
 const writerPeer = '12D3KooWWriterNode';
 const base58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
-function harness(identity = writer) {
+function harness(identity = writer, writers = [writer]) {
   const published = [];
   const work = { signatures: 0, verifications: 0, encryptions: 0 };
   const provider = Object.create(auth);
@@ -88,8 +88,8 @@ function harness(identity = writer) {
     _writerKeysVersion: 1,
     _writerMutationsInFlight: 0,
     _writers: {
-      users: async () => [writer.publicKey],
-      check: async (key) => key === writer.publicKey,
+      users: async () => writers.map(({ publicKey }) => publicKey),
+      check: async (key) => writers.some(({ publicKey }) => publicKey === key),
     },
     _readers: {
       users: async () => [reader.publicKey],
@@ -830,8 +830,8 @@ test('the codec rejects other domains, missing or extra fields and a non-string 
     );
 });
 
-function observedHarness(identity = writer) {
-  const fixture = harness(identity);
+function observedHarness(identity = writer, writers) {
+  const fixture = harness(identity, writers);
   const calls = { admitted: 0, advertisements: [], equivalent: 0 };
   const antiEntropy = new AntiEntropy(
     resolveAntiEntropyConfig(),
@@ -904,6 +904,165 @@ test('a verified member request with an unknown head records the member and the 
   ]);
   assert.equal(responder.published.length, 1);
   assert.equal(responder.work.verifications, 1);
+});
+
+test('the only other writer of a writer replica is its sole writer, unless a third writer, a reader replica or its own key', async () => {
+  await withClock(async (clock) => {
+    const writerKey = await auth.serializePublicKey(writer.publicKey);
+    const collaboratorKey = await auth.serializePublicKey(
+      collaborator.publicKey,
+    );
+    const pair = [writer, collaborator];
+    const observe = async (local, writers, signed) => {
+      const fixture = observedHarness(local, writers);
+      await handle(fixture.document, signed);
+      return fixture.calls.advertisements;
+    };
+    const signed = await request(writer);
+    const editor = observedHarness(collaborator, pair);
+    await handle(editor.document, signed);
+    assert.deepEqual(editor.calls.advertisements, [
+      [writerKey, writerPeer, otherRoot, true, {
+        writerVersion: 1,
+        issuedAtMs: signed.issuedAtMs,
+      }],
+    ]);
+    const witness = {
+      ...editor.calls.advertisements[0][4],
+      member: writerKey,
+      peer: writerPeer,
+    };
+    assert.equal(editor.document._canLoadFromSoleWriter(witness), true);
+    const laptop = '12D3KooWCollaboratorLaptop';
+    const own = await request(collaborator, { requesterPeer: laptop });
+    assert.deepEqual(await observe(writer, pair, own), [
+      [collaboratorKey, laptop, otherRoot, true, {
+        writerVersion: 1,
+        issuedAtMs: own.issuedAtMs,
+      }],
+    ]);
+    assert.deepEqual(await observe(collaborator, pair, own), [
+      [collaboratorKey, laptop, otherRoot, true, undefined],
+    ]);
+    assert.deepEqual(
+      await observe(collaborator, [writer, collaborator, stranger], signed),
+      [[writerKey, writerPeer, otherRoot, true, undefined]],
+    );
+    assert.deepEqual(await observe(reader, pair, signed), [
+      [writerKey, writerPeer, otherRoot, true, undefined],
+    ]);
+    for (const forged of [
+      { ...signed, signature: Base64.fromUint8Array(new Uint8Array(96)) },
+      {
+        ...(await request(stranger, { requesterPeer: writerPeer })),
+        requester: writerKey,
+      },
+      await request(writer, { issuedAtMs: Date.now() - 61_000 }),
+    ])
+      assert.deepEqual(await observe(collaborator, pair, forged), []);
+    clock.advance(60_001);
+    assert.equal(editor.document._canLoadFromSoleWriter(witness), false);
+  });
+});
+
+test('removing a writer changes which advertisement is a sole-writer witness', async () => {
+  await withClock(async (clock) => {
+    const writerKey = await auth.serializePublicKey(writer.publicKey);
+    const roster = [writer, collaborator, stranger];
+    const { document, calls } = observedHarness(collaborator, roster);
+    const advertise = async (index) => {
+      clock.advance(30_000);
+      const signed = await request(writer, {
+        requestId: String(index).repeat(32),
+        knownTips: [`bafkqaa${'abc'[index]}`],
+      });
+      await handle(document, signed);
+      return signed;
+    };
+    await advertise(0);
+    assert.equal(calls.advertisements.length, 1);
+    assert.equal(calls.advertisements[0][4], undefined);
+    roster.pop();
+    document._writerKeysVersion++;
+    const current = await advertise(1);
+    assert.deepEqual(calls.advertisements[1][4], {
+      writerVersion: 2,
+      issuedAtMs: current.issuedAtMs,
+    });
+    const witness = {
+      ...calls.advertisements[1][4],
+      member: writerKey,
+      peer: writerPeer,
+    };
+    assert.equal(document._canLoadFromSoleWriter(witness), true);
+    document._writerMutationsInFlight++;
+    assert.equal(document._canLoadFromSoleWriter(witness), false);
+    document._writerMutationsInFlight--;
+    roster.shift();
+    document._writerKeysVersion++;
+    assert.equal(document._canLoadFromSoleWriter(witness), false);
+    await advertise(2);
+    assert.equal(calls.advertisements.length, 2);
+  });
+});
+
+test('a sole-writer load probes only beside the replica\'s own key, never beside a third writer, for a reader replica or on a first load', async () => {
+  const [writerKey, collaboratorKey, strangerKey] = await Promise.all(
+    [writer, collaborator, stranger].map(({ publicKey }) =>
+      auth.serializePublicKey(publicKey),
+    ),
+  );
+  const attempt = async (local, authorities, bootstrap = false) => {
+    const { document } = harness(local, [writer, collaborator]);
+    const probed = [];
+    const address = { toString: () => `/p2p/${writerPeer}` };
+    Object.assign(document, {
+      _shuffledPeers: async (onlyPeer) => {
+        assert.equal(onlyPeer, writerPeer);
+        return [address];
+      },
+      _captureLoadSession: async () => ({
+        authorities: authorities.map((authorityId) => ({ authorityId })),
+        bootstrap,
+      }),
+      _addressLoadSession: (_session, responder) => {
+        probed.push(responder);
+        throw new Error('probe reached');
+      },
+    });
+    const loaded = document
+      ._loadAuthenticated(writerPeer, undefined, {
+        member: writerKey,
+        peer: writerPeer,
+        writerVersion: 1,
+        issuedAtMs: Date.now(),
+      })
+      .then(
+        (result) => result,
+        (error) => error.name,
+      );
+    return { result: await loaded, probed };
+  };
+  for (const [local, authorities] of [
+    [collaborator, [writerKey, collaboratorKey]],
+    [collaborator, [collaboratorKey, writerKey]],
+    [reader, [writerKey]],
+  ])
+    assert.deepEqual(await attempt(local, authorities), {
+      result: 'LoadQuorumFailedError',
+      probed: [writerPeer],
+    });
+  for (const [local, authorities, bootstrap] of [
+    [collaborator, [writerKey, collaboratorKey, strangerKey]],
+    [reader, [writerKey, collaboratorKey]],
+    [collaborator, [collaboratorKey]],
+    [collaborator, [collaboratorKey, strangerKey]],
+    [collaborator, [writerKey, collaboratorKey], true],
+  ])
+    assert.deepEqual(await attempt(local, authorities, bootstrap), {
+      result: false,
+      probed: [],
+    });
 });
 
 test('a request is ignored unless the PeerId it signs published it', async () => {

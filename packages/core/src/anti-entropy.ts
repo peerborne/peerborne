@@ -49,6 +49,7 @@ export interface AntiEntropyConfig {
   /**
    * Minimum delay between this document's loads. It doubles after each load
    * that leaves the gap open, up to 64 times, and is reset only by a repair.
+   * After a gap's third load without corroboration it is 64 times.
    * Default: 60 000 ms.
    */
   loadIntervalMs: number;
@@ -209,7 +210,11 @@ export interface AntiEntropyHost {
   ): Promise<boolean>;
 }
 
-/** A verified sync request from the document's sole writer. */
+/**
+ * A verified sync request from the document's sole writer, or from the only
+ * writer besides this replica's own writer key, such as a founder for its one
+ * collaborator. No other writer could corroborate that writer's state.
+ */
 export interface SoleWriterAdvertisement {
   readonly member: string;
   readonly peer: string;
@@ -360,7 +365,7 @@ const MAX_ADVERTISEMENT_CHECKS = 4;
 const ADVERTISEMENT_CHECK_REFILL_MS = 2_000;
 // This many equivalent advertisements substitute for local evidence.
 const CORROBORATING_MEMBERS = 2;
-// Loads one gap may start without corroboration.
+// Uncorroborated loads per gap before the next waits the longest backoff.
 const MAX_LOCAL_GAP_LOADS = 3;
 const MEMBER_PEER_TTL_MS = 60 * 60 * 1000;
 const UNRESOLVED_CHANGE_TTL_MS = 60 * 60 * 1000;
@@ -416,12 +421,14 @@ function remember<V>(
  *
  * Advertisements are keyed by the verified member that sent them, so one
  * identity counts once however many PeerIds it uses. A head only one member
- * advertises is asked for over gossip but never loaded for; a load needs two
- * members advertising the same head, or local evidence (pending CRDT state or
- * an unfetched change), and at most three loads per gap use local evidence
- * alone. A load that leaves an advertised head or a change unknown penalizes
- * that member, or remembers that change as unresolvable, and closes that part
- * of the gap as abandoned rather than repaired.
+ * advertises is asked for over gossip but never loaded for, unless that member
+ * is the sole writer; a load needs two members advertising the same head,
+ * local evidence (pending CRDT state or an unfetched change), or a current
+ * sole-writer advertisement, which is preferred to local evidence. After three
+ * loads without corroboration, a gap that stays open waits the longest load
+ * backoff between loads. A load that leaves an advertised head or a change
+ * unknown penalizes that member, or remembers that change as unresolvable, and
+ * closes that part of the gap as abandoned rather than repaired.
  */
 export class AntiEntropy {
   private closed = false;
@@ -941,13 +948,9 @@ export class AntiEntropy {
 
   private async runLoad(now: number): Promise<void> {
     const corroborated = this.corroboratedHead();
-    const mayLoadWithoutCorroboration =
-      this.localGapLoads < MAX_LOCAL_GAP_LOADS;
-    const localGap =
-      mayLoadWithoutCorroboration &&
-      (this.missing.size > 0 || this.host.hasPendingChanges());
+    const localGap = this.missing.size > 0 || this.host.hasPendingChanges();
     const soleWriter =
-      mayLoadWithoutCorroboration && corroborated === undefined && !localGap
+      corroborated === undefined
         ? [...this.advertised.values()].find(
             ({ soleWriter }) =>
               soleWriter !== undefined &&
@@ -1005,7 +1008,10 @@ export class AntiEntropy {
     const unresolved = this.abandonMissing(at) || penalized;
     const open = this.refreshGap();
     if (open || unresolved || outcome !== 'loaded')
-      this.loadBackoff = Math.min(this.loadBackoff * 2, MAX_LOAD_BACKOFF);
+      this.loadBackoff =
+        this.localGapLoads >= MAX_LOCAL_GAP_LOADS
+          ? MAX_LOAD_BACKOFF
+          : Math.min(this.loadBackoff * 2, MAX_LOAD_BACKOFF);
     this.loadNotBefore = at + this.config.loadIntervalMs * this.loadBackoff;
     this.lastLoad = Object.freeze({
       at,
