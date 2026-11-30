@@ -62,11 +62,12 @@ Documented limitations are reported as `known=` and do not fail a run:
 | `L-load-response-size`        | Replicas missing edits failed their last load because its response exceeded 10 MiB.        |
 | `L-pending-after-crash-loss`  | A change waits forever for an edit that its crashed author lost before anyone received it. |
 | `L-reader-held-frames`        | A writer reopened after a crash lacks its own edits that only readers hold.                |
+| `L-writer-held-frames`        | A writer reopened after a crash lacks its own edits that other members hold.               |
 
 `L-demotion-race` also covers changes that wait on every other replica for the
 edit the collaborator made in the race, once it is promoted again.
 `L-load-response-size` is reported even when a later edit repairs the
-divergence.
+divergence, and `L-writer-held-frames` only when one does.
 
 ## Timing
 
