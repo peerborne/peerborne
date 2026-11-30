@@ -52,7 +52,7 @@ this browser's vaults.
 This is not a password lock, backup, cross-device identity transfer, or
 peer-assisted recovery. Clearing site data removes access. Authenticated old
 checkpoints can still be replayed by a storage attacker; preventing rollback
-requires an independently protected anchor. Checkpoints are bounded to 16 MiB
+requires an independently protected anchor. Checkpoints are bounded to 64 MiB
 and must not be transmitted or persisted without encryption.
 
 ## Required key material
