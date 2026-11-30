@@ -395,6 +395,55 @@ describe('anti-entropy triggering', () => {
     expect(state.requestTimes).toEqual([1_000, 21_500]);
   });
 
+  test('manual requests sent more often than the gap spacing do not hold back the load of a reopened gap', async () => {
+    const { time, host, state, antiEntropy } = setup({
+      intervalMs: 4_000,
+      minRequestIntervalMs: 2_000,
+      peerCooldownMs: 2_000,
+      loadAfterMs: 3_000,
+      loadIntervalMs: 5_000,
+    });
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['laptop']);
+    let held = false;
+    let serving = false;
+    state.load = async () => {
+      held = serving;
+      return serving;
+    };
+    const witness = {
+      writerVersion: 1,
+      issuedAtMs: START,
+      ownKey: true,
+    };
+    let manualAt = 12_600;
+    const advance = async (until: number) => {
+      for (let at = time.now + 100; at <= until; at += 100) {
+        await time.to(at);
+        if (at >= manualAt) {
+          antiEntropy.manualRequest();
+          manualAt = at + 2_600;
+        }
+      }
+    };
+    antiEntropy.start();
+    await time.to(10_000);
+    antiEntropy.loadNotice('me', 'laptop', () => false, witness, true);
+    await advance(30_000);
+    expect(state.loads).toHaveLength(1);
+    expect(antiEntropy.status().gap).toBe(false);
+
+    serving = true;
+    const requests = state.requestTimes.length;
+    antiEntropy.loadNotice('me', 'laptop', () => held, witness, true);
+    await advance(40_000);
+    expect(state.requestTimes).toHaveLength(requests);
+    expect(state.loads).toHaveLength(2);
+    expect(state.loads[1]!.at).toBeLessThanOrEqual(36_000);
+    expect(antiEntropy.status().gap).toBe(false);
+    antiEntropy.close();
+  });
+
   test('an acknowledgment that cannot be sent is not retried, and none is scheduled once closed', async () => {
     const { time, state, host, antiEntropy } = setup();
     antiEntropy.start();
@@ -539,13 +588,13 @@ describe('anti-entropy load escalation', () => {
     expect(Math.max(...gaps)).toBe(45_000);
   });
 
-  test('local evidence keeps loading an open gap, at the longest backoff after three loads', async () => {
+  test('local evidence keeps loading an open gap, at the longest backoff after three answered loads', async () => {
     const { time, state, events, antiEntropy } = setup();
     state.pending = true;
     let attempt = 0;
     state.load = async () => {
-      if (attempt++ % 2) throw new Error('quorum');
-      return false;
+      if (attempt++ % 2) throw quorumFailure('no-agreement');
+      return true;
     };
     antiEntropy.start();
     await time.to(9_000_000);
@@ -560,9 +609,96 @@ describe('anti-entropy load escalation', () => {
       events
         .filter((event) => event.type === 'load')
         .map((event) => event.type === 'load' && event.outcome),
-    ).toEqual(['not-served', 'failed', 'not-served', 'failed', 'not-served']);
+    ).toEqual(['loaded', 'failed', 'loaded', 'failed', 'loaded']);
     expect(antiEntropy.status().gap).toBe(true);
   });
+
+  test('loads that reach no responder or fail only on transport double the backoff without the longest wait', async () => {
+    const { time, state, events, antiEntropy } = setup();
+    state.pending = true;
+    let attempt = 0;
+    state.load = async () => {
+      if (attempt++ % 2) throw quorumFailure('insufficient-responses');
+      return false;
+    };
+    antiEntropy.start();
+    await time.to(9_000_000);
+    expect(state.loads).toEqual([
+      { at: 16_000 },
+      { at: 136_000 },
+      { at: 376_000 },
+      { at: 856_000 },
+      { at: 1_816_000 },
+      { at: 3_736_000 },
+      { at: 7_576_000 },
+    ]);
+    expect(
+      events
+        .filter((event) => event.type === 'load')
+        .map((event) => event.type === 'load' && event.outcome),
+    ).toEqual([
+      'not-served',
+      'failed',
+      'not-served',
+      'failed',
+      'not-served',
+      'failed',
+      'not-served',
+    ]);
+    expect(antiEntropy.status().gap).toBe(true);
+  });
+
+  test.each([
+    ['time out', [undefined, undefined, undefined]],
+    ['reach no peer and then time out', [false, false, undefined]],
+  ])(
+    'three catch-up loads that %s keep the doubling backoff, the missing change and the sole writer unpenalized',
+    async (_name, failures) => {
+      const { time, host, state, antiEntropy } = setup({
+        intervalMs: 4_000,
+        minRequestIntervalMs: 2_000,
+        peerCooldownMs: 2_000,
+        loadAfterMs: 3_000,
+        loadIntervalMs: 5_000,
+      });
+      host.canLoadFromSoleWriter = () => true;
+      state.connected = new Set(['peer-c']);
+      let attempt = 0;
+      state.load = async () => {
+        if (attempt < failures.length) {
+          if (failures[attempt++] === false) return false;
+          throw quorumFailure('insufficient-responses');
+        }
+        state.known.add('head');
+        state.known.add('missing');
+        return true;
+      };
+      antiEntropy.start();
+      antiEntropy.memberPeer('peer-c');
+      antiEntropy.missingChange('missing');
+      antiEntropy.advertisement('c', 'peer-c', 'head', true, {
+        writerVersion: 1,
+        issuedAtMs: START,
+      });
+      await time.to(35_000);
+      expect(state.loads.map(({ at }) => at)).toEqual([4_000, 14_000, 34_000]);
+      expect(state.loads[0]).toEqual({ peer: 'peer-c', at: 4_000 });
+      expect(antiEntropy.admitAdvertisement('c', 'head')).toBe(true);
+      const suppressed = antiEntropy.status().suppressed;
+      antiEntropy.missingChange('missing');
+      expect(antiEntropy.status().suppressed).toBe(suppressed);
+
+      await time.to(80_000);
+      expect(state.loads.map(({ at }) => at)).toEqual([
+        4_000, 14_000, 34_000, 74_000,
+      ]);
+      expect(antiEntropy.status()).toMatchObject({
+        gap: false,
+        lastLoad: { at: START + 74_000, outcome: 'loaded' },
+      });
+      antiEntropy.close();
+    },
+  );
 
   test('a current sole-writer advertisement is preferred to local evidence and loads only from its writer', async () => {
     const { time, host, state, antiEntropy } = setup();
@@ -610,6 +746,116 @@ describe('anti-entropy load escalation', () => {
     expect(state.loads).toEqual([{ at: 16_000 }]);
     await time.to(76_000);
     expect(state.loads).toEqual([{ at: 16_000 }, { at: 76_000 }]);
+  });
+});
+
+describe('anti-entropy after loads that reached no responder', () => {
+  test('a sole writer that reconnects after a partition is loaded from promptly and unpenalized', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    state.pending = true;
+    state.load = async () => {
+      if (!state.connected.has('c')) return false;
+      state.pending = false;
+      state.known.add('head-2');
+      return true;
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'c', 'head-1', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    state.connected.delete('c');
+    await time.to(400_000);
+    expect(state.loads).toEqual([
+      { at: 16_000 },
+      { at: 136_000 },
+      { at: 376_000 },
+    ]);
+
+    state.connected.add('c');
+    expect(antiEntropy.admitAdvertisement('m', 'head-2')).toBe(true);
+    antiEntropy.advertisement('m', 'c', 'head-2', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 400_000,
+    });
+    await time.to(436_000);
+    expect(state.loads.at(-1)).toEqual({ peer: 'c', at: 436_000 });
+    expect(antiEntropy.status()).toMatchObject({
+      gap: false,
+      lastLoad: { peer: 'c', outcome: 'loaded' },
+    });
+  });
+
+  test('a member whose loads never answer restores the backoff at most once per window, which doubles', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    state.load = async () => {
+      throw quorumFailure('insufficient-responses');
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    for (let at = 1_000, head = 0; at < 3_600_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitAdvertisement('m', `head-${head}`))
+        antiEntropy.advertisement('m', 'c', `head-${head++}`, true, {
+          writerVersion: 1,
+          issuedAtMs: START + at,
+        });
+    }
+    expect(state.loads.map(({ at }) => at)).toEqual([
+      21_000, 81_000, 201_000, 342_000, 462_000, 702_000, 962_000, 1_082_000,
+      1_322_000, 1_802_000, 2_171_000, 2_291_000, 2_531_000, 3_011_000,
+    ]);
+    antiEntropy.close();
+  });
+
+  test("a sole writer's later notices are never penalized while loads from its peer time out", async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['w']);
+    state.pending = true;
+    state.load = async () => {
+      throw quorumFailure('insufficient-responses');
+    };
+    antiEntropy.start();
+    let refused = 0;
+    for (let at = 1_000; at < 1_200_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitLoadNotice('m'))
+        antiEntropy.loadNotice('m', 'w', () => false, {
+          writerVersion: 1,
+          issuedAtMs: START + at,
+        });
+      else refused++;
+    }
+    expect(refused).toBe(0);
+    expect(state.loads.length).toBeGreaterThan(3);
+    antiEntropy.close();
+  });
+
+  test('loads that fail with blame keep escalating while other members advertise', async () => {
+    const { time, state, antiEntropy } = setup();
+    state.pending = true;
+    state.load = async () => {
+      throw quorumFailure('no-agreement');
+    };
+    antiEntropy.start();
+    for (let at = 1_000, head = 0; at < 4_300_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitAdvertisement('r', `head-${head}`))
+        antiEntropy.advertisement('r', 'r', `head-${head++}`, false);
+    }
+    expect(state.loads).toEqual([
+      { at: 16_000 },
+      { at: 136_000 },
+      { at: 376_000 },
+      { at: 4_216_000 },
+    ]);
+    antiEntropy.close();
   });
 });
 
@@ -1213,6 +1459,26 @@ describe('anti-entropy load notices that stay unresolved', () => {
     expect(state.loads).toEqual([]);
   });
 
+  test("a writer's notice expires without a penalty after a load from its peer timed out", async () => {
+    const { time, host, state, events, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['w']);
+    state.load = async () => {
+      throw quorumFailure('insufficient-responses');
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.loadNotice('m', 'w', () => false, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    await time.to(200_000);
+    expect(state.loads).toEqual([{ peer: 'w', at: 21_000 }]);
+    expect(events.some((event) => event.type === 'abandoned')).toBe(true);
+    expect(antiEntropy.status().gap).toBe(false);
+    expect(antiEntropy.admitLoadNotice('m')).toBe(true);
+  });
+
   test("this replica's own key is never penalized for an unresolved notice", async () => {
     const { time, host, state, events, antiEntropy } = setup();
     host.canLoadFromSoleWriter = () => true;
@@ -1282,7 +1548,7 @@ describe('anti-entropy own-key notices beside own-key advertisements', () => {
       return load(peer, signal);
     };
     state.connected = new Set(['laptop']);
-    state.load = async () => held;
+    state.load = async () => true;
     antiEntropy.start();
     await time.to(1_000);
     state.pending = true;

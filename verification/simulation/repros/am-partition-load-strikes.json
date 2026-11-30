@@ -1,0 +1,266 @@
+{
+  "seed": 9062,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "off",
+    "gc": true,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": true,
+    "keepRecent": 5,
+    "snapshotInterval": 7,
+    "churn": true,
+    "late": false
+  },
+  "ops": [
+    {
+      "op": "requestSync",
+      "replica": "F"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_0",
+      "size": 0,
+      "seed": 887046035
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": true,
+      "kind": "plaintext"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_1",
+      "size": 2084,
+      "seed": 930283495
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": true,
+      "kind": "plaintext"
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "persist",
+      "replica": "F",
+      "kind": "encrypted"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_2",
+      "size": 0,
+      "seed": 563426524
+    },
+    {
+      "op": "partition",
+      "groups": [
+        [
+          "C"
+        ],
+        [
+          "F"
+        ]
+      ]
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_3",
+      "size": 589197,
+      "seed": 828738070
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_4",
+      "size": 546602,
+      "seed": 18516484
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_5",
+      "size": 442279,
+      "seed": 700840191
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_6",
+      "size": 626241,
+      "seed": 847331395
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_7",
+      "size": 890065,
+      "seed": 947857983
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_8",
+      "size": 688748,
+      "seed": 145634932
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "faults",
+      "drop": 0,
+      "dup": 0.05,
+      "maxDelay": 120,
+      "reset": 0
+    },
+    {
+      "op": "restart",
+      "replica": "C",
+      "crash": true,
+      "kind": "plaintext"
+    },
+    {
+      "op": "snapshot",
+      "replica": "C"
+    },
+    {
+      "op": "wait",
+      "ms": 1379
+    },
+    {
+      "op": "requestSync",
+      "replica": "F"
+    },
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_9",
+          "size": 0,
+          "seed": 408383543
+        },
+        {
+          "replica": "C",
+          "key": "e_C_10",
+          "size": 0,
+          "seed": 424303857
+        }
+      ]
+    },
+    {
+      "op": "partition",
+      "groups": [
+        [
+          "C"
+        ],
+        [
+          "F"
+        ]
+      ]
+    },
+    {
+      "op": "wait",
+      "ms": 45000
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_11",
+      "size": 526290,
+      "seed": 522524440
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_12",
+      "size": 631916,
+      "seed": 281990290
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_13",
+      "size": 574570,
+      "seed": 638932654
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_14",
+      "size": 546540,
+      "seed": 462570903
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_15",
+      "size": 441469,
+      "seed": 73847742
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_16",
+      "size": 575652,
+      "seed": 537333427
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "gc",
+      "replica": "C"
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_17",
+      "size": 0,
+      "seed": 744242074
+    },
+    {
+      "op": "restart",
+      "replica": "C",
+      "crash": false,
+      "kind": "plaintext"
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_18",
+      "size": 0,
+      "seed": 3099126
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_19",
+      "size": 0,
+      "seed": 640023192
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_20",
+      "size": 0,
+      "seed": 107046429
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_21",
+      "size": 931339,
+      "seed": 13873929
+    }
+  ]
+}

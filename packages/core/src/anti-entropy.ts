@@ -56,8 +56,10 @@ export interface AntiEntropyConfig {
   /**
    * Minimum delay between this document's loads. It doubles after each load
    * that leaves the gap open, up to 64 times, and is reset only by a repair.
-   * After a gap's third load without corroboration it is 64 times.
-   * Default: 60 000 ms.
+   * After the third load of a gap that a responder answered without
+   * corroboration it is 64 times. A member's verified advertisement or notice
+   * undoes the doublings of loads that reached no responder, at most once
+   * per member every 5 minutes, doubling to 2 hours. Default: 60 000 ms.
    */
   loadIntervalMs: number;
 }
@@ -381,7 +383,7 @@ const MAX_ADVERTISEMENT_CHECKS = 4;
 const ADVERTISEMENT_CHECK_REFILL_MS = 2_000;
 // This many equivalent advertisements substitute for local evidence.
 const CORROBORATING_MEMBERS = 2;
-// Uncorroborated loads per gap before the next waits the longest backoff.
+// Answered uncorroborated loads per gap before the next waits the longest backoff.
 const MAX_LOCAL_GAP_LOADS = 3;
 const MEMBER_PEER_TTL_MS = 60 * 60 * 1000;
 const UNRESOLVED_CHANGE_TTL_MS = 60 * 60 * 1000;
@@ -414,8 +416,9 @@ interface Advertisement {
 
 // Load failures that show a responder served state it could not back: a
 // response that contradicted its advertisement or named blocks it could not
-// serve, or authorities that disagree. A failure to reach a responder, a
-// timeout or a local conflict blames nobody and only backs off.
+// serve, or authorities that disagree. A load that reached no responder, a
+// failure to reach one, a timeout or a local conflict blames nobody and only
+// backs off.
 const BLAMED_LOAD_FAILURES: ReadonlySet<LoadQuorumFailedReason> = new Set<
   LoadQuorumFailedReason
 >([
@@ -485,12 +488,17 @@ function remember<V>(
  * load notice counts as that writer advertising state this replica lacks
  * until the replica holds it; notices from two writers corroborate each
  * other, and a head advertisement never retracts a notice. After three
- * loads without corroboration, a gap that stays open waits the longest load
- * backoff between loads. A load that leaves an advertised head or a change
- * unknown penalizes that member, or remembers that change as unresolvable, and
- * closes that part of the gap as abandoned rather than repaired. A load that
- * failed only to reach a responder or in time blames no member and backs off;
- * this replica's own key is never penalized.
+ * loads that a responder answered without corroboration, a gap that stays
+ * open waits the longest load backoff between loads. A load that leaves an
+ * advertised head or a change unknown penalizes that member, or remembers that
+ * change as unresolvable, and closes that part of the gap as abandoned rather
+ * than repaired. A load that reached no responder, or failed only to reach
+ * one or in time, blames no member, leaves unfetched changes open and only
+ * doubles the backoff. Until a load from the peer it tried is answered, an
+ * advertisement or notice from that peer expires without a penalty, as does
+ * one from a disconnected sole writer. A member's next verified
+ * advertisement or notice undoes those doublings, at most once per member
+ * per window. This replica's own key is never penalized.
  */
 export class AntiEntropy {
   private closed = false;
@@ -517,6 +525,8 @@ export class AntiEntropy {
   >();
   private readonly missing = new Set<string>();
   private readonly unresolved = new Map<string, number>();
+  /** Peers whose last catch-up load reached no responder. */
+  private readonly unreached = new Map<string, number>();
   private gapSince?: number;
   private gapRequestAt?: number;
   private gapTrigger: AntiEntropyTrigger = 'periodic';
@@ -524,6 +534,12 @@ export class AntiEntropy {
   private localGapLoads = 0;
   private loadNotBefore = 0;
   private loadBackoff = 1;
+  /** The load backoff that loads a responder answered set on their own. */
+  private answeredLoadBackoff = 1;
+  private readonly backoffRestores = new Map<
+    string,
+    { readonly until: number; readonly restores: number }
+  >();
   private loading?: AbortController;
   private requests = 0;
   private loads = 0;
@@ -708,6 +724,7 @@ export class AntiEntropy {
       },
       MAX_ADVERTISERS,
     );
+    this.restoreLoadBackoff(member);
     this.gap('advertised-state', member);
   }
 
@@ -760,6 +777,7 @@ export class AntiEntropy {
     };
     if (this.closed || holds(notice)) return;
     remember(this.noticed, member, notice, MAX_ADVERTISERS);
+    this.restoreLoadBackoff(member);
     this.gap('load-notice', member);
   }
 
@@ -803,13 +821,17 @@ export class AntiEntropy {
     this.arm();
   }
 
-  /** The application sent a request itself. */
+  /**
+   * The application sent a request itself. It counts as the request after
+   * which an open gap's load is due.
+   */
   manualRequest(): void {
     if (this.closed) return;
     const now = this.clock.now();
     this.acknowledgmentAt = undefined;
     this.lastRequestAt = now;
     this.periodicAt = now + this.jitteredInterval();
+    if (this.gapSince !== undefined) this.gapRequestAt ??= now;
     this.arm();
   }
 
@@ -870,14 +892,24 @@ export class AntiEntropy {
   /** Drop resolved and expired signals. Returns whether a gap remains open. */
   private refreshGap(): boolean {
     const now = this.clock.now();
-    for (const [member, { head, at }] of this.advertised) {
-      if (this.host.isKnown(head)) this.advertised.delete(member);
-      else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
+    for (const [member, advertisement] of this.advertised) {
+      if (this.host.isKnown(advertisement.head)) this.advertised.delete(member);
+      else if (now - advertisement.at >= this.advertisementTtl()) {
+        if (this.unreachable(advertisement)) {
+          this.advertised.delete(member);
+          this.gapAbandoned = true;
+        } else this.penalize(member, now);
+      }
     }
     for (const [member, notice] of this.noticed) {
       if (holds(notice)) this.noticed.delete(member);
       else if (now - notice.at >= this.advertisementTtl())
-        this.dropNotice(member, notice, now);
+        this.dropNotice(
+          member,
+          notice,
+          now,
+          notice.own || this.unreachable(notice),
+        );
     }
     for (const cid of this.missing)
       if (this.host.isKnown(cid)) this.missing.delete(cid);
@@ -905,6 +937,9 @@ export class AntiEntropy {
       } else {
         this.requestBackoff = 0;
         this.loadBackoff = 1;
+        this.answeredLoadBackoff = 1;
+        this.backoffRestores.clear();
+        this.unreached.clear();
         this.emit({ type: 'repaired', at: now, afterMs });
       }
     }
@@ -1109,7 +1144,6 @@ export class AntiEntropy {
       this.loadNotBefore = now + 1_000 + this.clock.random() * 2_000;
       return;
     }
-    if (corroborated === undefined) this.localGapLoads++;
     const loading = new AbortController();
     this.loading = loading;
     this.phase = 'loading';
@@ -1118,7 +1152,7 @@ export class AntiEntropy {
       CATCH_UP_LOAD_DEADLINE_MS,
     );
     let outcome: AntiEntropyLoadOutcome;
-    let blamed = true;
+    let blamed = false;
     try {
       outcome = (await untilAborted(
         this.host.load(peer, loading.signal, soleWriter),
@@ -1138,14 +1172,25 @@ export class AntiEntropy {
     if (this.closed) return;
     const at = this.clock.now();
     this.loads++;
-    const penalized = blamed && this.penalizeUnresolved(at, peer);
-    const unresolved = this.abandonMissing(at) || penalized;
+    const answered = outcome === 'loaded' || blamed;
+    if (peer !== undefined) {
+      if (answered) this.unreached.delete(peer);
+      else remember(this.unreached, peer, at, MAX_TRACKED_PEERS);
+    }
+    if (answered && corroborated === undefined) this.localGapLoads++;
+    const penalized = answered && this.penalizeUnresolved(at, peer);
+    const unresolved = (answered && this.abandonMissing(at)) || penalized;
     const open = this.refreshGap();
-    if (open || unresolved || outcome !== 'loaded')
-      this.loadBackoff =
-        this.localGapLoads >= MAX_LOCAL_GAP_LOADS
+    if (open || unresolved || outcome !== 'loaded') {
+      const longest = answered && this.localGapLoads >= MAX_LOCAL_GAP_LOADS;
+      this.loadBackoff = longest
+        ? MAX_LOAD_BACKOFF
+        : Math.min(this.loadBackoff * 2, MAX_LOAD_BACKOFF);
+      if (answered)
+        this.answeredLoadBackoff = longest
           ? MAX_LOAD_BACKOFF
-          : Math.min(this.loadBackoff * 2, MAX_LOAD_BACKOFF);
+          : Math.min(this.answeredLoadBackoff * 2, MAX_LOAD_BACKOFF);
+    }
     this.loadNotBefore = at + this.config.loadIntervalMs * this.loadBackoff;
     this.lastLoad = Object.freeze({
       at,
@@ -1163,8 +1208,8 @@ export class AntiEntropy {
   /**
    * Members whose advertised head a load did not reveal are penalized, and
    * so is the writer whose noticed state a load from its own `peer` did not
-   * reveal, after a load that returned state or none, or whose response
-   * failed verification. Other writers' notices stay open until they expire.
+   * reveal, after a load that returned state or whose response failed
+   * verification. Other writers' notices stay open until they expire.
    */
   private penalizeUnresolved(now: number, peer: string | undefined): boolean {
     let penalized = false;
@@ -1181,13 +1226,61 @@ export class AntiEntropy {
     return penalized;
   }
 
-  /** Close an unresolved notice, penalizing its writer unless it is our own key. */
+  /**
+   * The last load from the record's peer reached no responder, or its sole
+   * writer is disconnected, so its expiry is not penalized.
+   */
+  private unreachable(record: Advertisement | LoadNoticeRecord): boolean {
+    return (
+      this.unreached.has(record.peer) ||
+      (record.soleWriter !== undefined && !this.host.isConnected(record.peer))
+    );
+  }
+
+  /**
+   * A verified advertisement or notice from `member` shows that members are
+   * reachable again, so the load backoff drops back to what answered loads
+   * set and the next load is due that long after the last one. One member
+   * restores it at most once per five minutes, doubling to two hours, so a
+   * member whose loads never answer cannot keep loads frequent.
+   */
+  private restoreLoadBackoff(member: string): void {
+    if (this.loadBackoff === this.answeredLoadBackoff) return;
+    const now = this.clock.now();
+    const previous = this.backoffRestores.get(member);
+    if (previous !== undefined && previous.until > now) return;
+    const restores = (previous?.restores ?? 0) + 1;
+    remember(
+      this.backoffRestores,
+      member,
+      {
+        restores,
+        until:
+          now +
+          Math.min(
+            MAX_MEMBER_PENALTY_MS,
+            MEMBER_PENALTY_MS * 2 ** Math.min(restores - 1, 16),
+          ),
+      },
+      MAX_TRACKED_PEERS,
+    );
+    this.loadBackoff = this.answeredLoadBackoff;
+    if (this.lastLoad !== undefined)
+      this.loadNotBefore = Math.min(
+        this.loadNotBefore,
+        this.lastLoad.at + this.config.loadIntervalMs * this.loadBackoff,
+      );
+    this.arm();
+  }
+
+  /** Close an unresolved notice, penalizing its writer unless `excused`. */
   private dropNotice(
     member: string,
     notice: LoadNoticeRecord,
     now: number,
+    excused = notice.own,
   ): void {
-    if (!notice.own) {
+    if (!excused) {
       this.penalize(member, now);
       return;
     }
