@@ -130,7 +130,7 @@ export interface DocumentJournalItem {
    * inside a coalesced publication. Absent on checkpoints and peers' entries.
    */
   readonly frameNonce?: Uint8Array;
-  /** Only on checkpoints: the unsent local frames whose entries they fold. */
+  /** Only on checkpoints: the local frames still in the outbox whose entries they fold. */
   readonly carriedFrames?: ReadonlyArray<DocumentJournalCarriedFrame>;
   /**
    * A queued publication that `outboundFrame` replaces when the entry is
@@ -138,13 +138,20 @@ export interface DocumentJournalItem {
    */
   readonly replacesPublication?: Uint8Array;
 }
-/** An unsent local frame a checkpoint keeps re-signable after folding its entry. */
+/**
+ * A local frame still in the outbox that a checkpoint keeps re-signable, and
+ * that its author can resend, after folding its entry.
+ */
 export interface DocumentJournalCarriedFrame {
   readonly context: GroupSecurityDocumentContext;
   readonly sequence: number;
   readonly nonce: Uint8Array;
   readonly changes: Uint8Array;
   readonly operationPaths: DocumentWritePaths;
+  /** The authority head, parent hash and content hash its signed frame binds. */
+  readonly authorityHead: Uint8Array;
+  readonly parent: Uint8Array;
+  readonly hash: Uint8Array;
 }
 export interface PreparedDocumentJournal {
   commit(): Promise<void>;
@@ -159,10 +166,10 @@ const DOMAIN = Uint8Array.from(
 export const MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES = 16 * 1024 + 1;
 /**
  * Encoded bound of carried frames: an outbox of changes and the frame being
- * written, twice the 4 MiB of unsent paths for a re-sign in progress, and
- * framing.
+ * written, twice the 4 MiB of unsent paths for a re-sign in progress, each
+ * frame's signed binding, and framing.
  */
-const MAX_CARRIED_BYTES = 26 * 1024 * 1024;
+const MAX_CARRIED_BYTES = 28 * 1024 * 1024;
 const MAX_SNAPSHOT = 64 * 1024 * 1024,
   MAX_ENTRY = MAX_SNAPSHOT + 17 * 1024 * 1024 + MAX_CARRIED_BYTES;
 export const DOCUMENT_JOURNAL_ACCEPTED_OVERHEAD = 32;
@@ -292,6 +299,12 @@ function encodeItem(
         .fixed(copyUnsharedUint8Array(frame.nonce, 12, 12, 'frame nonce'))
         .bytes(frame.changes, 512 * 1024);
       writePaths(part, frame.operationPaths);
+      part
+        .fixed(
+          copyUnsharedUint8Array(frame.authorityHead, 32, 32, 'frame authority'),
+        )
+        .fixed(copyUnsharedUint8Array(frame.parent, 32, 32, 'frame parent'))
+        .fixed(copyUnsharedUint8Array(frame.hash, 32, 32, 'frame hash'));
       const bytes = part.finish();
       total += bytes.length;
       if (total > MAX_CARRIED_BYTES) throw new DocumentJournalCapacityError();
@@ -413,6 +426,9 @@ function decodeItem(
         nonce: reader.fixed(12),
         changes: reader.bytes(512 * 1024),
         operationPaths: readPaths(reader),
+        authorityHead: reader.fixed(32),
+        parent: reader.fixed(32),
+        hash: reader.fixed(32),
       });
     }
   }

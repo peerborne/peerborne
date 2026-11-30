@@ -87,7 +87,11 @@ test.each([0, 1, 2, 3])(
                 for (const frame of action.drain
                   ? frames
                   : frames.slice(0, 1)) {
-                  await document.publicationSent(frame);
+                  await document.publicationDispatched(
+                    frame,
+                    frame,
+                    undefined,
+                  );
                   pending--;
                 }
               } else {
@@ -352,7 +356,13 @@ describe('accepted document WAL and replay persistence', () => {
               expect(reopened.pendingPublications()).rejects.toThrow(
                 /activation/,
               ),
-              expect(reopened.publicationSent(originalFrame)).rejects.toThrow(
+              expect(
+                reopened.publicationDispatched(
+                  originalFrame,
+                  originalFrame,
+                  undefined,
+                ),
+              ).rejects.toThrow(
                 /activation/,
               ),
             ]);
@@ -637,7 +647,11 @@ test.each([0, 1, 2, 3])(
             }
             if (action.send)
               for (const frame of await document.pendingPublications())
-                await document.publicationSent(frame);
+                await document.publicationDispatched(
+                  frame,
+                  frame,
+                  undefined,
+                );
             const unsent = await document.pendingPublications();
             expect(unsent.length).toBeLessThanOrEqual(16);
             if (action.restart) {
@@ -1094,7 +1108,7 @@ test('authenticates each stored publication after its original journal entry was
       draft.push(index);
     });
     if (index === 0) first = frame;
-    else await document.publicationSent(frame);
+    else await document.publicationDispatched(frame, frame, undefined);
   }
   expect(await document.pendingPublications()).toEqual([first]);
   await document.close();
@@ -1179,7 +1193,11 @@ test.each([false, true])(
               const frame = await document.change((draft) => {
                 draft.push(index);
               });
-              await document.publicationSent(frame);
+              await document.publicationDispatched(
+                frame,
+                frame,
+                undefined,
+              );
             }
           }
           expect(await document.pendingPublications()).toEqual([acceptedFrame]);

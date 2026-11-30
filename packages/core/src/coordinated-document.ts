@@ -102,6 +102,7 @@ import {
   MAX_DOCUMENT_SECURITY_FRAME_BYTES,
   splitDocumentPublication,
 } from './document-security-wire.js';
+import { MAX_MEMBER_PEERS, MEMBER_PEER_TTL_MS } from './delivery-evidence.js';
 
 export interface DocumentMemberAuthority {
   readonly memberId: Uint8Array;
@@ -160,7 +161,11 @@ interface OwnFrame {
   readonly paths: DocumentWritePaths;
   /** Its encryption nonce, which finds it inside a coalesced publication. */
   readonly nonce?: Uint8Array;
-  /** Still in the outbox when queued: no peer can have received it. */
+  /** The signed binding, so the author can resend the frame after its ciphertext is gone. */
+  readonly authorityHead: Uint8Array;
+  readonly parent: Uint8Array;
+  readonly hash: Uint8Array;
+  /** Still in the outbox and not handed to any peer when queued: no peer can have received it. */
   readonly unsent?: boolean;
 }
 
@@ -220,7 +225,7 @@ const pathBytes = (paths: DocumentWritePaths) =>
 
 /** Charged in-memory size, with fixed overhead for each path array and segment string. */
 const ownFrameBytes = (frame: OwnFrame) =>
-  frame.changes.length + 64 + pathBytes(frame.paths);
+  frame.changes.length + 160 + pathBytes(frame.paths);
 
 /** The publications of an outbox and, by nonce, the publication holding each frame. */
 interface QueuedFrames {
@@ -239,12 +244,24 @@ function queueOf(rows: readonly Uint8Array[]): QueuedFrames {
   return { rows: [...rows], parts, rowOf };
 }
 
-/** Whether an outbox still holds the frame sealed with `nonce`, so no peer can have received it. */
+/** Whether an outbox still holds the frame sealed with `nonce`, so no member has shown it received it. */
 function outboxHolds(
   queued: QueuedFrames,
   nonce: Uint8Array | undefined,
 ): boolean {
   return nonce !== undefined && queued.rowOf.has(bytesToHex(nonce));
+}
+
+/** The index of the first of an author's frames, in sequence order, past `sequence`. */
+function ownFramesAfter(frames: readonly OwnFrame[], sequence: number): number {
+  let low = 0,
+    high = frames.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (frames[middle].sequence <= sequence) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 function joinFrames(frames: readonly Uint8Array[]): Uint8Array {
@@ -527,6 +544,8 @@ interface RetainedFrame {
 
 const REDELIVERY_RESPONSE_FRAMES = 64;
 const REDELIVERY_RESPONSE_BYTES = MAX_DOCUMENT_SECURITY_FRAME_BYTES;
+/** Above a sealed frame's size beyond its delta: binding, signature, tag and framing. */
+const RESEALED_FRAME_OVERHEAD = 4096;
 const REDELIVERY_REQUESTER_INTERVAL_MS = 2_000;
 /** A request older than this, or not newer than its member's last, is not answered. */
 const REDELIVERY_FRESHNESS_MS = 60_000;
@@ -585,6 +604,13 @@ export interface CoordinatedRedeliveryAnswer {
   readonly since: number;
   /** This replica's position among the other current members, for staggering answers. */
   readonly rank: number;
+  /** The request showed that frames still in this replica's outbox reached a member. */
+  readonly delivered?: boolean;
+}
+
+/** An answer whose own frames are exact retained frames or accepted frames to seal again. */
+interface ChosenRedelivery extends Omit<CoordinatedRedeliveryAnswer, 'own'> {
+  readonly own: ReadonlyArray<Uint8Array | OwnFrame>;
 }
 
 interface SealedStage {
@@ -773,6 +799,22 @@ export class CoordinatedDocument<
   // Encoded paths of own frames still in the outbox, by frame nonce.
   private readonly unsent = new Map<string, number>();
   private unsentPathBytes = 0;
+  // Outbox frames handed to a topic peer in this session, and those that reached a member.
+  private readonly dispatched = new Set<string>();
+  private readonly delivered = new Set<string>();
+  // This author's frames, through this sequence, that a member's signed request shows it holds.
+  private confirmed?: { context: GroupSecurityDocumentContext; sequence: number };
+  // PeerIds a member's verified request named, with the member and the
+  // context and authority head the request was bound to.
+  private readonly memberPeers = new Map<
+    string,
+    {
+      readonly member: string;
+      readonly context: GroupSecurityDocumentContext;
+      readonly authorityHead: Uint8Array;
+      readonly seenAt: number;
+    }
+  >();
   private ownOrder = 0;
   private retained?: {
     readonly context: GroupSecurityDocumentContext;
@@ -788,6 +830,8 @@ export class CoordinatedDocument<
   };
   private heldAdded = 0;
   private heldApplied = 0;
+  // Frames accepted from authors whose later frames are held.
+  private gapsClosed = 0;
   private staleRedeliveries = 0;
   private topicCatchUps: TopicCatchUp[] = [];
   private readonly catchUpAnswer = {
@@ -2037,6 +2081,11 @@ export class CoordinatedDocument<
     return (this.held?.frames.length ?? 0) > 0;
   }
 
+  /** Whether received frames or requests are waiting to be processed. */
+  hasReceivedBacklog(): boolean {
+    return this.inbound.usage.frames > 0;
+  }
+
   /** Run a signed exchange against the current authority outside the content path. */
   private async runSealed<Value>(
     input: Uint8Array,
@@ -2227,12 +2276,30 @@ export class CoordinatedDocument<
         return this.noRedelivery(lease, requesterId);
       await this.verifySigned(signed, requester);
       this.assertPublicationDispatchAllowed(this.rosterBinding, false);
-      if (
-        !lease.isCurrent() ||
-        !documentContextsMatch(context, this.options.coordinator.documentContext)
-      )
+      const current = () =>
+        lease.isCurrent() &&
+        documentContextsMatch(context, this.options.coordinator.documentContext);
+      if (!current())
         throw new Error('Document redelivery request is no longer current');
-      return this.chooseRedelivery({ binding, lease }, requesterId, body);
+      const delivered = this.noteDeliveryEvidence(
+        from,
+        requesterId,
+        { context, authorityHead: lease.headId },
+        body.receipts,
+      );
+      const chosen = this.chooseRedelivery({ binding, lease }, requesterId, body);
+      const aad = documentContentAAD(this.documentId, context, lease.headId);
+      const own: Uint8Array[] = [];
+      for (const entry of chosen.own) {
+        const frame =
+          entry instanceof Uint8Array
+            ? entry
+            : await this.resealOwn(entry, lease.headId, material, aad);
+        if (frame) own.push(frame);
+      }
+      if (!current())
+        throw new Error('Document redelivery request is no longer current');
+      return { ...chosen, own, delivered };
     } finally {
       for (const release of releases.reverse()) release();
     }
@@ -2253,7 +2320,7 @@ export class CoordinatedDocument<
     stage: Pick<SealedStage, 'binding' | 'lease'>,
     requester: string,
     body: DocumentRedeliveryRequest,
-  ): CoordinatedRedeliveryAnswer {
+  ): ChosenRedelivery {
     const context = stage.binding.context;
     const now = Date.now();
     const local = bytesToHex(this.options.coordinator.localMemberId);
@@ -2297,12 +2364,38 @@ export class CoordinatedDocument<
       receipts.map((receipt) => [bytesToHex(receipt.memberId), receipt]),
     );
     const accepted = this.sortedReceipts(context);
-    const own: Uint8Array[] = [];
+    const own: Array<Uint8Array | OwnFrame> = [];
     const others: { author: string; sequence: number }[] = [];
     let bytes = 0;
+    const fits = (size: number) =>
+      state.tokens >= 1 &&
+      own.length + others.length < REDELIVERY_RESPONSE_FRAMES &&
+      bytes + size <= REDELIVERY_RESPONSE_BYTES;
     for (const [author, { sequence: head }] of accepted) {
       if (author === requester) continue;
       const known = heads.get(author);
+      if (author === local) {
+        // The author holds every frame no member has shown it holds, so it
+        // resends from the requester's head as far as one answer allows.
+        let full = false;
+        for (const frame of this.ownSuffix(
+          context,
+          known?.sequence ?? 0,
+          known?.hash ?? ZERO_HASH,
+        )) {
+          if (skip.has(`${author}:${frame.sequence}`)) continue;
+          const size = this.ownFrameSize(context, frame);
+          if (!fits(size)) {
+            full = true;
+            break;
+          }
+          state.tokens--;
+          bytes += size;
+          own.push(frame);
+        }
+        if (full) break;
+        continue;
+      }
       const suffix = this.retainedSuffix(
         context,
         author,
@@ -2312,22 +2405,152 @@ export class CoordinatedDocument<
       );
       for (const entry of suffix ?? []) {
         if (skip.has(`${author}:${entry.sequence}`)) continue;
-        if (
-          state.tokens < 1 ||
-          own.length + others.length >= REDELIVERY_RESPONSE_FRAMES ||
-          bytes + entry.frame.length > REDELIVERY_RESPONSE_BYTES
-        )
-          return { own, others, since: now, rank };
+        if (!fits(entry.frame.length))
+          return { own: this.retainedOwn(context, own, now), others, since: now, rank };
         state.tokens--;
         bytes += entry.frame.length;
-        if (author === local) {
-          entry.observedAt = now;
-          own.push(entry.frame.slice());
-        }
-        else others.push({ author, sequence: entry.sequence });
+        others.push({ author, sequence: entry.sequence });
       }
     }
-    return { own, others, since: now, rank };
+    return { own: this.retainedOwn(context, own, now), others, since: now, rank };
+  }
+
+  /**
+   * This author's frames in `context` from the one after `sequence`, while
+   * consecutive. The first must name `hash` as its parent, so a requester
+   * on a fork gets none.
+   */
+  private *ownSuffix(
+    context: GroupSecurityDocumentContext,
+    sequence: number,
+    hash: Uint8Array,
+  ): Generator<OwnFrame> {
+    const own = this.own;
+    if (!own || !documentContextsMatch(own.context, context)) return;
+    const frames = own.frames;
+    const low = ownFramesAfter(frames, sequence);
+    const first = frames[low];
+    if (
+      !first ||
+      first.sequence !== sequence + 1 ||
+      !equalBytes(first.parent, hash)
+    )
+      return;
+    for (
+      let index = low, next = sequence + 1;
+      index < frames.length && frames[index].sequence === next;
+      index++, next++
+    )
+      yield frames[index];
+  }
+
+  private retainedOwnFrame(
+    context: GroupSecurityDocumentContext,
+    frame: OwnFrame,
+  ): RetainedFrame | undefined {
+    if (!this.retained || !documentContextsMatch(this.retained.context, context))
+      return undefined;
+    const frames = this.retained.authors.get(
+      bytesToHex(this.options.coordinator.localMemberId),
+    );
+    const entry = frames?.[frame.sequence - frames[0].sequence];
+    return entry?.sequence === frame.sequence && equalBytes(entry.hash, frame.hash)
+      ? entry
+      : undefined;
+  }
+
+  private ownFrameSize(
+    context: GroupSecurityDocumentContext,
+    frame: OwnFrame,
+  ): number {
+    return (
+      this.retainedOwnFrame(context, frame)?.frame.length ??
+      frame.changes.length + RESEALED_FRAME_OVERHEAD
+    );
+  }
+
+  /** Exact retained copies where this replica holds them; the rest are sealed again. */
+  private retainedOwn(
+    context: GroupSecurityDocumentContext,
+    frames: ReadonlyArray<Uint8Array | OwnFrame>,
+    now: number,
+  ): Array<Uint8Array | OwnFrame> {
+    return frames.map((frame) => {
+      if (frame instanceof Uint8Array) return frame;
+      const entry = this.retainedOwnFrame(context, frame);
+      if (!entry) return frame;
+      entry.observedAt = now;
+      return entry.frame.slice();
+    });
+  }
+
+  /**
+   * Sign one of this author's accepted frames again and seal it under the
+   * current epoch with a fresh nonce. Its content, and so its hash, are the
+   * ones accepted, which the rebuilt bytes must reproduce.
+   */
+  private async resealOwn(
+    frame: OwnFrame,
+    authorityHead: Uint8Array,
+    material: GroupDocumentEncryptionMaterial,
+    aad: Uint8Array,
+  ): Promise<Uint8Array | undefined> {
+    if (
+      !documentContextsMatch(
+        frame.context,
+        this.options.coordinator.documentContext,
+      ) ||
+      !equalBytes(frame.authorityHead, authorityHead)
+    )
+      return undefined;
+    try {
+      const unsigned = encodeDocumentContent({
+        documentId: this.documentId,
+        genesisId: this.genesisId,
+        authorityHead: frame.authorityHead,
+        context: frame.context,
+        memberId: this.options.coordinator.localMemberId,
+        sequence: frame.sequence,
+        parent: frame.parent,
+        kind: 'change',
+        changes: frame.changes,
+      });
+      const hash = new Uint8Array(
+        await crypto.subtle.digest('SHA-256', unsigned as Uint8Array<ArrayBuffer>),
+      );
+      if (!equalBytes(hash, frame.hash)) return undefined;
+      const signature = copyUnsharedUint8Array(
+        await this.auth.sign(unsigned.slice(), this.privateKey),
+        1,
+        1024,
+        'document signature',
+      );
+      if (
+        (await this.auth.verify(
+          unsigned.slice(),
+          this.publicKey,
+          signature.slice(),
+        )) !== true
+      )
+        return undefined;
+      const nonce = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv: nonce,
+          additionalData: aad as Uint8Array<ArrayBuffer>,
+        },
+        material.key,
+        encodeSignedDocumentContent(unsigned, signature) as Uint8Array<ArrayBuffer>,
+      );
+      return encodeEncryptedDocumentContent(
+        material.epochTag,
+        nonce,
+        new Uint8Array(ciphertext),
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   /** Frames from an answer that no other replica has resent since `since`. */
@@ -2559,9 +2782,12 @@ export class CoordinatedDocument<
     return this.options.enableAuthenticatedCatchUp === true;
   }
 
-  /** Increases each time a held frame applies. */
+  /**
+   * Increases each time a held frame applies, or a frame applies from an
+   * author whose later frames are held, closing part of the gap before them.
+   */
   get heldProgress(): number {
-    return this.heldApplied;
+    return this.heldApplied + this.gapsClosed;
   }
 
   /**
@@ -3960,14 +4186,16 @@ export class CoordinatedDocument<
                 );
               const changes = checkpoint
                 ? this.serializer.serializeChanges(snapshot!())
-                : (resend?.changes ?? this.serializer.serializeChanges(plan!.changes));
+                : input === undefined
+                  ? ownChanges!
+                  : this.serializer.serializeChanges(plan!.changes);
               const nextReceipts = new Map(receipts);
               nextReceipts.set(bytesToHex(memberId), { sequence, hash });
               const persistedReceipts = checkpoint
                 ? receiptEntries(nextReceipts)
                 : [{ memberId, sequence, hash }];
-              // A checkpoint folds the entries of unsent own frames, so it
-              // keeps them, and the frame it records, re-signable.
+              // A checkpoint folds the entries of own frames still in the
+              // outbox, so it keeps them, and the frame it records, re-signable.
               const carriedFrames = checkpoint
                 ? (
                     await work.observe<DocumentJournalCarriedFrame[]>(
@@ -3979,6 +4207,9 @@ export class CoordinatedDocument<
                               nonce: documentFrameNonce(result),
                               changes: ownChanges!,
                               operationPaths: ownPaths!,
+                              authorityHead: lease.headId,
+                              parent,
+                              hash,
                             }
                           : undefined,
                       ),
@@ -4042,7 +4273,12 @@ export class CoordinatedDocument<
                   signed: signedContent,
                   frame: input === undefined ? result.slice() : owned,
                 });
-                if (input !== undefined) this.markRemote(captured);
+                if (input !== undefined) {
+                  this.markRemote(captured);
+                  const author = bytesToHex(memberId);
+                  if (this.held?.frames.some((entry) => entry.author === author))
+                    this.gapsClosed++;
+                }
                 if (input === undefined) {
                   const nonce = documentFrameNonce(result);
                   if (outbound) this.markUnsent(nonce, ownPaths!);
@@ -4053,6 +4289,9 @@ export class CoordinatedDocument<
                     changes: ownChanges!,
                     paths: ownPaths!,
                     nonce,
+                    authorityHead: lease.headId,
+                    parent,
+                    hash,
                   });
                 }
                 committed = true;
@@ -4147,6 +4386,9 @@ export class CoordinatedDocument<
             changes: frame.changes,
             paths: frame.operationPaths,
             nonce: frame.nonce,
+            authorityHead: frame.authorityHead,
+            parent: frame.parent,
+            hash: frame.hash,
           });
         const changes = this.serializer.deserializeChanges(record.changes);
         if (record.checkpoint && !this.session.prepareSnapshot)
@@ -4164,6 +4406,7 @@ export class CoordinatedDocument<
               : new Map(this.receipts);
           for (const receipt of record.receipts) {
             const id = bytesToHex(receipt.memberId);
+            const parent = receipts.get(id)?.hash ?? ZERO_HASH;
             if (
               !record.checkpoint &&
               admitContentSequence(
@@ -4192,6 +4435,9 @@ export class CoordinatedDocument<
                 changes: record.changes,
                 paths: record.operationPaths!,
                 ...(record.frameNonce ? { nonce: record.frameNonce } : {}),
+                authorityHead: record.authorityHead,
+                parent,
+                hash: receipt.hash,
               });
           }
           if (receipts.size > 256)
@@ -4449,7 +4695,7 @@ export class CoordinatedDocument<
     this.unsentPathBytes += bytes;
   }
 
-  /** Forget the unsent frames a publication held but `kept` does not. */
+  /** Forget the outbox frames a publication held but `kept` does not. */
   private markSent(publication: Uint8Array, kept?: Uint8Array): void {
     const remaining = new Set(
       kept
@@ -4460,8 +4706,11 @@ export class CoordinatedDocument<
     );
     for (const frame of splitDocumentPublication(publication)) {
       const id = bytesToHex(documentFrameNonce(frame));
+      if (remaining.has(id)) continue;
+      this.dispatched.delete(id);
+      this.delivered.delete(id);
       const bytes = this.unsent.get(id);
-      if (bytes === undefined || remaining.has(id)) continue;
+      if (bytes === undefined) continue;
       this.unsent.delete(id);
       this.unsentPathBytes -= bytes;
     }
@@ -4473,11 +4722,74 @@ export class CoordinatedDocument<
   }
 
   /**
+   * A member's verified request, which GossipSub received from `peer` and
+   * which names that PeerId, lists the member's accepted heads. The peer
+   * serves a member, and this author's outbox frames through the member's
+   * head for it reached a member. Returns whether any outbox frame newly did.
+   */
+  private noteDeliveryEvidence(
+    peer: string,
+    member: string,
+    {
+      context,
+      authorityHead,
+    }: { context: GroupSecurityDocumentContext; authorityHead: Uint8Array },
+    receipts: readonly DocumentReplayReceipt[],
+  ): boolean {
+    this.memberPeers.delete(peer);
+    this.memberPeers.set(peer, {
+      member,
+      context,
+      authorityHead,
+      seenAt: Date.now(),
+    });
+    if (this.memberPeers.size > MAX_MEMBER_PEERS)
+      this.memberPeers.delete(this.memberPeers.keys().next().value!);
+    const local = this.options.coordinator.localMemberId;
+    const receipt = receipts.find((value) => equalBytes(value.memberId, local));
+    const own = this.own;
+    if (
+      !receipt ||
+      !own ||
+      !documentContextsMatch(own.context, context) ||
+      (this.confirmed !== undefined &&
+        documentContextsMatch(this.confirmed.context, context) &&
+        this.confirmed.sequence >= receipt.sequence)
+    )
+      return false;
+    const shown = ownFramesAfter(own.frames, receipt.sequence - 1);
+    if (
+      own.frames[shown]?.sequence !== receipt.sequence ||
+      !equalBytes(own.frames[shown].hash, receipt.hash)
+    )
+      return false;
+    // Frames through an earlier confirmation in this context are marked already.
+    const from = ownFramesAfter(
+      own.frames,
+      this.confirmed && documentContextsMatch(this.confirmed.context, context)
+        ? this.confirmed.sequence
+        : 0,
+    );
+    this.confirmed = { context, sequence: receipt.sequence };
+    let newly = false;
+    for (let index = from; index <= shown; index++) {
+      const { nonce } = own.frames[index];
+      if (!nonce) continue;
+      const id = bytesToHex(nonce);
+      if (!this.unsent.has(id) || this.delivered.has(id)) continue;
+      this.delivered.add(id);
+      newly = true;
+    }
+    return newly;
+  }
+
+  /**
    * Own frames of a retired context that peers may lack: those still in the
-   * outbox, and those written after the last frame accepted from a peer there.
-   * The controller of the retired context commits its successor itself, so it
-   * published every one of its frames there while that context was current
-   * for all members; only its unsent frames are carried.
+   * outbox, which no member has shown it holds, and those written after the
+   * last frame accepted from a peer there. The controller of the retired
+   * context commits its successor itself, so it published every one of its
+   * frames there while that context was current for all members; only the
+   * frames still in its outbox are carried.
    */
   private carriedRetired(
     retired: typeof this.own,
@@ -4502,11 +4814,21 @@ export class CoordinatedDocument<
     const committed =
       controller !== undefined &&
       equalBytes(controller, this.options.coordinator.localMemberId);
+    // A frame handed only to peers that never proved membership, such as a
+    // relay, stays in the outbox, so it is carried like an unsent one.
     const carried = retired.frames.flatMap((frame) => {
-      const unsent = outboxHolds(queued, frame.nonce);
-      return unsent ||
+      const queuedFrame = outboxHolds(queued, frame.nonce);
+      return queuedFrame ||
         (!unsentOnly && !committed && frame.order > retired.remoteMark)
-        ? [{ ...frame, unsent }]
+        ? [
+            {
+              ...frame,
+              unsent:
+                queuedFrame &&
+                !this.dispatched.has(bytesToHex(frame.nonce!)) &&
+                !this.delivered.has(bytesToHex(frame.nonce!)),
+            },
+          ]
         : [];
     });
     return {
@@ -4584,6 +4906,9 @@ export class CoordinatedDocument<
           nonce: frame.nonce!,
           changes: frame.changes,
           operationPaths: frame.paths,
+          authorityHead: frame.authorityHead,
+          parent: frame.parent,
+          hash: frame.hash,
         }),
       );
     return current ? [...carried, current] : carried;
@@ -4822,24 +5147,55 @@ export class CoordinatedDocument<
     );
   }
 
-  publicationSent(frame: Uint8Array): Promise<void> {
+  /**
+   * Record that GossipSub handed `sent`, the frames of `row` not handed to a
+   * peer before, to `recipients`. They are not sent again in this session.
+   * They reached a member when a recipient proved it serves one, when the
+   * transport lists no recipients, or when no other member exists. `row`
+   * leaves the outbox, returning true, once every frame it holds reached a
+   * member or a member's signed request shows it holds them.
+   */
+  publicationDispatched(
+    row: Uint8Array,
+    sent: Uint8Array,
+    recipients: readonly string[] | undefined,
+  ): Promise<boolean> {
     try {
       const length = unsharedUint8ArrayByteLength(
-        frame,
+        row,
         1,
         MAX_DOCUMENT_SECURITY_FRAME_BYTES,
         'published document frame',
       );
       return this.enqueue(length, () => {
         const owned = copyUnsharedUint8Array(
-          frame,
+          row,
           length,
           length,
           'published document frame',
         );
+        const ids = splitDocumentPublication(sent).map((frame) =>
+          bytesToHex(documentFrameNonce(frame)),
+        );
+        const peers = recipients?.map(String);
         return async () => {
           this.assertActivated();
+          const member =
+            peers === undefined ||
+            this.reachesMember(peers) ||
+            !this.hasOtherMembers();
+          for (const id of ids) {
+            if (!this.unsent.has(id)) continue;
+            this.dispatched.add(id);
+            if (member) this.delivered.add(id);
+          }
+          if (
+            !this.rowDelivered(splitDocumentPublication(owned)) ||
+            !(await this.stillQueued(owned))
+          )
+            return false;
           await this.removePublication(owned);
+          return true;
         };
       }, true, true);
     } catch (error) {
@@ -4848,17 +5204,87 @@ export class CoordinatedDocument<
   }
 
   /**
-   * Read publications to send now. A publication sealed for an earlier group
-   * context or authority head would be rejected by every current member. It
-   * stays queued, unsent, while it holds a frame its author can still re-sign
-   * into the current context, and `waiting` reports it; otherwise it is
-   * removed and its frames are counted as `dropped`. A diverged document
-   * still drains what it committed before diverging.
+   * Whether `row` is still queued as it was dispatched. A local frame that
+   * joined it since replaced it with a longer tail that keeps its frames.
+   */
+  private async stillQueued(row: Uint8Array): Promise<boolean> {
+    const tail = this.outboxTail;
+    if (tail === null) return false;
+    if (tail === undefined) {
+      const rows = this.options.journal
+        ? await this.options.journal.pendingPublications()
+        : this.publications;
+      return rows.some((value) => equalBytes(value, row));
+    }
+    // Frames join only the tail, so any other queued row is unchanged.
+    return !(
+      tail.bytes.length > row.length &&
+      equalBytes(tail.bytes.subarray(0, row.length), row)
+    );
+  }
+
+  private rowDelivered(parts: readonly Uint8Array[]): boolean {
+    return parts.every((frame) =>
+      this.delivered.has(bytesToHex(documentFrameNonce(frame))),
+    );
+  }
+
+  /**
+   * Whether a recipient proved within the last hour, under the current group
+   * context and authority, that it serves a member still in the roster.
+   */
+  private reachesMember(peers: readonly string[]): boolean {
+    const context = this.options.coordinator.documentContext;
+    let lease: AuthorityLease;
+    try {
+      lease = this.authority(context);
+    } catch {
+      return false;
+    }
+    const now = Date.now();
+    return peers.some((peer) => {
+      const proof = this.memberPeers.get(peer);
+      return (
+        proof !== undefined &&
+        now - proof.seenAt < MEMBER_PEER_TTL_MS &&
+        documentContextsMatch(proof.context, context) &&
+        equalBytes(proof.authorityHead, lease.headId) &&
+        lease.members.has(proof.member)
+      );
+    });
+  }
+
+  private hasOtherMembers(): boolean {
+    try {
+      return (
+        this.authority(this.options.coordinator.documentContext).members.size >
+        1
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Read publications to send now: of each current publication, its frames
+   * from the first one not yet handed to a peer in this session. A
+   * publication whose frames all reached a member leaves the outbox. One
+   * whose frames were all handed only to peers that never proved membership
+   * stays queued, unsent, and `undelivered` reports it. A publication sealed
+   * for an earlier group context or authority head would be rejected by
+   * every current member. It stays queued, unsent, while it holds a frame its
+   * author can still re-sign into the current context, and `waiting` reports
+   * it; otherwise it is removed and its frames are counted as `dropped`. A
+   * diverged document still drains what it committed before diverging.
    */
   dispatchablePublications(): Promise<{
-    readonly frames: ReadonlyArray<Uint8Array>;
+    readonly publications: ReadonlyArray<{
+      readonly row: Uint8Array;
+      readonly send: Uint8Array;
+    }>;
     readonly dropped: number;
     readonly waiting: boolean;
+    readonly undelivered: boolean;
   }> {
     return this.enqueue(
       0,
@@ -4870,10 +5296,13 @@ export class CoordinatedDocument<
           ? await this.options.journal.pendingPublications()
           : this.publications.map((frame) => frame.slice());
         this.assertPublicationDispatchAllowed(binding);
-        const frames: Uint8Array[] = [];
+        const publications: { row: Uint8Array; send: Uint8Array }[] = [];
+        const remaining: Uint8Array[] = [];
         let dropped = 0,
           kept = 0,
-          last = 0;
+          undelivered = false,
+          last = 0,
+          tail: Uint8Array | undefined;
         const key = rows.length === 0 ? undefined : await this.frameKey();
         this.assertPublicationDispatchAllowed(binding);
         const resignable = this.resignableFrames();
@@ -4881,33 +5310,48 @@ export class CoordinatedDocument<
           // One publication only joins frames sealed under the same binding.
           const parts = splitDocumentPublication(row);
           if (await this.decryptsUnder(parts[0], key!)) {
-            frames.push(row);
+            if (this.rowDelivered(parts)) {
+              await this.removePublication(row);
+              continue;
+            }
+            remaining.push(row);
+            tail = row;
             last = parts.length;
+            const first = parts.findIndex(
+              (frame) =>
+                !this.dispatched.has(bytesToHex(documentFrameNonce(frame))),
+            );
+            if (first === -1) undelivered = true;
+            else
+              publications.push({
+                row,
+                send: first === 0 ? row : joinFrames(parts.slice(first)),
+              });
           } else if (
             parts.some((frame) =>
               resignable.has(bytesToHex(documentFrameNonce(frame))),
             )
-          )
+          ) {
+            remaining.push(row);
             kept++;
-          else {
+          } else {
             dropped += parts.length;
             await this.removePublication(row);
           }
         }
-        const tail = frames.at(-1);
         this.outboxTail =
-          kept === 0 || (tail && equalBytes(tail, rows.at(-1)!))
-            ? tail
+          remaining.length === 0
+            ? null
+            : tail !== undefined && remaining.at(-1) === tail
               ? {
                   bytes: tail,
                   frames: last,
                   aad: key!.aad,
-                  rows: frames.length + kept,
+                  rows: remaining.length,
                 }
-              : null
-            : undefined;
+              : undefined;
         if (dropped !== 0) this.reportDropped(dropped);
-        return { frames, dropped, waiting: kept !== 0 };
+        return { publications, dropped, waiting: kept !== 0, undelivered };
       },
       true,
       true,
