@@ -749,6 +749,116 @@ describe('anti-entropy load escalation', () => {
   });
 });
 
+describe('anti-entropy after loads that reached no responder', () => {
+  test('a sole writer that reconnects after a partition is loaded from promptly and unpenalized', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    state.pending = true;
+    state.load = async () => {
+      if (!state.connected.has('c')) return false;
+      state.pending = false;
+      state.known.add('head-2');
+      return true;
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'c', 'head-1', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    state.connected.delete('c');
+    await time.to(400_000);
+    expect(state.loads).toEqual([
+      { at: 16_000 },
+      { at: 136_000 },
+      { at: 376_000 },
+    ]);
+
+    state.connected.add('c');
+    expect(antiEntropy.admitAdvertisement('m', 'head-2')).toBe(true);
+    antiEntropy.advertisement('m', 'c', 'head-2', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 400_000,
+    });
+    await time.to(436_000);
+    expect(state.loads.at(-1)).toEqual({ peer: 'c', at: 436_000 });
+    expect(antiEntropy.status()).toMatchObject({
+      gap: false,
+      lastLoad: { peer: 'c', outcome: 'loaded' },
+    });
+  });
+
+  test('a member whose loads never answer restores the backoff at most once per window, which doubles', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    state.load = async () => {
+      throw quorumFailure('insufficient-responses');
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    for (let at = 1_000, head = 0; at < 3_600_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitAdvertisement('m', `head-${head}`))
+        antiEntropy.advertisement('m', 'c', `head-${head++}`, true, {
+          writerVersion: 1,
+          issuedAtMs: START + at,
+        });
+    }
+    expect(state.loads.map(({ at }) => at)).toEqual([
+      21_000, 81_000, 201_000, 342_000, 462_000, 702_000, 962_000, 1_082_000,
+      1_322_000, 1_802_000, 2_171_000, 2_291_000, 2_531_000, 3_011_000,
+    ]);
+    antiEntropy.close();
+  });
+
+  test("a sole writer's later notices are never penalized while loads from its peer time out", async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['w']);
+    state.pending = true;
+    state.load = async () => {
+      throw quorumFailure('insufficient-responses');
+    };
+    antiEntropy.start();
+    let refused = 0;
+    for (let at = 1_000; at < 1_200_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitLoadNotice('m'))
+        antiEntropy.loadNotice('m', 'w', () => false, {
+          writerVersion: 1,
+          issuedAtMs: START + at,
+        });
+      else refused++;
+    }
+    expect(refused).toBe(0);
+    expect(state.loads.length).toBeGreaterThan(3);
+    antiEntropy.close();
+  });
+
+  test('loads that fail with blame keep escalating while other members advertise', async () => {
+    const { time, state, antiEntropy } = setup();
+    state.pending = true;
+    state.load = async () => {
+      throw quorumFailure('no-agreement');
+    };
+    antiEntropy.start();
+    for (let at = 1_000, head = 0; at < 4_300_000; at += 31_000) {
+      await time.to(at);
+      if (antiEntropy.admitAdvertisement('r', `head-${head}`))
+        antiEntropy.advertisement('r', 'r', `head-${head++}`, false);
+    }
+    expect(state.loads).toEqual([
+      { at: 16_000 },
+      { at: 136_000 },
+      { at: 376_000 },
+      { at: 4_216_000 },
+    ]);
+    antiEntropy.close();
+  });
+});
+
 describe('anti-entropy shared budget', () => {
   test('documents sharing a budget spread their requests', async () => {
     const budget = new AntiEntropyBudget(1, 2);

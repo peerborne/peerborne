@@ -364,8 +364,9 @@ topic, so one request repairs every replica that is behind in the same way.
   the replica holds retracts it. An expired or unresolved advertisement
   closes as `abandoned`, not `repaired`, and the member's advertisements are
   then ignored for 5 minutes, doubling to 2 hours. An advertisement expires
-  without that penalty when a catch-up load from its peer reached no
-  responder or failed only on transport or its deadline.
+  without that penalty while the last catch-up load from its peer reached no
+  responder or failed only on transport or its deadline, or when it came
+  from a sole writer that is disconnected when it expires.
 - A periodic request is postponed once when another member asks with the same
   head, since writers' replies reach every subscriber.
 - All documents of one Peerborne instance share a request bucket of 16,
@@ -476,12 +477,15 @@ unfetched change the load does not reveal is not escalated again for an hour.
 A load that reaches no responder, as during a partition, or fails only on
 transport or its deadline, such as a probe that times out against a writer
 slowed by load, penalizes nobody, leaves unfetched changes open and retries
-after the delay, and the advertisement or notice of the peer it tried then
-expires without a penalty.
+after the delay, and advertisements and notices from the peer it tried
+expire without a penalty until a load from that peer is answered.
 Each load that leaves anything unresolved doubles the delay before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
 that a responder answered without two advertising members, a gap that stays
-open waits the full 64 minutes between loads. Only a repair resets the delay.
+open waits the full 64 minutes between loads. Only a repair resets the delay,
+but a member's next verified advertisement or notice undoes the doublings of
+loads that reached no responder, so catch-up resumes soon after a partition
+heals. Each member does so at most once per 5 minutes, doubling to 2 hours.
 Closing the document aborts a load in progress.
 
 A writer that adopts another writer's pruned tree, under a snapshot it never
