@@ -5404,18 +5404,37 @@ export class PeerborneDocument<
     kind: CRDTChangeNodeKind = crdtDocumentChangeNode,
     postPublishCommit?: PostPublishCommit,
   ) {
+    // Every later frame carries this change inline, so one change may use at
+    // most half a frame. Refuse it before a block is stored or signed.
+    if (kind === crdtDocumentChangeNode) {
+      const ownFrameBytes = this._changeFrameBytes(changes, kind);
+      if (ownFrameBytes > MAX_CHANGE_FRAME_BYTES)
+        throw new GossipFrameLimitError(ownFrameBytes, MAX_CHANGE_FRAME_BYTES);
+    }
     try {
       await this._makeChangeOnce(changes, kind, postPublishCommit);
+      return;
     } catch (error) {
-      // A membership change is never refused for retained size: the tree is
+      // No change within that limit is refused for retained size: the tree is
       // compacted and the change published again from scratch.
       if (
         !(error instanceof GossipFrameLimitError) ||
-        kind === crdtDocumentChangeNode ||
         !(await this._compactRetainedTree())
       )
         throw error;
+    }
+    const compacted = this._lastSyncMessage;
+    try {
       await this._makeChangeOnce(changes, kind, postPublishCommit);
+    } catch (error) {
+      // The snapshot holds the unpublished edit, so it cannot be discarded.
+      if (
+        kind !== crdtDocumentChangeNode ||
+        error instanceof GossipFrameLimitError ||
+        this._lastSyncMessage !== compacted
+      )
+        throw error;
+      throw this._retireAfterUnrecoverableRollback(error);
     }
   }
 
@@ -5449,13 +5468,6 @@ export class PeerborneDocument<
     let publishedBytes = 0;
     let uncoveredTip = false;
     let reachedNoMember = false;
-    // Every later frame carries this change inline, so one change may use at
-    // most half a frame. Refuse it before a block is stored or signed.
-    if (kind === crdtDocumentChangeNode) {
-      const ownFrameBytes = this._changeFrameBytes(changes, kind);
-      if (ownFrameBytes > MAX_CHANGE_FRAME_BYTES)
-        throw new GossipFrameLimitError(ownFrameBytes, MAX_CHANGE_FRAME_BYTES);
-    }
     try {
       // Store changes in blockstore.
       hash = await this._putBlock(changes, kind);
@@ -5930,7 +5942,7 @@ export class PeerborneDocument<
     return Math.max(1, kept);
   }
 
-  /** Size-bound compaction ahead of a membership change; true if it ran. */
+  /** Size-bound compaction before a change is retried; true if it ran. */
   private async _compactRetainedTree(): Promise<boolean> {
     if (this._snapshotUnsupported || this._compactionInProgress) return false;
     this._compactionInProgress = true;
@@ -5952,15 +5964,17 @@ export class PeerborneDocument<
   /**
    * Prune the change tree in the last sync message. After a BFS traversal
    * retains `keepCount` document nodes, remaining children are removed.
-   * Note: in branching histories, nodes already enqueued in the BFS before
-   * the limit is reached are also retained, so the actual count may exceed
-   * `keepCount`.
+   * Note: without `depthBound`, in branching histories, nodes already
+   * enqueued in the BFS before the limit is reached are also retained, so the
+   * actual count may exceed `keepCount`.
    *
    * @param keepCount Maximum number of change nodes to retain in the sync tree.
    * @param depthBound Count every node that carries an inline change, ACL or
    *   document, and no deferred leaves, so `keepCount` bounds both the retained
-   *   depth and the changes a lagging peer can still receive inline. ACL nodes
-   *   below the cut are still preserved as re-attached leaves.
+   *   depth and the changes a lagging peer can still receive inline. Exactly
+   *   the first `keepCount` such nodes in BFS order are kept, so a sibling
+   *   enqueued past them, such as a carried remote tip, is pruned too. ACL
+   *   nodes below the cut are still preserved as re-attached leaves.
    * @returns Set of CID strings for document nodes that were pruned from the tree.
    *   ACL node CIDs are never included (they are always preserved).
    */
@@ -6070,6 +6084,7 @@ export class PeerborneDocument<
       prunedRoot,
     ];
     let documentNodesVisited = 0;
+    let admitted = prunedRoot.change !== undefined ? 1 : 0;
     let qi = 0;
 
     while (qi < queue.length) {
@@ -6105,8 +6120,27 @@ export class PeerborneDocument<
             delete current.children;
           }
         } else {
-          for (const [, childNode] of Object.entries(current.children)) {
+          const children = current.children;
+          const cut: Record<string, CRDTChangeNode<ChangesType>> = {};
+          for (const [childId, childNode] of Object.entries(children)) {
+            if (depthBound && childNode.change !== undefined) {
+              if (admitted >= keepCount) {
+                cut[childId] = childNode;
+                delete children[childId];
+                continue;
+              }
+              admitted++;
+            }
             queue.push(childNode);
+          }
+          if (Object.keys(cut).length > 0) {
+            const preservedACL: Record<string, CRDTChangeNode<ChangesType>> =
+              {};
+            collectACLNodes(cut, preservedACL);
+            for (const [aclId, aclNode] of Object.entries(preservedACL))
+              if (children[aclId]?.change === undefined)
+                children[aclId] = aclNode;
+            if (Object.keys(children).length === 0) delete current.children;
           }
         }
       }
@@ -11459,17 +11493,20 @@ export class PeerborneDocument<
    * `subscribeDeliveryFailures()` handlers. A failure from a local
    * update handler or compaction rejects the call but also keeps the change.
    *
-   * A failure before that point (block storage, signing or the frame size
-   * check) discards the change, so no later change depends on an edit peers
-   * never received. The attempt's history bookkeeping is removed. Automerge
-   * outdates the document a change consumes, so the document before the call
-   * is restored as a writable copy from `CRDTProvider.cloneDocument()`, which
-   * makes later changes under a new actor. An in-place provider (Yjs, Loro)
-   * cannot undo its edit, and Automerge cannot copy a document that holds
-   * remote changes waiting for missing dependencies. In those cases the
-   * instance is retired: the call rejects with an error whose `cause` is the
-   * failure, and the instance refuses further work until it is reopened from
-   * accepted state, such as the last checkpoint exported before the failure.
+   * A frame that outgrows GossipSub only because of the retained history is
+   * first compacted and published again. A failure before that point (block
+   * storage, signing or the frame size check) discards the change, so no
+   * later change depends on an edit peers never received. The attempt's
+   * history bookkeeping is removed. Automerge outdates the document a change
+   * consumes, so the document before the call is restored as a writable copy
+   * from `CRDTProvider.cloneDocument()`, which makes later changes under a
+   * new actor. An in-place provider (Yjs, Loro) cannot undo its edit,
+   * Automerge cannot copy a document that holds remote changes waiting for
+   * missing dependencies, and a change that fails after that compaction is
+   * already in its snapshot. In those cases the instance is retired: the call
+   * rejects with an error whose `cause` is the failure, and the instance
+   * refuses further work until it is reopened from accepted state, such as
+   * the last checkpoint exported before the failure.
    * A change too large for one frame retires the instance with a
    * `GossipFrameLimitError` instead.
    *
@@ -12552,6 +12589,19 @@ export class PeerborneDocument<
         depthBound ? boundedKeepCount : this._compactionConfig.keepRecentNodes,
         depthBound,
       );
+      // Every later frame carries the retained tree beside a change that may
+      // use half a frame, so a tree still larger than that keeps only the
+      // newest change.
+      if (
+        depthBound &&
+        this._lastSyncMessage.changes !== undefined &&
+        this._nodeFrameBytes(this._lastSyncMessage.changes) >
+          RETAINED_TREE_HIGH_BYTES
+      )
+        for (const cid of this._pruneChanges(1, true)) prunedCIDs.add(cid);
+      // The snapshot covers a pruned remote tip, so no later change carries
+      // its history back into the tree.
+      for (const cid of prunedCIDs) this._tipNodes?.delete(cid);
 
       // Delete pruned blocks from the Helia blockstore asynchronously, but only
       // when explicitly opted-in via `gcAfterPrune`. Filter out any CIDs that
