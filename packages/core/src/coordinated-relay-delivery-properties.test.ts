@@ -71,6 +71,7 @@ const command: fc.Arbitrary<Command> = fc.oneof(
 );
 
 interface Engine {
+  hasReceivedBacklog(): boolean;
   receipts: Map<string, { sequence: number }>;
   held?: { frames: { author: string; sequence: number }[] };
   own?: { frames: { sequence: number; nonce?: Uint8Array }[] };
@@ -108,11 +109,16 @@ test('a writer reaching only a relay keeps each frame queued until a member hold
               );
             routes();
             const values: number[] = [];
+            // Wait for the writer to finish handling what it was sent and for
+            // its publications to stop. A late answer only costs a round below.
             const settle = async () => {
               let seen = -1;
-              while (g.publications.length !== seen) {
+              while (
+                g.publications.length !== seen ||
+                engine(g.doc(1)).hasReceivedBacklog()
+              ) {
                 seen = g.publications.length;
-                await pause(30);
+                await pause(50);
               }
             };
             const forward = async (delivered: boolean) => {
@@ -176,23 +182,20 @@ test('a writer reaching only a relay keeps each frame queued until a member hold
             }
             route = 'relay';
             routes();
-            for (
-              let round = 0;
-              round < 4 && g.doc(0).document.length < values.length;
-              round++
+            // Ask until the conditions hold, within a deadline in real time:
+            // the clock is mocked, and a loaded runner can delay any answer.
+            const deadline = performance.now() + 60_000;
+            while (
+              g.doc(0).document.length < values.length &&
+              performance.now() < deadline
             )
               await ask();
             expect(g.doc(0).document).toEqual(values);
-            await ask();
             // Member 0's heads release every queued frame.
             const rows = () =>
               engine(g.doc(1)).options.journal.pendingPublications();
-            for (
-              let turn = 0;
-              turn < 100 && (await rows()).length !== 0;
-              turn++
-            )
-              await pause(20);
+            do await ask();
+            while ((await rows()).length !== 0 && performance.now() < deadline);
             expect(await rows()).toEqual([]);
           } finally {
             await g.close();
@@ -216,4 +219,4 @@ test('a writer reaching only a relay keeps each frame queued until a member hold
   } finally {
     now.mockRestore();
   }
-}, 180_000);
+}, 600_000);

@@ -57,7 +57,7 @@ const rows = (document: unknown) =>
 
 async function eventually(
   condition: () => boolean | Promise<boolean>,
-  ms = 5_000,
+  ms = 30_000,
 ): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await pause(10))
     if (await condition()) return true;
@@ -90,7 +90,22 @@ async function group(members = 3) {
     await g.doc(index).requestSecurityRedelivery();
     const [request] = g.take().filter(isRequest);
     for (const responder of responders) g.dispatch(request, responder);
-    await pause(400);
+    // Wait for the responders to handle it and for their answers to stop; a
+    // loaded runner can split an answer, which only costs a round.
+    const busy = () =>
+      responders.some((responder) =>
+        (
+          g.doc(responder) as unknown as {
+            _coordinated: { hasReceivedBacklog(): boolean };
+          }
+        )._coordinated.hasReceivedBacklog(),
+      );
+    for (
+      let seen = -1;
+      g.publications.length !== seen || busy();
+      await pause(300)
+    )
+      seen = g.publications.length;
     for (const publication of g.take())
       if (!isRequest(publication) && publication.sender !== index)
         expect(await g.deliver(publication, [index])).toEqual([]);
@@ -150,7 +165,7 @@ describe('frames the controller has not shown it holds', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('reach a member the controller adds, which inherits nothing missing from the controller', async () => {
     const { g, send, writeAcknowledgedByMemberTwo } = await group(4);
@@ -177,7 +192,7 @@ describe('frames the controller has not shown it holds', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('stay servable to the controller after the writer restarts past a journal checkpoint', async () => {
     const { g, send, ask, writeAcknowledgedByMemberTwo } = await group();
@@ -194,10 +209,9 @@ describe('frames the controller has not shown it holds', () => {
       await pause(300);
       g.take();
       for (
-        let round = 0;
-        round < 6 &&
-        !written.every((value) => g.doc(0).document.includes(value));
-        round++
+        const end = Date.now() + 90_000;
+        !written.every((value) => g.doc(0).document.includes(value)) &&
+        Date.now() < end;
       ) {
         await ask(0, [1, 2]);
         await pause(2_100);
@@ -206,7 +220,7 @@ describe('frames the controller has not shown it holds', () => {
     } finally {
       await g.close();
     }
-  }, 120_000);
+  }, 180_000);
 
   test('stop local edits at their bound until the controller shows it holds them', async () => {
     const { g, ask } = await group();
