@@ -86,7 +86,7 @@ Record each stage ID. Leave the bootstrap stages pending through the verified `0
 
 ## Configure Trusted Publishing
 
-Use a protected GitHub environment named `npm-publish` with designated reviewers, deployment restricted to the intended `v*` release tags, and administrator bypass disabled. Keep `NPM_PUBLISH_ENABLED=false` until the GitHub release is approved. Missing or any other value than `true` leaves tag runs in validation-only mode.
+Use a protected GitHub environment named `npm-publish` with designated reviewers, deployment restricted to the intended `v*` release tags, and administrator bypass disabled. Keep `NPM_PUBLISH_ENABLED=false` until the GitHub release is approved. The publish job requires the value `true`, with GitHub Actions comparing the value case-insensitively. An unset variable leaves tag runs in validation-only mode.
 
 For each of the eleven packages, use maintainer 2FA to add a GitHub Actions trusted publisher in its npm settings:
 
@@ -96,7 +96,7 @@ For each of the eleven packages, use maintainer 2FA to add a GitHub Actions trus
 - Environment `npm-publish`
 - Allowed actions **Allow npm publish** and **Allow npm dist-tag**
 
-A new configuration expires if its first successful publish does not complete within 48 hours. Configure trust close to the approved release and allow time for workflow validation and environment approval.
+A new configuration expires if its first successful publish does not complete within 48 hours. Configure trust close to the approved release and allow time for workflow validation and environment approval. See [npm's expiration rules](https://github.blog/changelog/2026-10-02-unvalidated-npm-trusted-publishing-configurations-now-expire/).
 
 The publish job authenticates through GitHub Actions OIDC on a GitHub-hosted runner. It has `contents: read` and `id-token: write` and pins npm 11.21.1 for OIDC publication and dist-tag updates. Validation jobs have no OIDC permission. See [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) and [OIDC dist-tag permissions](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing).
 
