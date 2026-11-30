@@ -89,16 +89,25 @@ async function group(members = 3) {
     expect(value.sender).toBe(index);
     return value;
   };
+  /** Wait for an answer to start, then for it to end. */
+  const answered = async (ms = 5_000) => {
+    await eventually(
+      () => g.publications.some((value) => !isRequest(value)),
+      ms,
+    );
+    for (let seen = -1; g.publications.length !== seen; await pause(200))
+      seen = g.publications.length;
+  };
   /** Ask `author` for what `index` lacks and deliver the answer to it. */
   const redeliver = async (index: number, author: number) => {
     g.dispatch(await request(index), author);
-    await pause(300);
+    await answered();
     const answer = content();
     for (const publication of answer)
       expect(await g.deliver(publication, [index])).toEqual([]);
     return answer;
   };
-  return { g, content, request, redeliver };
+  return { g, content, request, redeliver, answered };
 }
 
 describe('coordinated delivery through a relay', () => {
@@ -226,21 +235,13 @@ describe('coordinated delivery through a relay', () => {
   }, 30_000);
 
   test('keeps asking while answers close the gap before the author’s latest frame', async () => {
-    const { g, content, request } = await group();
+    const { g, content, request, answered } = await group();
     try {
       const values = range(1, 300);
       for (const value of values) await g.doc(2).change(push(value));
       content();
       const asks = (publication: GroupPublication) =>
         isRequest(publication) && publication.sender === 1;
-      /** Wait for the author's answer to start, then for it to end. */
-      const answered = async () => {
-        await eventually(() =>
-          g.publications.some((value) => !isRequest(value)),
-        );
-        for (let seen = -1; g.publications.length !== seen; await pause(200))
-          seen = g.publications.length;
-      };
       g.dispatch(await request(1), 2);
       let rounds = 1;
       for (;;) {
