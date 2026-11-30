@@ -96,6 +96,29 @@ export interface CRDTProvider<DocType, ChangesType, ChangeFnType> {
   remoteChange(document: DocType, changes: ChangesType): DocType;
 
   /**
+   * Apply the remote changes of consecutive frames in one step. `batch` holds
+   * each frame's change sets in delivery order. Apply the longest leading run
+   * of frames whose changes all integrate once the frames before them have,
+   * without letting any change buffered in `document` integrate, and return
+   * the resulting document with the number of frames applied. It must equal
+   * the document `remoteChange()` would produce from those sets one after
+   * another, keep the replica identity of `document`, and leave `document`
+   * usable and unchanged. Return `undefined` when applying them fails.
+   *
+   * Implement this when `remoteChange()` costs more than the changes it
+   * applies, as Automerge's walks every object it edits, so a burst of frames
+   * costs about one walk. Peerborne verifies each frame before batching it
+   * and applies frames one by one when this is not implemented.
+   *
+   * @param document CRDT document to update.
+   * @param batch The change sets of each frame, in delivery order.
+   */
+  remoteChangeBatch?(
+    document: DocType,
+    batch: readonly (readonly ChangesType[])[],
+  ): readonly [document: DocType, frames: number] | undefined;
+
+  /**
    * Report whether `document` has integrated every change in `changes`.
    *
    * Implement this when `remoteChange()` can buffer changes until their

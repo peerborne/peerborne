@@ -69,6 +69,29 @@ Both CRDT adapters use parallel deserialization for cold-cache performance to re
 - [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts)
 - [`peerborne-yjs.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/yjs/src/peerborne-yjs.ts)
 
+### Remote change batching
+
+Automerge's `applyChanges()` walks every object a change edits, so applying
+one small remote edit to a long text costs time in proportion to the text, and
+the document's state queue applies one GossipSub frame at a time. Frames that
+wait back to back in the queue are therefore applied in one step when the
+provider implements `remoteChangeBatch()`, as the Automerge provider does.
+Each frame is verified first: its writer signature, the actor binding of every
+change it adds, and that it adds only inline document changes this replica
+neither waits for nor refused. Automerge applies the leading frames whose
+changes integrate once the earlier frames have, without releasing a change it
+holds waiting. Each frame then still runs through the ordinary sync path in
+order, so recorded nodes, tips, held frames, refusals and update notifications
+match applying the frames one at a time. A frame with a snapshot, a keychain
+or ACL change, a block to fetch, or changes that wait for a later frame is
+applied alone, and a frame that the sync path refuses or that fails rebuilds
+the document the earlier frames left. Remote update handlers of a batch run
+once its document is settled, so each sees the document after the batch.
+Compaction settles the batch before it takes a snapshot. One queue slot
+applies at most 32 frames and 4 MiB. Yjs and Loro apply each frame on its own.
+
+Source: [`peerborne-document.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/core/src/peerborne-document.ts) and [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`batched-remote-changes.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes.fixture.mjs) compares batched and one-by-one replicas for forged, unauthorized, out-of-order, removed-writer, failing and compacting frames, and [`batched-remote-changes-properties.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes-properties.fixture.mjs) for generated frame sequences. A local edit queued behind a burst still waits for the batch ahead of it.
+
 ### Revocation latency
 
 Focused BeeKEM tests show that a removed reader's leaf (blanked in the tree) cannot derive the root

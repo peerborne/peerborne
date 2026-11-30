@@ -57,6 +57,10 @@ interface CRDTProvider<DocType, ChangesType, ChangeFnType> {
     changeFn: ChangeFnType,
   ): [DocType, ChangesType];
   remoteChange(document: DocType, changes: ChangesType): DocType;
+  remoteChangeBatch?(
+    document: DocType,
+    batch: readonly (readonly ChangesType[])[],
+  ): readonly [document: DocType, frames: number] | undefined;
   hasIntegrated?(document: DocType, changes: ChangesType): boolean;
   hasDiscarded?(document: DocType, changes: ChangesType): boolean;
   getHistory(document: DocType): ChangesType;
@@ -76,7 +80,9 @@ again. Yjs keeps its pending updates in the state it encodes, including
 checkpoints. The Loro provider validates a buffered change once its
 dependencies arrive and implements `hasDiscarded` to report one it dropped, so
 Peerborne stops waiting for it and passes a later delivery to `remoteChange`
-again.
+again. The Automerge provider implements `remoteChangeBatch`, which applies the
+changes of several frames in one step; see
+[remote change batching](../performance/#remote-change-batching).
 
 Two implementations exist:
 

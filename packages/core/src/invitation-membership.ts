@@ -96,8 +96,15 @@ export function assertInitialInvitationMembershipTopology(
 /** @internal One non-poisoning FIFO for invitation-sensitive state writers. */
 export class InvitationMembershipQueue {
   private _tail: Promise<void> = Promise.resolve();
+  private _enqueued = 0;
+
+  /** How many operations were queued, so the latest has this position. */
+  public get enqueued(): number {
+    return this._enqueued;
+  }
 
   public async run<T>(operation: () => Promise<T>): Promise<T> {
+    this._enqueued++;
     const previous = this._tail;
     let release!: () => void;
     this._tail = new Promise<void>((resolve) => {

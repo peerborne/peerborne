@@ -985,6 +985,38 @@ interface DocumentChangeFetchOptions<DocumentKey> {
   readonly signer?: string;
 }
 
+/** A decrypted GossipSub frame waiting for its `_mutationQueue` slot. */
+interface QueuedGossipFrame<ChangesType> {
+  readonly message: CRDTSyncMessage<ChangesType>;
+  readonly isActive: () => boolean;
+  readonly frameBytes?: number;
+  readonly frame?: Uint8Array;
+  readonly prefetchedBlocks?: ReadonlyMap<string, Uint8Array>;
+  readonly remoteFetches?: RemoteBlockFetchScope;
+  position?: number;
+  settled?: { readonly applied: boolean } | { readonly error: unknown };
+}
+
+/** The new inline document changes of a verified frame, by node CID. */
+interface PlannedGossipFrame<ChangesType> {
+  readonly queued: QueuedGossipFrame<ChangesType>;
+  readonly changes: ReadonlyMap<string, ChangesType>;
+}
+
+/**
+ * The changes of consecutive frames, applied ahead in one step. Each frame
+ * still runs through the sync path; its planned changes are already in
+ * `document`, and `applied` keeps those the one-by-one document would hold.
+ */
+interface RemoteChangeBatch<DocType, ChangesType> {
+  readonly base: DocType;
+  readonly document: DocType;
+  readonly frames: readonly ReadonlyMap<string, ChangesType>[];
+  readonly applied: Map<string, ChangesType>[];
+  current: number;
+  active: boolean;
+}
+
 /**
  * A peerborne "document" represents a single CRDT document.
  *
@@ -1103,6 +1135,9 @@ const MAX_RESERVED_CRDT_ACTORS = 64;
 // within one GossipSub RPC.
 const MAX_HELD_FRAMES = 8;
 const MAX_HELD_FRAME_BYTES = 4 * 1024 * 1024;
+// GossipSub frames one queue slot applies when they wait directly behind it.
+const MAX_BATCHED_GOSSIP_FRAMES = 32;
+const MAX_BATCHED_GOSSIP_FRAME_BYTES = 4 * 1024 * 1024;
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -1560,6 +1595,14 @@ export class PeerborneDocument<
   // its bootstrap. Internal helpers called from an admitted operation remain
   // unlocked to avoid reentrant waits on the same queue.
   private _mutationQueue = new InvitationMembershipQueue();
+  // Frames whose slots wait in `_mutationQueue`, by queue position.
+  private _queuedGossipFrames = new Map<
+    number,
+    QueuedGossipFrame<ChangesType>
+  >();
+  private _remoteBatch?: RemoteChangeBatch<DocType, ChangesType>;
+  // Remote update notifications held until a batch's document is settled.
+  private _deferredRemoteUpdates?: string[][];
   // `true` iff `_beekem` was installed by founder onboarding or a verified
   // `processWelcome`. Distinguishes a legitimate local BeeKEM state
   // from "we have never received a Welcome and we are not the
@@ -2674,6 +2717,10 @@ export class PeerborneDocument<
       }
       return;
     }
+    if (this._deferredRemoteUpdates !== undefined) {
+      this._deferredRemoteUpdates.push([...hashes]);
+      return;
+    }
     await this._fireRemoteUpdateHandlers(hashes);
   }
 
@@ -3241,6 +3288,95 @@ export class PeerborneDocument<
   }
 
   /**
+   * Apply the remote document change `cid` to `document`. A change the
+   * current batch planned for this frame is already in its document. Any
+   * other change first settles the batch to what one-by-one application
+   * would hold.
+   */
+  private _applyRemoteChanges(
+    document: DocType,
+    cid: string,
+    changes: ChangesType,
+  ): DocType {
+    const batch = this._remoteBatch;
+    if (batch !== undefined) {
+      const applied = batch.applied[batch.current]!;
+      if (
+        document === batch.document &&
+        batch.frames[batch.current]!.has(cid) &&
+        !applied.has(cid)
+      ) {
+        applied.set(cid, changes);
+        return document;
+      }
+      this._endRemoteBatch(batch);
+      if (document === batch.document) document = this._document;
+    }
+    return this._crdtProvider.remoteChange(document, changes);
+  }
+
+  /**
+   * Stop applying ahead. When the batch planned changes its frames did not
+   * apply, rebuild the document they did apply from the batch's base.
+   */
+  private _endRemoteBatch(
+    batch: RemoteChangeBatch<DocType, ChangesType>,
+  ): void {
+    if (!batch.active) return;
+    batch.active = false;
+    if (this._remoteBatch === batch) this._remoteBatch = undefined;
+    if (
+      batch.frames.some((planned, index) =>
+        [...planned.keys()].some(
+          (cid) => batch.applied[index]?.has(cid) !== true,
+        ),
+      )
+    )
+      this._document = this._rebuildRemoteBatch(batch);
+  }
+
+  private _rebuildRemoteBatch(
+    batch: RemoteChangeBatch<DocType, ChangesType>,
+  ): DocType {
+    const frames = batch.applied
+      .filter((applied) => applied.size > 0)
+      .map((applied) => [...applied.values()]);
+    if (frames.length === 0) return batch.base;
+    const rebuilt = this._crdtProvider.remoteChangeBatch?.(batch.base, frames);
+    if (rebuilt !== undefined && rebuilt[1] === frames.length)
+      return rebuilt[0];
+    let document = batch.base;
+    for (const changes of frames.flat())
+      document = this._crdtProvider.remoteChange(document, changes);
+    return document;
+  }
+
+  /**
+   * Restore the document a batched frame that failed while applying its
+   * changes leaves, as `_syncDocumentChanges` does for a single frame: the
+   * document before the frame when the provider can copy it, and otherwise
+   * the changes it applied as well.
+   */
+  private _revertRemoteBatchFrame(
+    batch: RemoteChangeBatch<DocType, ChangesType>,
+    document: DocType,
+  ): void {
+    const current = batch.applied[batch.current]!;
+    const keep =
+      (current.size > 0 || document !== batch.document) &&
+      this._crdtProvider.cloneDocument !== undefined &&
+      this._crdtProvider.cloneDocument(batch.base) === undefined;
+    if (keep && !batch.active) {
+      this._document = document;
+      return;
+    }
+    if (!keep) current.clear();
+    batch.active = false;
+    if (this._remoteBatch === batch) this._remoteBatch = undefined;
+    this._document = this._rebuildRemoteBatch(batch);
+  }
+
+  /**
    * Forget known CIDs that are older than one generation and no longer
    * retained, so `_hashes` and `_referencedAncestors` stay bounded however
    * long a document is edited. Runs after each remote sync and each snapshot,
@@ -3412,6 +3548,7 @@ export class PeerborneDocument<
     assertStillActive();
 
     // First apply changes that were sent directly.
+    const batch = this._remoteBatch;
     const documentBeforeSync = this._document;
     let newDocument = this._document;
     let integratedDocumentChanges = 0;
@@ -3437,8 +3574,9 @@ export class PeerborneDocument<
                 this._refusedChanges?.delete(sentHash) === true ||
                 !this._holdsWaitingChange(newDocument, sentHash, bareChanges)
               ) {
-                newDocument = this._crdtProvider.remoteChange(
+                newDocument = this._applyRemoteChanges(
                   newDocument,
+                  sentHash,
                   bareChanges,
                 );
               }
@@ -3481,7 +3619,9 @@ export class PeerborneDocument<
       // writable copy of the state the sync started from. When no faithful
       // copy exists, keep the applied entries: they are published remote
       // changes, and they stay unrecorded, so a redelivery records them.
-      if (newDocument !== documentBeforeSync) {
+      if (batch !== undefined) {
+        this._revertRemoteBatchFrame(batch, newDocument);
+      } else if (newDocument !== documentBeforeSync) {
         this._document =
           (this._crdtProvider.cloneDocument
             ? this._crdtProvider.cloneDocument(documentBeforeSync)
@@ -3683,8 +3823,9 @@ export class PeerborneDocument<
                     bareChanges,
                   )
                 ) {
-                  this._document = this._crdtProvider.remoteChange(
+                  this._document = this._applyRemoteChanges(
                     this._document,
+                    missingHash,
                     bareChanges,
                   );
                 }
@@ -5941,6 +6082,8 @@ export class PeerborneDocument<
       return;
     }
     throwIfLoadAborted(signal);
+    if (this._remoteBatch !== undefined)
+      this._endRemoteBatch(this._remoteBatch);
     this._compactionInProgress = true;
     try {
       await this._snapshotUnlocked(
@@ -10933,46 +11076,317 @@ export class PeerborneDocument<
           );
         }
       }
-      return await this._runStateMutation(async () => {
-        if (!isActive()) return false;
-        const antiEntropy = this._antiEntropy;
-        const { changeId } = message;
-        const newlyHeld =
-          antiEntropy !== undefined &&
-          changeId !== undefined &&
-          !this._holdsChange(changeId);
-        const verified: { signer?: PublicKey } = {};
-        const applied = await this._syncUnlocked(
-          message,
-          true,
-          'ordinary-sync-v1',
-          undefined,
-          false,
-          {
-            assertStillActive: () => {
-              if (!isActive())
-                throw new Error('GossipSub receive subscription closed');
-            },
-            frameBytes,
-            prefetchedBlocks,
-            remoteFetches,
-          },
-          verified,
-        );
-        if (applied && newlyHeld && isActive() && this._holdsChange(changeId))
-          antiEntropy.acknowledge();
-        if (
-          applied &&
-          frame !== undefined &&
-          verified.signer !== undefined &&
-          isActive()
-        )
-          await this._holdFrame(message, frame, verified.signer);
-        return applied;
+      return await this._queueGossipFrame({
+        message,
+        isActive,
+        frameBytes,
+        frame,
+        prefetchedBlocks,
+        remoteFetches,
       });
     } finally {
       remoteFetches?.end();
     }
+  }
+
+  /**
+   * Apply `queued` in its own `_mutationQueue` slot. When the provider applies
+   * remote changes in batches, the first of several frames queued back to
+   * back applies them all in its slot, in order, and the later slots return
+   * their results.
+   */
+  private async _queueGossipFrame(
+    queued: QueuedGossipFrame<ChangesType>,
+  ): Promise<boolean> {
+    const before = this._mutationQueue.enqueued;
+    const slot = this._runStateMutation(async () => {
+      if (queued.settled !== undefined) return;
+      if (queued.position !== undefined)
+        this._queuedGossipFrames.delete(queued.position);
+      await this._applyGossipFrames(this._claimQueuedGossipFrames(queued));
+    });
+    if (
+      this._crdtProvider.remoteChangeBatch !== undefined &&
+      this._mutationQueue.enqueued === before + 1
+    ) {
+      queued.position = this._mutationQueue.enqueued;
+      this._queuedGossipFrames.set(queued.position, queued);
+    }
+    try {
+      await slot;
+    } catch (error) {
+      if (queued.settled === undefined) {
+        if (queued.position !== undefined)
+          this._queuedGossipFrames.delete(queued.position);
+        throw error;
+      }
+    }
+    const settled = queued.settled!;
+    if ('error' in settled) throw settled.error;
+    return settled.applied;
+  }
+
+  /** `first` and the frames whose slots wait directly behind it. */
+  private _claimQueuedGossipFrames(
+    first: QueuedGossipFrame<ChangesType>,
+  ): QueuedGossipFrame<ChangesType>[] {
+    const frames = [first];
+    if (first.position === undefined) return frames;
+    let bytes = first.frameBytes ?? first.frame?.byteLength ?? 0;
+    for (
+      let position = first.position + 1;
+      frames.length < MAX_BATCHED_GOSSIP_FRAMES;
+      position++
+    ) {
+      const queued = this._queuedGossipFrames.get(position);
+      if (queued === undefined) break;
+      bytes += queued.frameBytes ?? queued.frame?.byteLength ?? 0;
+      if (bytes > MAX_BATCHED_GOSSIP_FRAME_BYTES) break;
+      this._queuedGossipFrames.delete(position);
+      frames.push(queued);
+    }
+    return frames;
+  }
+
+  /**
+   * Apply consecutive queued frames in order, as their own slots would. Runs
+   * of frames that verify and carry only new inline document changes are
+   * applied in one batch. When the queue would no longer admit work, the
+   * rest return to their own slots.
+   */
+  private async _applyGossipFrames(
+    frames: readonly QueuedGossipFrame<ChangesType>[],
+  ): Promise<void> {
+    let index = 0;
+    // Frames before this were planned without forming a batch.
+    let unplanned = 0;
+    while (index < frames.length) {
+      if (index > 0 && !this._admitsQueuedGossipFrame()) {
+        for (const queued of frames.slice(index))
+          this._queuedGossipFrames.set(queued.position!, queued);
+        return;
+      }
+      if (index >= unplanned && index + 1 < frames.length) {
+        const plan = await this._planRemoteBatch(frames.slice(index)).catch(
+          () => [],
+        );
+        const applied =
+          plan.length >= 2 ? await this._applyRemoteBatch(plan) : 0;
+        if (applied > 0) {
+          index += applied;
+          continue;
+        }
+        unplanned = index + plan.length + 1;
+      }
+      await this._settleGossipFrame(frames[index]!);
+      index++;
+    }
+  }
+
+  private _admitsQueuedGossipFrame(): boolean {
+    if (this._beekemForkGuard?.acceptsWork === false) return false;
+    try {
+      this._assertNoIncompleteBootstrapLoad();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async _settleGossipFrame(
+    queued: QueuedGossipFrame<ChangesType>,
+  ): Promise<void> {
+    try {
+      queued.settled = { applied: await this._applyGossipFrame(queued) };
+    } catch (error) {
+      queued.settled = { error };
+    }
+  }
+
+  private async _applyGossipFrame(
+    queued: QueuedGossipFrame<ChangesType>,
+  ): Promise<boolean> {
+    const { message, isActive, frame } = queued;
+    if (!isActive()) return false;
+    const antiEntropy = this._antiEntropy;
+    const { changeId } = message;
+    const newlyHeld =
+      antiEntropy !== undefined &&
+      changeId !== undefined &&
+      !this._holdsChange(changeId);
+    const verified: { signer?: PublicKey } = {};
+    const applied = await this._syncUnlocked(
+      message,
+      true,
+      'ordinary-sync-v1',
+      undefined,
+      false,
+      {
+        assertStillActive: () => {
+          if (!isActive())
+            throw new Error('GossipSub receive subscription closed');
+        },
+        frameBytes: queued.frameBytes,
+        prefetchedBlocks: queued.prefetchedBlocks,
+        remoteFetches: queued.remoteFetches,
+      },
+      verified,
+    );
+    if (applied && newlyHeld && isActive() && this._holdsChange(changeId))
+      antiEntropy.acknowledge();
+    if (
+      applied &&
+      frame !== undefined &&
+      verified.signer !== undefined &&
+      isActive()
+    )
+      await this._holdFrame(message, frame, verified.signer);
+    return applied;
+  }
+
+  /**
+   * The leading frames that can be applied in one batch: each verifies
+   * against the current writers, carries no snapshot, keychain or ACL
+   * change, and carries inline every node it adds, each a document change
+   * that passes actor binding and that this replica neither waits for nor
+   * refused. Nothing is recorded.
+   */
+  private async _planRemoteBatch(
+    frames: readonly QueuedGossipFrame<ChangesType>[],
+  ): Promise<PlannedGossipFrame<ChangesType>[]> {
+    const plan: PlannedGossipFrame<ChangesType>[] = [];
+    const known = new Set(this._hashes);
+    const bindings = new Map<string, CRDTSignedActorRegistration>();
+    const actorBinding = this._actorBinding();
+    for (const queued of frames) {
+      const { message } = queued;
+      const { changeId } = message;
+      if (
+        !queued.isActive() ||
+        changeId === undefined ||
+        message.changes === undefined ||
+        message.snapshot !== undefined ||
+        message.keychainChanges !== undefined ||
+        queued.prefetchedBlocks !== undefined ||
+        queued.remoteFetches !== undefined
+      )
+        break;
+      let entries: [string, CRDTChangeNodeKind, ChangesType | undefined][];
+      try {
+        const tree = this._collectACLFromTree(message.changes, changeId);
+        if (
+          tree.aclEntries.some(
+            ({ nodeId }) => nodeId === undefined || !this._hashes.has(nodeId),
+          )
+        )
+          break;
+        entries = mergeRemoteSyncTree(
+          changeId,
+          tree.changes,
+          this._lastSyncMessage?.changeId,
+          known,
+        );
+      } catch {
+        break;
+      }
+      if (
+        entries.some(
+          ([cid, kind, sent]) =>
+            kind !== crdtDocumentChangeNode ||
+            sent === undefined ||
+            this._isWaiting(cid) ||
+            this._refusedChanges?.has(cid) === true ||
+            this._missingChanges?.has(cid) === true,
+        ) ||
+        !(await this._verifyOrdinarySyncSignature(message))
+      )
+        break;
+      const changes = new Map<string, ChangesType>();
+      for (const [cid, , sent] of entries) {
+        if (actorBinding === undefined) {
+          changes.set(cid, sent!);
+          continue;
+        }
+        let verified: Awaited<ReturnType<typeof this._verifyAuthoredChange>>;
+        try {
+          verified = await this._verifyAuthoredChange(sent!);
+        } catch {
+          break;
+        }
+        if (verified.binding !== undefined) {
+          const [actor, registration] = verified.binding;
+          const bound = bindings.get(actor);
+          if (
+            bound !== undefined &&
+            !sameCRDTActorRegistration(bound, registration)
+          )
+            break;
+          bindings.set(actor, registration);
+        }
+        changes.set(cid, verified.changes);
+      }
+      if (changes.size !== entries.length) break;
+      for (const cid of changes.keys()) known.add(cid);
+      plan.push({ queued, changes });
+    }
+    return plan;
+  }
+
+  /**
+   * Apply the planned frames' changes in one provider step, then run each
+   * frame through the sync path, which finds its planned changes applied.
+   * Remote update handlers are notified once the document is settled.
+   * Returns how many leading frames were applied.
+   */
+  private async _applyRemoteBatch(
+    plan: readonly PlannedGossipFrame<ChangesType>[],
+  ): Promise<number> {
+    const base = this._document;
+    let prepared: readonly [DocType, number] | undefined;
+    try {
+      prepared = this._crdtProvider.remoteChangeBatch!(
+        base,
+        plan.map(({ changes }) => [...changes.values()]),
+      );
+    } catch {
+      return 0;
+    }
+    if (prepared === undefined || prepared[1] < 2) return 0;
+    const [document, count] = prepared;
+    const batch: RemoteChangeBatch<DocType, ChangesType> = {
+      base,
+      document,
+      frames: plan.slice(0, count).map(({ changes }) => changes),
+      applied: [],
+      current: 0,
+      active: true,
+    };
+    this._document = document;
+    this._remoteBatch = batch;
+    const deferred: string[][] = [];
+    this._deferredRemoteUpdates = deferred;
+    let index = 0;
+    try {
+      for (; index < count; index++) {
+        if (!batch.active || (index > 0 && !this._admitsQueuedGossipFrame()))
+          break;
+        batch.current = index;
+        batch.applied[index] = new Map();
+        await this._settleGossipFrame(plan[index]!.queued);
+        const planned = [...batch.frames[index]!.keys()];
+        if (
+          batch.active &&
+          planned.some((cid) => !batch.applied[index]!.has(cid))
+        )
+          this._endRemoteBatch(batch);
+      }
+    } finally {
+      this._endRemoteBatch(batch);
+      this._deferredRemoteUpdates = undefined;
+      for (const hashes of deferred)
+        await this._fireRemoteUpdateHandlers(hashes);
+    }
+    return index;
   }
 
   private async _verifyOrdinarySyncSignature(
