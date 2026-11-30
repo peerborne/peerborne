@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MemoryBlockstore } from 'blockstore-core/memory';
 import { MemoryDatastore } from 'datastore-core/memory';
+import { MAX_GOSSIP_SYNC_MESSAGE_BYTES } from '@peerborne/core';
 import {
   documentFixture,
   linkLoads,
@@ -23,10 +24,13 @@ const antiEntropy = {
   loadIntervalMs: 4_000,
 };
 
-// Four of these exceed a catch-up reply's 3.5 MiB but fit a 10 MiB load.
-const LARGE = { automerge: 1_000_000, yjs: 800_000, loro: 700_000 };
+// Four of these make a catch-up reply exceed 3.5 MiB, as each scenario
+// checks, and fit a 10 MiB load. Smaller documents load faster.
+const LARGE = { automerge: 700_000, yjs: 800_000, loro: 450_000 };
 
-async function until(label, predicate, timeoutMs = 45_000) {
+// Waits poll their condition; the deadline only bounds a failure on a
+// loaded machine, where loading these documents takes tens of seconds.
+async function until(label, predicate, timeoutMs = 180_000) {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline)
@@ -231,6 +235,12 @@ async function snapshotOnlyTail(
       syntheticText(LARGE[adapter], 10 + index),
     );
   assert.notEqual(f2.document._latestSnapshot, undefined);
+  assert.ok(
+    f2.serializer.serializeSyncMessage({
+      ...f2.document._lastSyncMessage,
+      snapshot: f2.document._latestSnapshot,
+    }).byteLength > MAX_GOSSIP_SYNC_MESSAGE_BYTES,
+  );
   const notices = watchNotices(f2);
 
   linkLoads(f, f2);

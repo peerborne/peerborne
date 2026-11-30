@@ -1170,3 +1170,47 @@ describe('anti-entropy load notices that stay unresolved', () => {
     expect(events.some((event) => event.type === 'gap')).toBe(true);
   });
 });
+
+describe('anti-entropy own-key notices beside own-key advertisements', () => {
+  test("a penalty an advertisement from this replica's own key earns keeps neither its notice out nor its witness from loading", async () => {
+    const { time, host, state, antiEntropy } = setup();
+    const witnesses: boolean[] = [];
+    let usable = false;
+    let held = false;
+    host.canLoadFromSoleWriter = () => usable;
+    const load = host.load;
+    host.load = (peer, signal, soleWriter) => {
+      witnesses.push(soleWriter?.ownKey === true);
+      if (soleWriter?.ownKey === true) held = true;
+      return load(peer, signal);
+    };
+    state.connected = new Set(['laptop']);
+    state.load = async () => held;
+    antiEntropy.start();
+    await time.to(1_000);
+    state.pending = true;
+    antiEntropy.advertisement('me', 'laptop', 'head', true);
+    const witness = {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+      ownKey: true,
+    };
+    antiEntropy.loadNotice('me', 'laptop', () => held, witness, true);
+    await time.to(32_000);
+    expect(witnesses).toEqual([false]);
+    expect(antiEntropy.admitLoadNotice('me')).toBe(false);
+    expect(antiEntropy.admitLoadNotice('me', true)).toBe(true);
+    usable = true;
+    antiEntropy.loadNotice(
+      'me',
+      'laptop',
+      () => held,
+      { ...witness, issuedAtMs: START + 32_000 },
+      true,
+    );
+    state.pending = false;
+    await time.to(200_000);
+    expect(witnesses).toEqual([false, true]);
+    expect(antiEntropy.status().gap).toBe(false);
+  });
+});

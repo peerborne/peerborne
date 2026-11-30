@@ -443,8 +443,9 @@ other writer or, on a replica that is itself a writer, no writer besides the
 replica's own key: a founder and its one collaborator are each other's sole
 writer. A load on a notice from the replica's own key queries only the device
 that sent it and accepts one valid response signed by that key, however many
-other writers exist, since the replica trusts its own key; such a notice is
-never penalized. A sole-writer advertisement or notice is used before local
+other writers exist, since the replica trusts its own key. Such a notice is
+never penalized, and a penalty that an unresolved advertisement from another
+of the replica's devices earns does not hold it back. A sole-writer advertisement or notice is used before local
 evidence.
 Its load rechecks that the writer ACL has not changed and still holds only
 that writer and the replica's own key, queries only the advertising peer, and

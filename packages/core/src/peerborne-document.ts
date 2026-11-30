@@ -9545,7 +9545,14 @@ export class PeerborneDocument<
       ]);
       if (
         this._coveredLoadNotices.has(covered) ||
-        !antiEntropy.admitLoadNotice(notice.responder)
+        !antiEntropy.admitLoadNotice(
+          notice.responder,
+          notice.responder ===
+            (await requireSerializePublicKey(
+              this._authProvider,
+              'Load notice',
+            )(this._userPublicKey)),
+        )
       )
         return;
       const writerVersion = this._writerKeysVersion;

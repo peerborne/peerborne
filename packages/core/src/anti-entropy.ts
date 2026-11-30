@@ -682,12 +682,14 @@ export class AntiEntropy {
   /**
    * Whether a load notice from writer `member` should be verified. Like an
    * advertisement, one member is admitted once per cooldown and not while it
-   * is penalized, within the shared verification budget.
+   * is penalized, within the shared verification budget. A notice that
+   * claims this replica's own key (`own`) is never held back by a penalty,
+   * which an unresolved advertisement from another of its devices can earn.
    */
-  admitLoadNotice(member: string): boolean {
+  admitLoadNotice(member: string, own = false): boolean {
     if (this.closed) return false;
     const now = this.clock.now();
-    const penalty = this.penalties.get(member);
+    const penalty = own ? undefined : this.penalties.get(member);
     if (
       (penalty !== undefined && penalty.until > now) ||
       !this.peerSignalAllowed('load-notice', member, now) ||
@@ -1179,7 +1181,7 @@ export class AntiEntropy {
       MAX_TRACKED_PEERS,
     );
     this.advertised.delete(member);
-    this.noticed.delete(member);
+    if (this.noticed.get(member)?.own !== true) this.noticed.delete(member);
     this.gapAbandoned = true;
   }
 
