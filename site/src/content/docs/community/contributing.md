@@ -65,6 +65,22 @@ Use `yarn exec playwright install chromium --with-deps` when Linux system browse
 
 `yarn benchmark:all` executes both benchmark packages. Results are informational; benchmark work should define repeatable environments and budgets before making regression claims. Use `--iterations 1 --max-documents 100` for a bounded smoke run.
 
+## Convergence simulation
+
+`yarn verify:simulation` builds the libraries and runs the seeded schedules and regression repros that CI runs. Each schedule drives real Automerge and Yjs replicas over a simulated transport through faults, partitions, restarts and membership changes, then checks convergence, acknowledged edits and removed members. It is randomized testing, not proof.
+
+After `yarn build`, run, save, replay and shrink schedules directly:
+
+```sh
+node verification/simulation/run.mjs --seeds 1..20
+node verification/simulation/run.mjs --seeds 1..20 --adapter yjs --devices 2
+node verification/simulation/run.mjs --seeds 12 --save /tmp/sim
+node verification/simulation/run.mjs --replay /tmp/sim/schedule-12.json
+node verification/simulation/run.mjs --replay /tmp/sim/schedule-12.json --shrink
+```
+
+`--shrink` removes operations while the replay still fails the same way and writes a `.min.json` schedule. A failing CI run uploads each failing schedule and its log, which replay the same way. Timing is real, so replay a minimized schedule several times before adding it to `verification/simulation/repros/`. The [simulation README](https://github.com/Peerborne/peerborne/blob/main/verification/simulation/README.md) describes the checks, suites and evidence boundary.
+
 ## Docker-backed suites
 
 The test command alone does not create the required service topology. GitHub CI is the canonical sequence.
@@ -126,9 +142,10 @@ The **Site** workflow runs the documentation build with the Node runtime pinned 
 - Use normal project-style commit messages. Do not add automatic co-author or AI-attribution trailers unless the contributor explicitly requests them.
 
 The CI workflow runs the eleven-package build and unit-test matrix, relay tests,
-example and integration browser suites, Docker integration, NAT traversal, and the real
-Peerborne cross-NAT job. The separate Site workflow builds generated TypeDoc
-and the site.
+example and integration browser suites, Docker integration, NAT traversal, the real
+Peerborne cross-NAT job and the convergence simulation. A separate scheduled
+workflow runs a larger simulation sweep. The separate Site workflow builds
+generated TypeDoc and the site.
 
 Review timing depends on maintainer availability; there is no response or review-time SLA.
 
