@@ -97,17 +97,30 @@ const assertSerializedDocumentKey: typeof canonicalKeychain.assertSerializedDocu
 
 const assertCanonicalKeychainEntry: typeof canonicalKeychain.assertCanonicalKeychainEntry = canonicalKeychain.assertCanonicalKeychainEntry;
 
+interface AutomergeChangeHeader {
+  readonly hash: string;
+  readonly deps: readonly string[];
+}
+
 // Peerborne checks a waiting change again with the same bytes, so decode each
 // change once.
-const automergeChangeHashes = new WeakMap<BinaryChange, string>();
+const automergeChangeHeaders = new WeakMap<
+  BinaryChange,
+  AutomergeChangeHeader
+>();
+
+function automergeChangeHeader(change: BinaryChange): AutomergeChangeHeader {
+  let header = automergeChangeHeaders.get(change);
+  if (header === undefined) {
+    const { hash, deps } = decodeChange(change);
+    header = { hash, deps };
+    automergeChangeHeaders.set(change, header);
+  }
+  return header;
+}
 
 function automergeChangeHash(change: BinaryChange): string {
-  let hash = automergeChangeHashes.get(change);
-  if (hash === undefined) {
-    hash = decodeChange(change).hash;
-    automergeChangeHashes.set(change, hash);
-  }
-  return hash;
+  return automergeChangeHeader(change).hash;
 }
 
 export type AutomergeDocumentChangeHandler<T = any> =
@@ -483,6 +496,54 @@ export class AutomergeProvider<T = any>
   remoteChange(document: Doc<T>, changes: BinaryChange[]): Doc<T> {
     const [newDoc] = applyChanges(document, changes);
     return newDoc;
+  }
+  remoteChangeBatch(
+    document: Doc<T>,
+    batch: readonly (readonly BinaryChange[][])[],
+  ): readonly [Doc<T>, number] | undefined {
+    // applyChanges() walks every object a call edits, so each call costs the
+    // size of the objects, however few operations it adds.
+    const buffered = new Set(getMissingDeps(document, []));
+    const added = new Set<string>();
+    const changes: BinaryChange[] = [];
+    let frames = 0;
+    for (const sets of batch) {
+      const frame = sets.flat();
+      let headers: AutomergeChangeHeader[];
+      try {
+        headers = frame.map(automergeChangeHeader);
+      } catch {
+        break;
+      }
+      const own = new Set(headers.map(({ hash }) => hash));
+      const outside = new Set<string>();
+      for (const { deps } of headers)
+        for (const dependency of deps)
+          if (!own.has(dependency) && !added.has(dependency))
+            outside.add(dependency);
+      if (
+        [...own].some((hash) => buffered.has(hash)) ||
+        (outside.size !== 0 && !hasHeads(document, [...outside]))
+      )
+        break;
+      for (const hash of own) added.add(hash);
+      changes.push(...frame);
+      frames++;
+    }
+    if (frames === 0) return undefined;
+    const copy = clone(document, { actor: getActorId(document) });
+    let next: Doc<T>;
+    try {
+      [next] = applyChanges(copy, changes);
+    } catch {
+      free(copy);
+      return undefined;
+    }
+    if (!hasHeads(next, [...added])) {
+      free(next);
+      return undefined;
+    }
+    return [next, frames];
   }
   hasIntegrated(document: Doc<T>, changes: BinaryChange[]): boolean {
     // applyChanges() queues a change whose dependencies are missing, and
