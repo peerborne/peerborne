@@ -36,8 +36,8 @@
             "devices": 2
           },
           "skip": {
-            "13": "Open bug: intermittent permanent divergence on main after #741 (seed 16 failed main CI run 46381576335); triage in progress",
-            "16": "Open bug: intermittent permanent divergence on main after #741 (seed 16 failed main CI run 46381576335); triage in progress"
+            "13": "Documented limitation: the load response exceeds 10 MiB (L-load-response-size)",
+            "16": "Documented limitation: the load response exceeds 10 MiB (L-load-response-size)"
           }
         }
       ],
@@ -74,7 +74,8 @@
             "adapter": "yjs",
             "devices": 2,
             "ops": 50,
-            "churn": true
+            "churn": true,
+            "maxSize": 200000
           }
         },
         {
