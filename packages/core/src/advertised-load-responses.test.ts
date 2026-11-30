@@ -104,16 +104,27 @@ describe('advertised load responses', () => {
     expect(responses.protectedCids()).toEqual([]);
   });
 
-  test('let each signer prepare and retain only its own few, evicting its own oldest first', () => {
-    const { responses, advertise, served } = store();
+  test('let each signer prepare and retain only its own few, displacing and evicting its own oldest first', () => {
+    const { responses, budget, advertise, served } = store();
     advertise('victim', 1);
     const held = Array.from(
       { length: MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER },
-      () => responses.prepare('flooder'),
+      () => responses.prepare('flooder')!,
     );
-    expect(held.every((preparation) => preparation !== undefined)).toBe(true);
-    expect(responses.prepare('flooder')).toBeUndefined();
-    for (const preparation of held) preparation!.release();
+    held.forEach((preparation, index) =>
+      expect(preparation.capture([`held-${index}`], 8)).toBe(true),
+    );
+    const displacing = responses.prepare('flooder')!;
+    expect(displacing).toBeDefined();
+    expect(responses.preparing).toBe(MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER);
+    expect(responses.protectedCids()).not.toContain('held-0');
+    expect(held[0].capture(['again'], 8)).toBe(false);
+    held[0].retain(challenge(2), 'flooder', response());
+    expect(served('flooder', 2)).toBe(false);
+    expect(displacing.capture(['displacing'], 8)).toBe(true);
+    for (const preparation of [...held, displacing]) preparation.release();
+    expect(responses.preparing).toBe(0);
+    expect(budget.byteLength).toBe(8);
 
     for (let index = 10; index < 10 + 4 * MAX_ADVERTISED_LOAD_RESPONSES; index++)
       expect(advertise('flooder', index)).toBe(true);

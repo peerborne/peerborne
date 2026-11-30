@@ -459,10 +459,12 @@ those it was captured under, and while the application still resolves the
 same security commitments. Another requester, another challenge, an expired
 response or any of those changes gets a freshly captured response instead. A
 lookup that finds an ACL change in flight waits for the running state
-transition to finish first. Each requesting key may have two responses in
-preparation and two retained per document, and evicts its own oldest first;
-a further advertise request from that key is declined while two are in
-preparation. A document keeps at most 16 responses, and one byte budget of
+transition to finish first. Each requesting key may have four responses in
+preparation and four retained per document, and evicts its own oldest first.
+Its devices may load at once, so a further advertise request from that key is
+still answered: it displaces the key's oldest response in preparation, which
+is then not retained, and that loader is served a freshly captured response.
+A document keeps at most 16 responses, and one byte budget of
 64 MiB per node counts every document's retained responses and the estimated
 size of those in preparation, evicting the oldest retained responses first.
 Block GC keeps the blocks that retained responses and responses in

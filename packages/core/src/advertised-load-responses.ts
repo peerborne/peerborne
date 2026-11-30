@@ -6,9 +6,11 @@ export const MAX_ADVERTISED_LOAD_RESPONSES = 16;
 
 /**
  * The most advertised load responses one signer may have retained, and the
- * most it may have in preparation, on one document.
+ * most it may have in preparation, on one document. Its devices may load at
+ * once, so a further advertisement is still answered and displaces the
+ * signer's oldest one in preparation, which is then not retained.
  */
-export const MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER = 2;
+export const MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER = 4;
 
 /**
  * The most bytes that the advertised load responses of every document of one
@@ -115,6 +117,7 @@ export interface AdvertisedLoadResponsePreparation {
 interface Preparation {
   readonly signer: string;
   cids: readonly string[];
+  release(): void;
 }
 
 interface Entry extends AdvertisedLoadResponse {
@@ -161,24 +164,33 @@ export class AdvertisedLoadResponses {
   }
 
   /**
-   * Begin preparing a response for `signer`, or return undefined when the
-   * store is closed or the signer already has its limit in preparation.
+   * Begin preparing a response for `signer`, displacing the signer's oldest
+   * response in preparation once it has its limit, or return undefined when
+   * the store is closed. A displaced preparation retains nothing.
    */
   prepare(signer: string): AdvertisedLoadResponsePreparation | undefined {
     if (this._closed) return undefined;
-    let inPreparation = 0;
-    for (const preparation of this._preparing)
-      if (preparation.signer === signer) inPreparation++;
-    if (inPreparation >= this._maxPerSigner) return undefined;
-    const preparation: Preparation = { signer, cids: [] };
-    this._preparing.add(preparation);
+    const own = [...this._preparing].filter(
+      (preparation) => preparation.signer === signer,
+    );
+    for (const displaced of own.slice(
+      0,
+      Math.max(0, own.length - this._maxPerSigner + 1),
+    ))
+      displaced.release();
     let open = true;
-    const release = () => {
-      if (!open) return;
-      open = false;
-      this._preparing.delete(preparation);
-      this._budget.release(preparation);
+    const preparation: Preparation = {
+      signer,
+      cids: [],
+      release: () => {
+        if (!open) return;
+        open = false;
+        this._preparing.delete(preparation);
+        this._budget.release(preparation);
+      },
     };
+    const release = preparation.release;
+    this._preparing.add(preparation);
     return {
       capture: (cids, estimate) => {
         if (!open || this._closed || !this._budget.hold(preparation, estimate))
@@ -239,9 +251,7 @@ export class AdvertisedLoadResponses {
   clear(): void {
     this._closed = true;
     for (const key of [...this._entries.keys()]) this._delete(key);
-    for (const preparation of this._preparing)
-      this._budget.release(preparation);
-    this._preparing.clear();
+    for (const preparation of [...this._preparing]) preparation.release();
     if (this._timer !== undefined) clearTimeout(this._timer);
     this._timer = undefined;
   }

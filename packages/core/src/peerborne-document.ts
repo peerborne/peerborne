@@ -6844,13 +6844,6 @@ export class PeerborneDocument<
       // The doc-load or snapshot-load that follows this advertisement serves
       // the plan captured here, if no ACL changed while it was captured.
       const preparation = this._advertisedLoadResponses().prepare(signer);
-      if (preparation === undefined) {
-        console.warn(
-          'Shared security-advertise request declined: its requester already has advertisements in preparation',
-        );
-        await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
       let revision: string | undefined;
       let assembled: Uint8Array;
       try {
@@ -6859,9 +6852,8 @@ export class PeerborneDocument<
           'load-response-v4',
           (state, captured) => {
             const { cids, estimate } = this._loadResponseFootprint(state);
-            if (!preparation.capture(cids, estimate))
-              throw new RangeError('Advertised load responses exceed their budget');
-            revision = captured;
+            if (preparation?.capture(cids, estimate) === true)
+              revision = captured;
           },
         );
         const hash = await loadAdvertisementHash(
@@ -6910,7 +6902,7 @@ export class PeerborneDocument<
             plaintext.byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE &&
             isSharedProtocolHandlerActive(admission)
           ) {
-            preparation.retain(
+            preparation?.retain(
               bytesToHex(responsePlan.loadChallenge!),
               message.signature,
               {
@@ -6923,7 +6915,7 @@ export class PeerborneDocument<
           }
         }
       } finally {
-        preparation.release();
+        preparation?.release();
       }
       console.log('Sending encrypted shared security-advertise response');
 

@@ -25,7 +25,7 @@ const BURST_FRAMES = 10;
 const FRAME_MS = 600;
 const ADVERTISED_RESPONSE_TTL_MS = 30_000;
 const MAX_ADVERTISED_RESPONSES = 16;
-const MAX_RESPONSES_PER_SIGNER = 2;
+const MAX_RESPONSES_PER_SIGNER = 4;
 const MAX_ADVERTISED_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 const gcCompaction = {
@@ -64,7 +64,7 @@ async function soleWriter(
   t,
   adapter,
   compaction = {},
-  { writerCompaction = {} } = {},
+  { writerCompaction = {}, devices: deviceCount = 1 } = {},
 ) {
   const fixtures = [];
   t.after(() =>
@@ -85,21 +85,25 @@ async function soleWriter(
   await set(writer, adapter, 'base', 0);
   const collaborator = await replicaOf(writer, 3, { adapter });
   fixtures.push(collaborator);
-  const device = await documentFixture({
-    adapter,
-    index: 2,
-    identity: writer.identity,
-    path,
-    compaction,
-    open: false,
-  });
-  fixtures.push(device);
-  device.document._writers.merge(writer.document._writers.current());
-  device.document._keychain.merge(writer.document._keychain.history());
-  await device.document._keychain.keys();
-  linkLoads(device, writer);
-  fetchesFrom(device, collaborator);
-  return { path, writer, collaborator, device, frames };
+  const devices = [];
+  for (let index = 0; index < deviceCount; index++) {
+    const device = await documentFixture({
+      adapter,
+      index: index === 0 ? 2 : 10 + index,
+      identity: writer.identity,
+      path,
+      compaction,
+      open: false,
+    });
+    fixtures.push(device);
+    device.document._writers.merge(writer.document._writers.current());
+    device.document._keychain.merge(writer.document._keychain.history());
+    await device.document._keychain.keys();
+    linkLoads(device, writer);
+    fetchesFrom(device, collaborator);
+    devices.push(device);
+  }
+  return { path, writer, collaborator, device: devices[0], devices, frames };
 }
 
 /**
@@ -614,7 +618,7 @@ test("a flood of advertise requests stays bounded and does not evict another req
   );
 });
 
-test('a requester with advertisements in preparation is declined another', async (t) => {
+test("a requester's advertisements beyond its limit are answered, displacing its oldest in preparation", async (t) => {
   const { writer, readers, request } = await readersOfWriter(t);
   const sign = writer.document._signAsWriterUnconditional.bind(writer.document);
   let release;
@@ -623,50 +627,76 @@ test('a requester with advertisements in preparation is declined another', async
     await gate;
     return sign(...args);
   };
-  const preparing = Array.from({ length: MAX_RESPONSES_PER_SIGNER }, async () =>
-    serve(
-      writer,
-      'handleSecurityAdvertiseRequestData',
-      await request(readers[0]),
-    ),
-  );
+  const preparing = () =>
+    writer.document._advertisedLoadResponseCache?.preparing ?? 0;
+  const requests = [];
+  const advertisements = [];
   try {
-    for (
-      let i = 0;
-      i < 1_000 &&
-      writer.document._advertisedLoadResponseCache?.preparing !==
-        MAX_RESPONSES_PER_SIGNER;
-      i++
-    )
-      await delay(1);
-
-    assert.equal(
-      await Promise.race([
-        serve(
-          writer,
-          'handleSecurityAdvertiseRequestData',
-          await request(readers[0]),
-        ),
-        delay(1_000).then(() => 'pending'),
-      ]),
-      undefined,
-    );
-    assert.notEqual(
-      await Promise.race([
-        serve(
-          writer,
-          'handleSecurityAdvertiseRequestData',
-          await request(readers[1]),
-        ),
-        delay(50).then(() => 'pending'),
-      ]),
-      undefined,
-    );
+    for (let index = 0; index <= MAX_RESPONSES_PER_SIGNER; index++) {
+      const asked = await request(readers[0]);
+      requests.push(asked);
+      const expected = Math.min(index + 1, MAX_RESPONSES_PER_SIGNER);
+      advertisements.push(
+        serve(writer, 'handleSecurityAdvertiseRequestData', asked),
+      );
+      for (let i = 0; i < 1_000 && preparing() !== expected; i++)
+        await delay(1);
+      assert.equal(preparing(), expected);
+      await delay(5);
+    }
+    assert.equal(preparing(), MAX_RESPONSES_PER_SIGNER);
   } finally {
     release();
   }
-  for (const advertisement of await Promise.all(preparing))
+  for (const advertisement of await Promise.all(advertisements))
     assert.notEqual(advertisement, undefined);
+
+  const responses = writer.document._advertisedLoadResponseCache;
+  const retained = (asked) =>
+    responses.has(hex(asked.loadChallenge), asked.signature);
+  assert.equal(retained(requests[0]), false);
+  for (const asked of requests.slice(1)) assert.equal(retained(asked), true);
+  assert.equal(responses.preparing, 0);
+});
+
+test('more devices of one writer than its per-key limit load from it at once', async (t) => {
+  const { writer, devices } = await soleWriter(
+    t,
+    'yjs',
+    {},
+    {
+      devices: MAX_RESPONSES_PER_SIGNER + 2,
+    },
+  );
+  const sign = writer.document._signAsWriterUnconditional.bind(writer.document);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  writer.document._signAsWriterUnconditional = async (...args) => {
+    await gate;
+    return sign(...args);
+  };
+  const advertise = writer.document.handleSecurityAdvertiseRequestData.bind(
+    writer.document,
+  );
+  let advertising = 0;
+  writer.document.handleSecurityAdvertiseRequestData = (...args) => {
+    advertising++;
+    return advertise(...args);
+  };
+  const loads = devices.map((device) =>
+    device.document.open().catch((error) => error),
+  );
+  try {
+    for (let i = 0; i < 1_000 && advertising < devices.length; i++)
+      await delay(1);
+    assert.equal(advertising, devices.length);
+    await delay(20);
+  } finally {
+    release();
+  }
+  for (const loaded of await Promise.all(loads)) assert.equal(loaded, true);
+  for (const device of devices)
+    assert.deepEqual(contents(device), contents(writer));
 });
 
 test('an advertisement still being prepared when the document closes retains nothing', async (t) => {
