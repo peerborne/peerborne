@@ -176,7 +176,8 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
   After the partition heals the replicas agree on the ACL, but the demoted
   editor's own replica keeps the rejected edits permanently. Nothing signals
   the divergence and nothing repairs it; the replicas show different content
-  from then on.
+  from then on. If that editor is promoted again, its later edits stay pending
+  on every other replica, because they depend on its refused change.
 - **The ACL chain is not wired into document synchronization.** The standalone
   `ACLChain` implementation has focused tests, but `PeerborneDocument` still
   authorizes an outer envelope against its current local writer set before

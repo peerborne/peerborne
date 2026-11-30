@@ -43,9 +43,12 @@ After the schedule the network heals and the run checks:
 | `stuck-op:*`                                               | An operation stopped making progress.                                 |
 | `edit-rejected`, `acl-failed:*`, `restart-failed`, `setup` | An operation that should succeed failed.                              |
 
-An edit that only a crashed replica held is not counted as acknowledged. Edits
-that race the author's demotion are excluded, as described in
-[limitations](../../site/src/content/docs/concepts/limitations.md#authorization-and-revocation).
+An edit that only a crashed replica held, or that only a revoked collaborator
+held, is not counted as acknowledged. Edits that race the author's demotion are
+excluded, as described in
+[limitations](../../site/src/content/docs/concepts/limitations.md#authorization-and-revocation),
+and so are a collaborator's edits that the founder had not received when a
+founder restart rolled back the collaborator's promotion.
 Documented limitations are reported as `known=` and do not fail a run:
 
 | Known                         | Limitation                                                                                 |
@@ -56,8 +59,14 @@ Documented limitations are reported as `known=` and do not fail a run:
 | `L-checkpoint-size`           | A checkpoint over 64 MiB cannot be exported.                                               |
 | `L-demotion-race`             | Edits made concurrently with the author's demotion stay on its replica.                    |
 | `L-large-catch-up-needs-load` | A sync reply over the frame limit is not sent, and loads are not configured.               |
-| `L-load-response-size`        | Replicas still behind failed their last load because its response exceeded 10 MiB.         |
+| `L-load-response-size`        | Replicas missing edits failed their last load because its response exceeded 10 MiB.        |
 | `L-pending-after-crash-loss`  | A change waits forever for an edit that its crashed author lost before anyone received it. |
+| `L-reader-held-frames`        | A writer reopened after a crash lacks its own edits that only readers hold.                |
+
+`L-demotion-race` also covers changes that wait on every other replica for the
+edit the collaborator made in the race, once it is promoted again.
+`L-load-response-size` is reported even when a later edit repairs the
+divergence.
 
 ## Timing
 
@@ -139,7 +148,9 @@ The `pr` seeds were chosen because each passed every repeated run on `main`,
 including runs under extra CPU load. Add a seed only after the same check. In
 the `pr` Yjs group only the founder snapshots and edits are capped at 50,000
 characters, which keeps it away from divergent two-device snapshots and large
-catch-up; the `nightly` sweep runs full schedules.
+catch-up. The `nightly` sweep runs full schedules, except that its long Yjs
+churn group caps edits at 200,000 characters: uncapped, every schedule in it
+writes more text than a 10 MiB load response holds.
 
 ## Regression repros
 
