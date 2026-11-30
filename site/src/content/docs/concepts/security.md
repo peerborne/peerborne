@@ -142,6 +142,20 @@ authenticated handler after re-encryption. It does not prevent replay within
 the same context, and an authorized writer can still intentionally sign a new
 message for any operation its role permits.
 
+A reader relies on that replay to return a writer's own changes after the
+writer reopens from an earlier checkpoint: it publishes the writer's encrypted
+frame again byte for byte, without signing or re-encrypting anything, so a
+receiver accepts it only as that writer's message under the current writer
+ACL. A reader re-serves a frame only to a current writer that signed it and
+whose verified request lacks its root, and only while the frame is encrypted
+under the reader's current document key. It therefore never re-serves a
+removed writer's frame and never moves a frame into a later key epoch, and a
+receiver that applied a writer's removal rejects that writer's frames
+whoever replays them. Content-addressed, idempotent merges make a replayed
+change a no-op for replicas that hold it, so replaying an addition after its
+removal does not restore the addition. See
+[local checkpoints](../storage/#local-checkpoints).
+
 The reader-row and live-leaf promotion checks above are local API guards. An
 incoming raw ACL delta is not yet checked against replicated identity/KEM
 transition records, so this is not an end-to-end membership invariant across
@@ -441,6 +455,25 @@ back to each other device bound to the digest it advertised; live sync then
 merges the remaining changes. Every holder of that writer's key is trusted,
 and the first loaded state can be older than another device's. An explicit
 `loadQuorumQ` above 1 cannot be met by such a document.
+
+Automatic catch-up applies the same rule to a replica that is itself a writer
+and whose verified writer ACL holds exactly one other writer, such as a
+founder and its one collaborator. The replica's own devices are the only
+other voters, so any quorum it could reach includes that writer's vote and
+loads that writer's state. The trigger is a fresh sync request that the other
+writer signed and published from the PeerId it names, advertising a head the
+replica lacks; see [large catch-up](../networking/#large-catch-up). The load
+queries only that PeerId and accepts one valid response signed by that writer.
+Before it probes,
+the replica rechecks that its writer ACL has not changed since it verified the
+request, that no writer change is in progress, that the request is still
+within its 60 s freshness window, that this is not a first load, and that the
+ACL holds only that writer and the replica's own key. Challenge, tuple,
+responder, signature, frontier, manifest and snapshot checks still apply.
+Adding a third writer, or removing one, changes the ACL and invalidates the
+advertisement, so a load beside two or more other writers keeps the quorum.
+A reader of such a document, explicit `load()` calls and `open()` keep the
+quorum as well, and an explicit `loadQuorumQ` above 1 disables this fallback.
 
 `loadQuorumEnabled: false` permits one authenticated V4 response and retains
 challenge, tuple, signature, and frontier checks. Unsigned loads are rejected.
