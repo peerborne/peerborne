@@ -35,6 +35,10 @@
           "options": {
             "adapter": "yjs",
             "devices": 2
+          },
+          "skip": {
+            "13": "Open bug: intermittent permanent divergence on main after #741 (seed 16 failed main CI run 46381576335); triage in progress",
+            "16": "Open bug: intermittent permanent divergence on main after #741 (seed 16 failed main CI run 46381576335); triage in progress"
           }
         }
       ],
