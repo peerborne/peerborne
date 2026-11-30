@@ -25,7 +25,17 @@ const BURST_FRAMES = 10;
 const FRAME_MS = 600;
 const ADVERTISED_RESPONSE_TTL_MS = 30_000;
 const MAX_ADVERTISED_RESPONSES = 16;
-const MAX_ADVERTISED_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_RESPONSES_PER_SIGNER = 2;
+const MAX_ADVERTISED_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+const gcCompaction = {
+  enabled: true,
+  snapshotInterval: 1_000,
+  minChangesBeforeSnapshot: 1,
+  pruneAfterSnapshot: true,
+  keepRecentNodes: 1,
+  gcAfterPrune: true,
+};
 
 const set = (fixture, adapter, key, value) =>
   fixture.document.change(
@@ -50,13 +60,23 @@ const pending = (fixture) =>
  * A sole writer, a second device of it that edits as a collaborator, and a
  * third device that loads the document from the writer alone.
  */
-async function soleWriter(t, adapter, compaction = {}) {
+async function soleWriter(
+  t,
+  adapter,
+  compaction = {},
+  { writerCompaction = {} } = {},
+) {
   const fixtures = [];
   t.after(() =>
     Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
   );
   const path = `/load-advertised-plan/${adapter}`;
-  const writer = await documentFixture({ adapter, index: 1, path });
+  const writer = await documentFixture({
+    adapter,
+    index: 1,
+    path,
+    compaction: writerCompaction,
+  });
   fixtures.push(writer);
   const frames = [];
   writer.setPublish(async (_topic, bytes) => {
@@ -287,28 +307,41 @@ async function servedDigest(writer, path, handler, request) {
 }
 
 /** A writer with two readers that its second device admitted. */
-async function readersOfWriter(t) {
+async function readersOfWriter(t, options = {}) {
   const adapter = 'yjs';
-  const { path, writer, collaborator, device } = await soleWriter(t, adapter, {
-    enabled: true,
-  });
+  const { path, writer, collaborator, device } = await soleWriter(
+    t,
+    adapter,
+    { enabled: true },
+    options,
+  );
   const readers = [await signingIdentity(), await signingIdentity()];
-  for (const reader of readers) {
-    await publishACLChange(collaborator, 'reader', (acl) =>
-      acl.add(reader.publicKey),
-    );
-    assert.equal(
-      await receiveEncrypted(writer, collaborator.stats.lastFrame),
-      true,
-    );
-  }
+  for (const reader of readers) await admit(writer, collaborator, reader);
   await writer.document.snapshot();
-  assert.ok(device);
   const request = (identity, challenge = createInitialLoadChallenge()) =>
     loadRequest(writer, path, identity, challenge);
   const change = (key) => set(writer, adapter, key, 1);
-  return { path, writer, collaborator, readers, request, change };
+  return { path, writer, collaborator, device, readers, request, change };
 }
+
+/** Have the writer's second device publish an ACL change the writer merges. */
+async function remoteACLChange(writer, collaborator, kind, stage) {
+  await publishACLChange(collaborator, kind, stage);
+  assert.equal(
+    await receiveEncrypted(writer, collaborator.stats.lastFrame),
+    true,
+  );
+}
+
+const admit = (writer, collaborator, reader) =>
+  remoteACLChange(writer, collaborator, 'reader', (acl) =>
+    acl.add(reader.publicKey),
+  );
+
+const revoke = (writer, collaborator, reader) =>
+  remoteACLChange(writer, collaborator, 'reader', (acl) =>
+    acl.remove(reader.publicKey),
+  );
 
 test('a doc-load and snapshot-load for an advertised request return its digest after the writer changes', async (t) => {
   const { path, writer, readers, request, change } = await readersOfWriter(t);
@@ -355,13 +388,7 @@ test('an advertised plan is not served after the requester loses access', async 
     await readersOfWriter(t);
   const asked = await request(readers[0]);
   await advertisedDigest(writer, asked);
-  await publishACLChange(collaborator, 'reader', (acl) =>
-    acl.remove(readers[0].publicKey),
-  );
-  assert.equal(
-    await receiveEncrypted(writer, collaborator.stats.lastFrame),
-    true,
-  );
+  await revoke(writer, collaborator, readers[0]);
 
   for (const handler of [
     'handleLoadRequestData',
@@ -370,13 +397,13 @@ test('an advertised plan is not served after the requester loses access', async 
     assert.equal(await servedDigest(writer, path, handler, asked), undefined);
 });
 
-test('an advertised plan is not sent once the requester loses access while it is being sent', async (t) => {
+test('an advertised plan is declined when an ACL change lands while it is being sent', async (t) => {
   const { path, writer, collaborator, readers, request } =
     await readersOfWriter(t);
   const asked = await request(readers[0]);
   await advertisedDigest(writer, asked);
   await publishACLChange(collaborator, 'reader', (acl) =>
-    acl.remove(readers[0].publicKey),
+    acl.remove(readers[1].publicKey),
   );
   const removal = collaborator.stats.lastFrame;
   const encrypt = writer.auth.encrypt;
@@ -399,7 +426,66 @@ test('an advertised plan is not sent once the requester loses access while it is
   assert.equal(removed, true);
 });
 
-test('an ACL change after advertising invalidates the advertised plan for every requester', async (t) => {
+for (const [name, apply] of [
+  [
+    'a reader removal',
+    ({ writer, collaborator, readers }) =>
+      revoke(writer, collaborator, readers[1]),
+  ],
+  [
+    'a reader addition',
+    async ({ writer, collaborator }) =>
+      admit(writer, collaborator, await signingIdentity()),
+  ],
+  [
+    'a writer addition',
+    async ({ writer, collaborator }) => {
+      const added = await signingIdentity();
+      await remoteACLChange(writer, collaborator, 'writer', (acl) =>
+        acl.add(added.publicKey),
+      );
+    },
+  ],
+  [
+    'a history visibility change',
+    ({ writer }) => {
+      writer.document.historyVisibility = 'full_history';
+    },
+  ],
+])
+  test(`${name} after advertising invalidates the advertised plan`, async (t) => {
+    const setup = await readersOfWriter(t);
+    const { path, writer, readers, request } = setup;
+    const asked = await request(readers[0]);
+    await advertisedDigest(writer, asked);
+    await apply(setup);
+
+    assert.equal(writer.document._advertisedLoadResponseCache.size, 1);
+    assert.notEqual(
+      await servedDigest(writer, path, 'handleLoadRequestData', asked),
+      undefined,
+    );
+    assert.equal(writer.document._advertisedLoadResponseCache.size, 0);
+  });
+
+test("an advertised plan is not served across a change to the application's security commitments", async (t) => {
+  const { path, writer, readers, request } = await readersOfWriter(t);
+  const asked = await request(readers[0]);
+  await advertisedDigest(writer, asked);
+  const policy = writer.document.swarm._loadTrustPolicy;
+  writer.document.swarm._loadTrustPolicy = Object.freeze({
+    resolveLoadSecurityCommitments: () => ({
+      ...policy.resolveLoadSecurityCommitments(),
+      epoch: 1n,
+    }),
+  });
+
+  const message = await serve(writer, 'handleLoadRequestData', asked);
+  assert.equal(message.loadSecurityState.epoch, 1n);
+  assert.equal(writer.document._advertisedLoadResponseCache.size, 0);
+});
+
+test('a doc-load during an ACL merge waits for it and does not serve the plan advertised before it', async (t) => {
   const { path, writer, collaborator, readers, request } =
     await readersOfWriter(t);
   const asked = await request(readers[0]);
@@ -407,20 +493,75 @@ test('an ACL change after advertising invalidates the advertised plan for every 
   await publishACLChange(collaborator, 'reader', (acl) =>
     acl.remove(readers[1].publicKey),
   );
-  assert.equal(
-    await receiveEncrypted(writer, collaborator.stats.lastFrame),
-    true,
-  );
+  const removal = collaborator.stats.lastFrame;
+  const acl = writer.document._readers;
+  const merge = acl.merge.bind(acl);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  acl.merge = async (changes) => {
+    await gate;
+    return merge(changes);
+  };
+  const queue = writer.document._mutationQueue;
+  const runNext = queue.runNext.bind(queue);
+  queue.runNext = (operation) => {
+    release();
+    return runNext(operation);
+  };
+  t.after(() => {
+    acl.merge = merge;
+    queue.runNext = runNext;
+  });
 
-  const fresh = await servedDigest(
+  const applying = receiveEncrypted(writer, removal);
+  for (
+    let i = 0;
+    i < 1_000 && writer.document._readerMutationsInFlight === 0;
+    i++
+  )
+    await delay(1);
+  assert.equal(writer.document._readerMutationsInFlight, 1);
+  const served = await servedDigest(
     writer,
     path,
     'handleLoadRequestData',
     asked,
   );
-  assert.notEqual(fresh, undefined);
-  assert.notEqual(fresh, digest);
-  assert.equal(writer.document._advertisedLoadResponseCache.size, 0);
+  release();
+  assert.equal(await applying, true);
+
+  assert.notEqual(served, undefined);
+  assert.notEqual(served, digest);
+});
+
+test('a plan captured ahead of a queued ACL change is not served after it applies', async (t) => {
+  const { path, writer, collaborator, readers, request } =
+    await readersOfWriter(t);
+  await publishACLChange(collaborator, 'reader', (acl) =>
+    acl.remove(readers[1].publicKey),
+  );
+  const removal = collaborator.stats.lastFrame;
+  let release;
+  const held = writer.document._mutationQueue.run(
+    () => new Promise((resolve) => (release = resolve)),
+  );
+  const applying = receiveEncrypted(writer, removal);
+  const asked = await request(readers[0]);
+  const advertising = advertisedDigest(writer, asked);
+  await delay(20);
+  release();
+  await held;
+  const digest = await advertising;
+  assert.equal(await applying, true);
+
+  const served = await servedDigest(
+    writer,
+    path,
+    'handleLoadRequestData',
+    asked,
+  );
+  assert.notEqual(served, undefined);
+  assert.notEqual(served, digest);
 });
 
 test('an advertised plan is not served after its TTL', async (t) => {
@@ -451,22 +592,180 @@ test('an advertised plan is not served after its TTL', async (t) => {
   assert.notEqual(fresh, digest);
 });
 
-test('advertised plans stay bounded under a flood of advertise requests', async (t) => {
+test("a flood of advertise requests stays bounded and does not evict another requester's plan", async (t) => {
   const { path, writer, readers, request, change } = await readersOfWriter(t);
   const responses = () => writer.document._advertisedLoadResponseCache;
+  const victim = await request(writer.identity);
+  const victimDigest = await advertisedDigest(writer, victim);
   let last;
   let digest;
   for (let i = 0; i < 4 * MAX_ADVERTISED_RESPONSES; i++) {
     last = await request(readers[i % 2]);
     digest = await advertisedDigest(writer, last);
-    assert.ok(responses().size <= MAX_ADVERTISED_RESPONSES);
-    assert.ok(responses().byteLength <= MAX_ADVERTISED_RESPONSE_BYTES);
-    assert.equal(responses().isPreparing(), false);
+    assert.ok(responses().size <= 1 + 2 * MAX_RESPONSES_PER_SIGNER);
+    assert.ok(responses()._budget.byteLength <= MAX_ADVERTISED_RESPONSE_BYTES);
+    assert.equal(responses().preparing, 0);
   }
-  assert.equal(responses().size, MAX_ADVERTISED_RESPONSES);
+  assert.equal(responses().size, 1 + 2 * MAX_RESPONSES_PER_SIGNER);
   await change('after');
   assert.equal(
     await servedDigest(writer, path, 'handleLoadRequestData', last),
     digest,
   );
+  assert.equal(
+    await servedDigest(writer, path, 'handleLoadRequestData', victim),
+    victimDigest,
+  );
+});
+
+test('a requester with advertisements in preparation is declined another', async (t) => {
+  const { writer, readers, request } = await readersOfWriter(t);
+  const sign = writer.document._signAsWriterUnconditional.bind(writer.document);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  writer.document._signAsWriterUnconditional = async (...args) => {
+    await gate;
+    return sign(...args);
+  };
+  const preparing = Array.from({ length: MAX_RESPONSES_PER_SIGNER }, async () =>
+    serve(
+      writer,
+      'handleSecurityAdvertiseRequestData',
+      await request(readers[0]),
+    ),
+  );
+  for (
+    let i = 0;
+    i < 1_000 &&
+    writer.document._advertisedLoadResponseCache?.preparing !==
+      MAX_RESPONSES_PER_SIGNER;
+    i++
+  )
+    await delay(1);
+
+  assert.equal(
+    await serve(
+      writer,
+      'handleSecurityAdvertiseRequestData',
+      await request(readers[0]),
+    ),
+    undefined,
+  );
+  assert.notEqual(
+    await Promise.race([
+      serve(
+        writer,
+        'handleSecurityAdvertiseRequestData',
+        await request(readers[1]),
+      ),
+      delay(50).then(() => 'pending'),
+    ]),
+    undefined,
+  );
+  release();
+  for (const advertisement of await Promise.all(preparing))
+    assert.notEqual(advertisement, undefined);
+});
+
+test('an advertisement still being prepared when the document closes retains nothing', async (t) => {
+  const { writer, readers, request } = await readersOfWriter(t);
+  const sign = writer.document._signAsWriterUnconditional.bind(writer.document);
+  let signed = 0;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let paused;
+  const pausedPromise = new Promise((resolve) => (paused = resolve));
+  writer.document._signAsWriterUnconditional = async (...args) => {
+    if (++signed === 2) {
+      paused();
+      await gate;
+    }
+    return sign(...args);
+  };
+  const advertising = serve(
+    writer,
+    'handleSecurityAdvertiseRequestData',
+    await request(readers[0]),
+  ).catch(() => undefined);
+  await pausedPromise;
+  const responses = writer.document._advertisedLoadResponseCache;
+  await writer.document.close();
+  release();
+  await advertising;
+
+  assert.equal(responses.size, 0);
+  assert.equal(responses.preparing, 0);
+  assert.equal(responses._budget.byteLength, 0);
+});
+
+test("a node's documents share one advertised-response budget", async (t) => {
+  const { writer } = await readersOfWriter(t);
+  const other = writer.document.swarm.doc('/load-advertised-plan/other');
+  assert.equal(
+    other._advertisedLoadResponses()._budget,
+    writer.document._advertisedLoadResponses()._budget,
+  );
+});
+
+test('a writer collecting garbage under a stream of advertise requests keeps the blocks its advertised plan names and deletes the others', async (t) => {
+  const { writer, device, readers, request, change } = await readersOfWriter(
+    t,
+    { writerCompaction: gcCompaction },
+  );
+  for (let i = 0; i < 4; i++) await change(`kept${i}`);
+  const document = writer.document;
+  const owned = (cids) => cids.filter((cid) => document._ownBlocks.has(cid));
+  const blockstore = document.swarm.heliaNode.blockstore;
+  const remove = blockstore.delete.bind(blockstore);
+  let advertised = [];
+  const pruned = [];
+  let flooding = false;
+  afterAdvertising(writer, async () => {
+    if (flooding) return;
+    flooding = true;
+    advertised = owned(
+      document._loadResponseFootprint(document._captureLoadResponseState())
+        .cids,
+    );
+    for (let i = 0; i < 10; i++) {
+      await change(`pruned${i}`);
+      pruned.push(document._lastSyncMessage.changeId);
+    }
+    // Deletions wait until the advertise requests are under way, so the
+    // collection runs while their responses are captured and retained.
+    let releaseDeletions;
+    const deletions = new Promise((resolve) => (releaseDeletions = resolve));
+    blockstore.delete = async (...args) => {
+      await deletions;
+      return remove(...args);
+    };
+    await document.snapshot();
+    const flood = Array.from({ length: 6 }, async (_, i) =>
+      advertisedDigest(writer, await request(readers[i % 2])).catch(
+        () => undefined,
+      ),
+    );
+    await delay(20);
+    releaseDeletions();
+    await document.collectGarbage();
+    await Promise.all(flood);
+  });
+  t.after(() => {
+    blockstore.delete = remove;
+  });
+
+  assert.equal(await device.document.open(), true);
+  assert.ok(advertised.length > 1);
+  for (const cid of advertised)
+    assert.equal(await document._holdsBlock(cid), true);
+  const kept = new Set([
+    ...document._loadResponseFootprint(document._captureLoadResponseState())
+      .cids,
+    ...document._recentTips.map(({ cid }) => cid),
+    ...document._advertisedLoadResponseCache.protectedCids(),
+  ]);
+  const collectable = pruned.filter((cid) => !kept.has(cid));
+  assert.ok(collectable.length >= 3);
+  for (const cid of collectable)
+    assert.equal(await document._holdsBlock(cid), false);
 });

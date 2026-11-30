@@ -1,25 +1,49 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import {
   ADVERTISED_LOAD_RESPONSE_TTL_MS,
+  AdvertisedLoadResponseBudget,
   AdvertisedLoadResponses,
   MAX_ADVERTISED_LOAD_RESPONSE_BYTES,
   MAX_ADVERTISED_LOAD_RESPONSES,
+  MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER,
+  advertisedLoadResponseBudget,
+  estimateLoadResponseBytes,
 } from './advertised-load-responses.js';
 
 const challenge = (index: number) => index.toString(16).padStart(64, '0');
 
-const response = (bytes = 8, revision = '0:0:1', cids = ['HEAD']) => ({
+const response = (bytes = 8, revision = '0:0:0:1') => ({
   plaintext: new Uint8Array(bytes),
   hasSnapshot: false,
   revision,
-  cids,
+  securityState: { epoch: 0n },
 });
 
-function cache() {
+function store(budget = new AdvertisedLoadResponseBudget()) {
   let now = 1_000;
-  const responses = new AdvertisedLoadResponses(() => now);
+  const responses = new AdvertisedLoadResponses(budget, () => now);
+  const advertise = (
+    signer: string,
+    index: number,
+    bytes = 8,
+    cids: string[] = [`cid-${index}`],
+  ) => {
+    const preparation = responses.prepare(signer);
+    if (preparation === undefined) return false;
+    try {
+      if (!preparation.capture(cids, bytes)) return false;
+      preparation.retain(challenge(index), signer, response(bytes));
+      return true;
+    } finally {
+      preparation.release();
+    }
+  };
   return {
     responses,
+    budget,
+    advertise,
+    served: (signer: string, index: number) =>
+      responses.get(challenge(index), signer, '0:0:0:1') !== undefined,
     advance: (ms: number) => {
       now += ms;
     },
@@ -28,143 +52,214 @@ function cache() {
 
 describe('advertised load responses', () => {
   test('serve only the request, challenge and revision they were advertised to', () => {
-    const { responses } = cache();
-    const advertised = response();
-    responses.put(challenge(1), 'requester-a', advertised);
+    const { responses, advertise } = store();
+    advertise('requester-a', 1);
 
-    expect(responses.get(challenge(1), 'requester-b', '0:0:1')).toBeUndefined();
-    expect(responses.get(challenge(2), 'requester-a', '0:0:1')).toBeUndefined();
-    expect(responses.get(challenge(1), 'requester-a', '0:0:1')?.plaintext).toBe(
-      advertised.plaintext,
-    );
-    expect(responses.get(challenge(1), 'requester-a', '0:0:1')?.plaintext).toBe(
-      advertised.plaintext,
-    );
+    expect(responses.get(challenge(1), 'requester-b', '0:0:0:1')).toBeUndefined();
+    expect(responses.get(challenge(2), 'requester-a', '0:0:0:1')).toBeUndefined();
+    expect(responses.get(challenge(1), 'requester-a', '0:0:0:1')).toBeDefined();
+    expect(responses.get(challenge(1), 'requester-a', '0:0:0:1')).toBeDefined();
   });
 
-  test('another requester naming the same challenge does not displace the entry', () => {
-    const { responses } = cache();
-    const advertised = response();
-    responses.put(challenge(1), 'requester-a', advertised);
-    responses.put(challenge(1), 'requester-b', response());
+  test('drop an entry captured under another revision', () => {
+    const { responses, budget, advertise } = store();
+    advertise('requester', 1);
 
-    expect(responses.get(challenge(1), 'requester-a', '0:0:1')?.plaintext).toBe(
-      advertised.plaintext,
-    );
-  });
-
-  test.each([
-    ['an ACL change', '0:1:1'],
-    ['a changing ACL', undefined],
-  ])('drop an entry after %s', (_name, revision) => {
-    const { responses } = cache();
-    responses.put(challenge(1), 'requester', response());
-
-    expect(responses.get(challenge(1), 'requester', revision)).toBeUndefined();
-    expect(responses.get(challenge(1), 'requester', '0:0:1')).toBeUndefined();
+    expect(responses.get(challenge(1), 'requester', '0:1:0:1')).toBeUndefined();
+    expect(responses.get(challenge(1), 'requester', '0:0:0:1')).toBeUndefined();
     expect(responses.size).toBe(0);
-    expect(responses.byteLength).toBe(0);
+    expect(budget.byteLength).toBe(0);
+  });
+
+  test('keep an entry while an ACL change is in flight', () => {
+    const { responses, advertise } = store();
+    advertise('requester', 1);
+
+    expect(responses.get(challenge(1), 'requester', undefined)).toBeUndefined();
+    expect(responses.has(challenge(1), 'requester')).toBe(true);
+    expect(responses.get(challenge(1), 'requester', '0:0:0:1')).toBeDefined();
   });
 
   test('expire after their TTL and stop protecting blocks', () => {
-    const { responses, advance } = cache();
-    responses.put(challenge(1), 'requester', response(8, '0:0:1', ['A', 'B']));
+    const { responses, advertise, advance } = store();
+    advertise('requester', 1, 8, ['A', 'B']);
     advance(ADVERTISED_LOAD_RESPONSE_TTL_MS - 1);
     expect(responses.protectedCids()).toEqual(['A', 'B']);
-    expect(responses.get(challenge(1), 'requester', '0:0:1')).toBeDefined();
+    expect(responses.get(challenge(1), 'requester', '0:0:0:1')).toBeDefined();
 
     advance(1);
-    expect(responses.get(challenge(1), 'requester', '0:0:1')).toBeUndefined();
-    responses.put(challenge(2), 'requester', response(8, '0:0:1', ['C']));
+    expect(responses.get(challenge(1), 'requester', '0:0:0:1')).toBeUndefined();
+    advertise('requester', 2, 8, ['C']);
     advance(ADVERTISED_LOAD_RESPONSE_TTL_MS);
     expect(responses.protectedCids()).toEqual([]);
     expect(responses.size).toBe(0);
   });
 
-  test('stay within their entry bound under a flood, evicting the oldest first', () => {
-    const { responses } = cache();
-    for (let index = 0; index < 10 * MAX_ADVERTISED_LOAD_RESPONSES; index++)
-      responses.put(challenge(index), `flood-${index}`, response());
-
-    expect(responses.size).toBe(MAX_ADVERTISED_LOAD_RESPONSES);
-    expect(responses.byteLength).toBe(8 * MAX_ADVERTISED_LOAD_RESPONSES);
-    const newest = 10 * MAX_ADVERTISED_LOAD_RESPONSES - 1;
-    expect(
-      responses.get(challenge(newest), `flood-${newest}`, '0:0:1'),
-    ).toBeDefined();
-    expect(responses.get(challenge(0), 'flood-0', '0:0:1')).toBeUndefined();
+  test('protect the blocks of a response in preparation until it is released', () => {
+    const { responses } = store();
+    const preparation = responses.prepare('requester')!;
+    expect(preparation.capture(['A'], 8)).toBe(true);
+    expect(responses.protectedCids()).toEqual(['A']);
+    preparation.release();
+    expect(responses.protectedCids()).toEqual([]);
   });
 
-  test('stay within their byte bound and refuse a response larger than it', () => {
-    const { responses } = cache();
-    const quarter = MAX_ADVERTISED_LOAD_RESPONSE_BYTES / 4;
-    for (let index = 0; index < 6; index++)
-      responses.put(challenge(index), `large-${index}`, response(quarter));
+  test('let each signer prepare and retain only its own few, evicting its own oldest first', () => {
+    const { responses, advertise, served } = store();
+    advertise('victim', 1);
+    const held = Array.from(
+      { length: MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER },
+      () => responses.prepare('flooder'),
+    );
+    expect(held.every((preparation) => preparation !== undefined)).toBe(true);
+    expect(responses.prepare('flooder')).toBeUndefined();
+    for (const preparation of held) preparation!.release();
 
-    expect(responses.byteLength).toBe(MAX_ADVERTISED_LOAD_RESPONSE_BYTES);
-    expect(responses.size).toBe(4);
-    expect(responses.get(challenge(1), 'large-1', '0:0:1')).toBeUndefined();
-    expect(responses.get(challenge(2), 'large-2', '0:0:1')).toBeDefined();
+    for (let index = 10; index < 10 + 4 * MAX_ADVERTISED_LOAD_RESPONSES; index++)
+      expect(advertise('flooder', index)).toBe(true);
 
-    responses.put(
-      challenge(9),
-      'oversized',
+    expect(served('victim', 1)).toBe(true);
+    expect(responses.size).toBe(1 + MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER);
+    const newest = 9 + 4 * MAX_ADVERTISED_LOAD_RESPONSES;
+    expect(served('flooder', newest)).toBe(true);
+    expect(served('flooder', newest - MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER)).toBe(false);
+  });
+
+  test('stay within their entry bound across many signers, evicting the oldest first', () => {
+    const { responses, advertise, served } = store();
+    for (let index = 0; index < 2 * MAX_ADVERTISED_LOAD_RESPONSES; index++)
+      advertise(`signer-${index}`, index);
+
+    expect(responses.size).toBe(MAX_ADVERTISED_LOAD_RESPONSES);
+    expect(served('signer-0', 0)).toBe(false);
+    const newest = 2 * MAX_ADVERTISED_LOAD_RESPONSES - 1;
+    expect(served(`signer-${newest}`, newest)).toBe(true);
+  });
+
+  test('share one byte budget across the documents of a node', () => {
+    const budget = new AdvertisedLoadResponseBudget(32);
+    const first = store(budget);
+    const second = store(budget);
+    first.advertise('a', 1, 12);
+    first.advertise('b', 2, 12);
+    expect(budget.byteLength).toBe(24);
+
+    second.advertise('c', 3, 12);
+    expect(budget.byteLength).toBe(24);
+    expect(first.served('a', 1)).toBe(false);
+    expect(first.served('b', 2)).toBe(true);
+    expect(second.served('c', 3)).toBe(true);
+    expect(first.responses.byteLength + second.responses.byteLength).toBe(24);
+  });
+
+  test('count responses in preparation in the budget, and never evict them', () => {
+    const budget = new AdvertisedLoadResponseBudget(32);
+    const { responses, advertise, served } = store(budget);
+    advertise('a', 1, 12);
+    const preparing = responses.prepare('b')!;
+    expect(preparing.capture(['B'], 16)).toBe(true);
+    expect(budget.byteLength).toBe(28);
+
+    const other = responses.prepare('c')!;
+    expect(other.capture(['C'], 8)).toBe(true);
+    expect(served('a', 1)).toBe(false);
+    expect(budget.byteLength).toBe(24);
+    const refused = responses.prepare('d')!;
+    expect(refused.capture(['D'], 20)).toBe(false);
+    expect(budget.byteLength).toBe(24);
+    refused.release();
+    other.release();
+
+    preparing.retain(challenge(2), 'b', response(10));
+    expect(budget.byteLength).toBe(10);
+    expect(served('b', 2)).toBe(true);
+  });
+
+  test('refuse a response larger than the budget', () => {
+    const { responses, budget, advertise } = store();
+    expect(advertise('a', 1, MAX_ADVERTISED_LOAD_RESPONSE_BYTES + 1)).toBe(false);
+    const preparation = responses.prepare('b')!;
+    expect(preparation.capture([], 8)).toBe(true);
+    preparation.retain(
+      challenge(2),
+      'b',
       response(MAX_ADVERTISED_LOAD_RESPONSE_BYTES + 1),
     );
-    expect(responses.get(challenge(9), 'oversized', '0:0:1')).toBeUndefined();
-    expect(responses.byteLength).toBe(MAX_ADVERTISED_LOAD_RESPONSE_BYTES);
+    preparation.release();
+    expect(responses.size).toBe(0);
+    expect(budget.byteLength).toBe(0);
   });
 
   test('replacing a request entry does not count its bytes twice', () => {
-    const { responses } = cache();
-    responses.put(challenge(1), 'requester', response(16));
-    responses.put(challenge(1), 'requester', response(32));
+    const { responses, budget, advertise } = store();
+    advertise('requester', 1, 16);
+    advertise('requester', 1, 32);
 
     expect(responses.size).toBe(1);
     expect(responses.byteLength).toBe(32);
+    expect(budget.byteLength).toBe(32);
+  });
+
+  test('retain nothing once cleared, even from a preparation already under way', () => {
+    const { responses, budget } = store();
+    const preparation = responses.prepare('requester')!;
+    expect(preparation.capture(['A'], 8)).toBe(true);
+    responses.clear();
+
+    preparation.retain(challenge(1), 'requester', response());
+    preparation.release();
+    expect(responses.size).toBe(0);
+    expect(budget.byteLength).toBe(0);
+    expect(responses.prepare('requester')).toBeUndefined();
+    expect(responses.protectedCids()).toEqual([]);
   });
 
   test('release expired responses without a later request', () => {
     jest.useFakeTimers();
     try {
       let now = 0;
-      const responses = new AdvertisedLoadResponses(() => now);
+      const budget = new AdvertisedLoadResponseBudget();
+      const responses = new AdvertisedLoadResponses(budget, () => now);
       const elapse = (ms: number) => {
         now += ms;
         jest.advanceTimersByTime(ms);
       };
-      responses.put(challenge(1), 'requester', response(16));
+      const retain = (index: number, bytes: number) => {
+        const preparation = responses.prepare(`signer-${index}`)!;
+        preparation.capture([], bytes);
+        preparation.retain(challenge(index), `signer-${index}`, response(bytes));
+      };
+      retain(1, 16);
       elapse(10_000);
-      responses.put(challenge(2), 'requester', response(8));
+      retain(2, 8);
       elapse(ADVERTISED_LOAD_RESPONSE_TTL_MS - 10_000);
       expect(responses.size).toBe(1);
-      expect(responses.byteLength).toBe(8);
+      expect(budget.byteLength).toBe(8);
       elapse(10_000);
       expect(responses.size).toBe(0);
-      expect(responses.byteLength).toBe(0);
+      expect(budget.byteLength).toBe(0);
       expect(jest.getTimerCount()).toBe(0);
     } finally {
       jest.useRealTimers();
     }
   });
 
-  test('report a response in preparation and move their generation', () => {
-    const { responses } = cache();
-    const before = responses.generation;
-    const release = responses.reserve();
-    expect(responses.isPreparing()).toBe(true);
-    expect(responses.generation).not.toBe(before);
-    release();
-    release();
-    expect(responses.isPreparing()).toBe(false);
+  test('give each node one budget', () => {
+    const node = {};
+    expect(advertisedLoadResponseBudget(node)).toBe(
+      advertisedLoadResponseBudget(node),
+    );
+    expect(advertisedLoadResponseBudget({})).not.toBe(
+      advertisedLoadResponseBudget(node),
+    );
+  });
 
-    const reserved = responses.generation;
-    responses.put(challenge(1), 'requester', response());
-    expect(responses.generation).not.toBe(reserved);
-    const stored = responses.generation;
-    responses.clear();
-    expect(responses.generation).not.toBe(stored);
-    expect(responses.size).toBe(0);
-    expect(responses.protectedCids()).toEqual([]);
+  test('estimate the bytes a response serializing binary state takes', () => {
+    expect(estimateLoadResponseBytes([new Uint8Array(3_000), [new Uint8Array(600)]])).toBe(
+      4_800 + 64 * 1024,
+    );
+    expect(estimateLoadResponseBytes([undefined, 'abc', { a: new Uint16Array(3) }])).toBe(
+      12 + 64 * 1024,
+    );
   });
 });

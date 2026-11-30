@@ -120,6 +120,7 @@ export class InvitationMembershipQueue {
    */
   public runNext<T>(operation: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      const drains = this._next.length === 0;
       this._next.push(async () => {
         try {
           resolve(await operation());
@@ -127,7 +128,7 @@ export class InvitationMembershipQueue {
           reject(error);
         }
       });
-      void this.run(async () => undefined);
+      if (drains) void this.run(async () => undefined);
     });
   }
 }
