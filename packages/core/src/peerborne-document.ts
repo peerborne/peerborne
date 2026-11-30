@@ -2255,8 +2255,7 @@ export class PeerborneDocument<
     next = false,
   ): Promise<T> {
     if (this._coordinated) return Promise.reject(new Error('Legacy document operations are unavailable in coordinated mode'));
-    const queue = this._mutationQueue;
-    return (next ? queue.runNext.bind(queue) : queue.run.bind(queue))(() => {
+    const guarded = () => {
       const guard = this._beekemForkGuard;
       if (guard && !guard.acceptsWork) {
         return guard.acquire().then(() => {
@@ -2266,7 +2265,10 @@ export class PeerborneDocument<
       }
       this._assertNoIncompleteBootstrapLoad();
       return operation();
-    });
+    };
+    return next
+      ? this._mutationQueue.runNext(guarded)
+      : this._mutationQueue.run(guarded);
   }
 
   private _runInvitationBootstrapStateApplication(
