@@ -529,7 +529,7 @@ describe('anti-entropy load escalation', () => {
     expect(Math.max(...gaps)).toBe(45_000);
   });
 
-  test('local evidence starts at most three loads per gap, with doubling spacing', async () => {
+  test('local evidence keeps loading an open gap, at the longest backoff after three loads', async () => {
     const { time, state, events, antiEntropy } = setup();
     state.pending = true;
     let attempt = 0;
@@ -538,18 +538,47 @@ describe('anti-entropy load escalation', () => {
       return false;
     };
     antiEntropy.start();
-    await time.to(5_000_000);
+    await time.to(9_000_000);
     expect(state.loads).toEqual([
       { at: 16_000 },
       { at: 136_000 },
       { at: 376_000 },
+      { at: 4_216_000 },
+      { at: 8_056_000 },
     ]);
     expect(
       events
         .filter((event) => event.type === 'load')
         .map((event) => event.type === 'load' && event.outcome),
-    ).toEqual(['not-served', 'failed', 'not-served']);
+    ).toEqual(['not-served', 'failed', 'not-served', 'failed', 'not-served']);
     expect(antiEntropy.status().gap).toBe(true);
+  });
+
+  test('a current sole-writer advertisement is preferred to local evidence and loads only from its writer', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    const witnesses: unknown[] = [];
+    const load = host.load;
+    host.load = (peer, signal, soleWriter) => {
+      witnesses.push(soleWriter);
+      return load(peer, signal);
+    };
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['other', 'w']);
+    state.pending = true;
+    state.load = async () => false;
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'w', 'head', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    await time.to(136_000);
+    expect(state.loads).toEqual([{ peer: 'w', at: 16_000 }, { at: 136_000 }]);
+    expect(witnesses).toEqual([
+      { member: 'm', peer: 'w', writerVersion: 1, issuedAtMs: START + 1_000 },
+      undefined,
+    ]);
+    antiEntropy.close();
   });
 
   test('a repaired gap resets request and load backoff', async () => {
