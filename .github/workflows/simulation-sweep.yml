@@ -1,0 +1,56 @@
+name: Convergence simulation sweep
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      seed_offset:
+        description: Added to every generated seed to explore new schedules
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: Sweep shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: nodeversion
+        run: echo "version=$(grep nodejs .tool-versions | sed -e 's/[^[:space:]]*[[:space:]]*//')" >> "$GITHUB_OUTPUT"
+      - run: npm install --global corepack@0.36.0 && corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.nodeversion.outputs.version }}
+          cache: 'yarn'
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Build workspace packages
+        run: yarn build
+      - name: Run randomized schedules
+        timeout-minutes: 135
+        env:
+          SEED_OFFSET: ${{ inputs.seed_offset || 0 }}
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          node verification/simulation/run.mjs --suite nightly
+          --shard "$SHARD/4" --seed-offset "$SEED_OFFSET"
+          --artifacts verification/results/simulation/nightly
+      - name: Upload failing schedules and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulation-sweep-shard-${{ matrix.shard }}
+          path: verification/results/simulation/
+          if-no-files-found: ignore
+          retention-days: 30
