@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { deriveCRDTActorDigest } from '@peerborne/core';
 import {
   A,
   actorRegistration,
@@ -128,16 +129,17 @@ test('a forged, unauthorized or actor-forged frame ends a batch and is refused a
   );
 });
 
-test('frames that wait for a later frame or release a buffered change are applied one by one', async (t) => {
+/**
+ * `other`'s change reaches only the writer, and four changes from `relay`
+ * retire it from the writer's recent tips, so the writer's next change
+ * depends on it without citing it. `other` lacks the writer's latest change,
+ * so the writer does not adopt its tree.
+ */
+async function hiddenDependencies(t) {
   const { writer, serial, batched, join } = await network(t);
   const other = await join(5);
   const relay = await join(6);
   const receivers = [serial, batched];
-
-  // `other`'s change reaches only the writer, and four changes from `relay`
-  // retire it from the writer's recent tips, so the writer's next change
-  // depends on it without citing it. `other` lacks the writer's latest
-  // change, so the writer does not adopt its tree.
   const hidden = async () => {
     const latest = await edits(writer, 1, append('writer'));
     for (const fixture of [relay, ...receivers])
@@ -154,7 +156,11 @@ test('frames that wait for a later frame or release a buffered change are applie
     assert.equal(cited.includes(changeId), false);
     return { change, dependent };
   };
+  return { serial, batched, relay, hidden };
+}
 
+test('frames that wait for a later frame or release a buffered change are applied one by one', async (t) => {
+  const { serial, batched, relay, hidden } = await hiddenDependencies(t);
   const first = await hidden();
   const later = await edits(relay, 4, append('later'));
   const { calls } = await compare(serial, batched, [
@@ -165,7 +171,7 @@ test('frames that wait for a later frame or release a buffered change are applie
     first.change,
     later[3],
   ]);
-  assert.deepEqual(calls.batches, [2, 0]);
+  assert.deepEqual(calls.batches, [2, undefined, 1, undefined]);
 
   const second = await hidden();
   await receive(serial, [second.dependent], false);
@@ -178,7 +184,7 @@ test('frames that wait for a later frame or release a buffered change are applie
     second.change,
     more[2],
   ]);
-  assert.deepEqual(released.calls.batches, [2, 0]);
+  assert.deepEqual(released.calls.batches, [2, undefined]);
   assert.deepEqual(A.getMissingDeps(batched.document.document, []), []);
 });
 
@@ -279,7 +285,7 @@ test('a planned frame the sync path refuses or fails on leaves the document of o
     results.map((result) => result.applied ?? result.error),
     [true, false, true, 'Error', 'Error', false],
   );
-  assert.deepEqual(calls.batches, [6, 1, 4, 1, 2, 1]);
+  assert.deepEqual(calls.batches, [6, 2, 4, 2, 2, 2]);
   assert.equal(calls.single, 0);
   // The refused last frame's change is in no document a handler sees.
   assert.deepEqual(
@@ -289,7 +295,7 @@ test('a planned frame the sync path refuses or fails on leaves the document of o
   assert.equal(A.toJS(batched.document.document).text, '43210base');
 });
 
-test('a batched frame that fails while applying its changes rolls them back as when applied alone', async (t) => {
+test('a batched frame that fails while applying its changes leaves the document one-by-one application leaves', async (t) => {
   const { device, serial, batched } = await network(t);
   const deliveries = await edits(device, 5, typing);
   const roots = await Promise.all(
@@ -321,10 +327,10 @@ test('a batched frame that fails while applying its changes rolls them back as w
     results.map((result) => result.applied ?? result.error),
     [true, false, 'Error', true, true],
   );
-  assert.deepEqual(calls.batches, [5, 1, 3, 2]);
+  assert.deepEqual(calls.batches, [5, 2, 3, 1, undefined]);
   assert.deepEqual(
     batchedSeen.map(({ text }) => text),
-    ['0base', '43210base', '43210base'],
+    ['0base', '3210base', '43210base'],
   );
 });
 
@@ -342,7 +348,7 @@ test('a batch settles to the one-by-one document before a frame compacts', async
     snapshots.set(fixture, taken);
     const snapshot = fixture.document._snapshotUnlocked.bind(fixture.document);
     fixture.document._snapshotUnlocked = async (...args) => {
-      taken.push(A.toJS(fixture.document.document).text);
+      taken.push(A.toJS(fixture.document._document).text);
       return snapshot(...args);
     };
   }
@@ -376,4 +382,221 @@ test('frames delivered through GossipSub ingress are batched with the one-by-one
   }
   assert.deepEqual(outcome(batched, batchedSeen), outcome(serial, serialSeen));
   assert.ok(calls.batches.some((count) => count >= 2));
+});
+
+/** Run `callback` after each frame `fixture` passes to the sync path. */
+function afterEachFrame(fixture, callback) {
+  const { document } = fixture;
+  const sync = document._syncUnlocked.bind(document);
+  let frames = 0;
+  document._syncUnlocked = async (...args) => {
+    try {
+      return await sync(...args);
+    } finally {
+      callback(frames++);
+    }
+  };
+}
+
+test('the document getter shows only settled documents while a batch is applied', async (t) => {
+  const compaction = {
+    enabled: true,
+    snapshotInterval: 3,
+    minChangesBeforeSnapshot: 1,
+  };
+  const { device, serial, batched } = await network(t, { compaction });
+  const deliveries = await edits(device, 7, typing);
+  const roots = await Promise.all(
+    deliveries.map(
+      async (delivery) => (await decode(device, delivery)).changeId,
+    ),
+  );
+  for (const { document } of [serial, batched]) {
+    const sync = document._syncUnlocked.bind(document);
+    document._syncUnlocked = async (message, ...rest) =>
+      message.changeId === roots[2] ? false : sync(message, ...rest);
+  }
+  const states = [A.toJS(serial.document.document).text];
+  const observed = [];
+  const observe = () => observed.push(A.toJS(batched.document.document).text);
+  const { document } = batched;
+  for (const name of [
+    '_syncUnlocked',
+    '_maybeCompact',
+    '_holdsWaitingChange',
+  ]) {
+    const original = document[name].bind(document);
+    document[name] = (...args) => {
+      observe();
+      return original(...args);
+    };
+  }
+  const polling = setInterval(observe, 0);
+  try {
+    assert.deepEqual(
+      (
+        await receive(serial, deliveries, false, () =>
+          states.push(A.toJS(serial.document.document).text),
+        )
+      ).map(({ applied }) => applied),
+      [true, true, false, true, true, true, true],
+    );
+    await receive(batched, deliveries, true);
+  } finally {
+    clearInterval(polling);
+  }
+  observe();
+  let floor = 0;
+  for (const text of observed) {
+    const index = states.indexOf(text, floor);
+    assert.ok(index >= 0, `the getter showed ${text} after ${states[floor]}`);
+    floor = index;
+  }
+  assert.equal(observed.at(-1), states.at(-1));
+  assert.ok(observed.includes('base') && observed.includes('10base'));
+});
+
+test('a change the batch did not plan for a frame settles the batch first', async (t) => {
+  const { device, serial, batched } = await network(t);
+  const deliveries = await edits(device, 4, typing);
+  const { changeId: first } = await decode(device, deliveries[0]);
+  // Forgetting a recorded node, as trimming does, makes a later frame that
+  // carries it apply it again.
+  for (const { document } of [serial, batched]) {
+    const trim = document._trimKnownChanges.bind(document);
+    let forgotten = false;
+    document._trimKnownChanges = () => {
+      trim();
+      if (!forgotten && document._hashes.delete(first)) forgotten = true;
+    };
+  }
+  const { calls } = await compare(serial, batched, deliveries);
+  assert.deepEqual(calls, { batches: [4, 3], single: 2 });
+});
+
+test('frames that bind one actor to different registrations do not share a batch', async (t) => {
+  const { path, writer, serial, batched, join } = await network(t);
+  const fresh = await join(7);
+  const deliveries = await edits(fresh, 2, typing);
+  const actor = A.getActorId(fresh.document.document);
+  const { registration } = await actorRegistration(writer);
+  const digest = Buffer.from(
+    await deriveCRDTActorDigest(path, registration),
+  ).toString('hex');
+  // The writer's new registration derives the actor `fresh` already writes
+  // under, as a digest collision would.
+  for (const { provider } of [serial, batched]) {
+    const binding = provider.actorBinding;
+    const derive = binding.actorFromDigest.bind(binding);
+    binding.actorFromDigest = (value) =>
+      Buffer.from(value).toString('hex') === digest ? actor : derive(value);
+  }
+  const current = fresh.document.document;
+  const forged = A.change(A.clone(current, { actor }), (doc) => {
+    doc.log.push('forged');
+  });
+  const change = await authoredChange(
+    writer,
+    registration,
+    A.getChanges(current, forged),
+  );
+  const conflicting = await signedMessage(writer, {
+    changeId: await writer.document._putBlock(change, 'document'),
+    changes: { kind: 'document', change },
+  });
+  const { calls, results } = await compare(serial, batched, [
+    ...deliveries,
+    { message: conflicting },
+  ]);
+  assert.deepEqual(
+    results.map((result) => result.applied ?? result.error),
+    [true, true, 'CRDTActorBindingError'],
+  );
+  assert.deepEqual(calls.batches, [2]);
+});
+
+test('frames left when the queue stops admitting work mid-batch wait in their own slots', async (t) => {
+  const { device, serial, batched } = await network(t);
+  const deliveries = await edits(device, 4, typing);
+  let resume;
+  const resumed = new Promise((resolve) => (resume = resolve));
+  const guard = {
+    acceptsWork: true,
+    acceptsSetup: true,
+    acquire: () => resumed,
+    assertAcceptsWork() {
+      if (!this.acceptsWork) throw new Error('Document instance stopped');
+    },
+  };
+  batched.document._beekemForkGuard = guard;
+  afterEachFrame(batched, (frame) => {
+    if (frame !== 1) return;
+    guard.acceptsWork = false;
+    setTimeout(() => {
+      guard.acceptsWork = true;
+      resume();
+    }, 20);
+  });
+  const serialSeen = subscribe(serial);
+  const batchedSeen = subscribe(batched);
+  const calls = watch(batched);
+  const serialResults = await receive(serial, deliveries, false);
+  const batchedResults = await receive(batched, deliveries, true);
+  batched.document._beekemForkGuard = undefined;
+  assert.deepEqual(batchedResults, serialResults);
+  const { notified: serialNotified, ...expected } = outcome(serial, serialSeen);
+  const { notified, ...actual } = outcome(batched, batchedSeen);
+  assert.deepEqual(actual, expected);
+  // Handlers of frames applied before the instance stopped are not called.
+  assert.deepEqual(notified, serialNotified.slice(2));
+  assert.deepEqual(calls.batches, [4, 2, 2]);
+});
+
+test('a slot applies at most 32 frames and 4 MiB of frames', async (t) => {
+  const { device, serial, batched } = await network(t);
+  const deliveries = await edits(device, 33, typing);
+  const { calls } = await compare(serial, batched, deliveries);
+  assert.deepEqual(calls, { batches: [32], single: 1 });
+
+  const large = (await edits(device, 4, typing)).map((delivery) => ({
+    ...delivery,
+    frameBytes: 1.5 * 1024 * 1024,
+  }));
+  const sized = await compare(serial, batched, large);
+  assert.deepEqual(sized.calls, { batches: [2, 2], single: 0 });
+});
+
+test('a batched frame that fails while applying keeps its changes when a buffered change prevents copying the document', async (t) => {
+  const { serial, batched, relay, hidden } = await hiddenDependencies(t);
+  const { dependent } = await hidden();
+  for (const fixture of [serial, batched])
+    await receive(fixture, [dependent], false);
+  assert.equal(
+    serial.provider.cloneDocument(serial.document._document),
+    undefined,
+  );
+  const deliveries = await edits(relay, 3, append('relay'));
+  const roots = await Promise.all(
+    deliveries.map(
+      async (delivery) => (await decode(relay, delivery)).changeId,
+    ),
+  );
+  // The last frame carries the undelivered frame's change after its own.
+  for (const { document } of [serial, batched]) {
+    const holds = document._holdsWaitingChange.bind(document);
+    document._holdsWaitingChange = (current, cid, changes) => {
+      if (cid === roots[1]) throw new Error('failed while applying');
+      return holds(current, cid, changes);
+    };
+  }
+  const { calls, results } = await compare(serial, batched, [
+    deliveries[0],
+    deliveries[2],
+  ]);
+  assert.deepEqual(
+    results.map((result) => result.applied ?? result.error),
+    [true, 'Error'],
+  );
+  assert.deepEqual(calls, { batches: [2, 1], single: 1 });
+  assert.ok(A.getMissingDeps(batched.document.document, []).length > 1);
 });

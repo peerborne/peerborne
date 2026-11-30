@@ -311,6 +311,20 @@ describe('AutomergeProvider', () => {
       expect({ ...later }.list).toEqual([9]);
     });
 
+    test('copies a document under its actor for a frame without changes', () => {
+      const { baseChanges } = edits(1);
+      const replica = replicaOf(baseChanges);
+      const [copy, count] = provider.remoteChangeBatch(replica, [[]])!;
+      expect(count).toBe(1);
+      expect(copy).not.toBe(replica);
+      expect({ ...copy }).toEqual({ ...replica });
+      expect(getAutomergeActorId(copy)).toBe(getAutomergeActorId(replica));
+      const [later] = provider.localChange(replica, '', (d) => {
+        d.list.push(1);
+      });
+      expect({ ...later }.list).toEqual([1]);
+    });
+
     test('stops before a frame that would wait for a later frame', () => {
       const { baseChanges, frames } = edits(4);
       const replica = replicaOf(baseChanges);
@@ -321,10 +335,9 @@ describe('AutomergeProvider', () => {
       ])!;
       expect(count).toBe(1);
       expect({ ...batched }).toEqual({ list: [0] });
-      expect(provider.remoteChangeBatch(replica, [[frames[1]!]])).toEqual([
-        replica,
-        0,
-      ]);
+      expect(provider.remoteChangeBatch(replica, [[frames[1]!]])).toBe(
+        undefined,
+      );
     });
 
     test('stops before a frame that would release a buffered change', () => {

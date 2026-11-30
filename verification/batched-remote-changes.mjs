@@ -23,17 +23,21 @@ export async function decode(fixture, delivery) {
 }
 
 /**
- * Pass each delivery to the GossipSub receive path. With `together`, every
- * frame is queued before the first is applied, as in a burst; otherwise each
- * is applied before the next is queued.
+ * Pass each decrypted delivery to `_syncGossipMessage()`, where GossipSub
+ * ingress hands a frame to the state queue. With `together`, every frame is
+ * queued before the first is applied, as in a burst; otherwise each is
+ * applied before the next is queued, and `after` runs after each. A delivery
+ * may state the frame size the receiver measured.
  */
-export async function receive(fixture, deliveries, together) {
+export async function receive(fixture, deliveries, together, after) {
   const entries = [];
   for (const delivery of deliveries) {
     const message = await decode(fixture, delivery);
     entries.push({
       message,
-      frameBytes: fixture.serializer.serializeSyncMessage(message).byteLength,
+      frameBytes:
+        delivery.frameBytes ??
+        fixture.serializer.serializeSyncMessage(message).byteLength,
       frame: delivery.frame,
     });
   }
@@ -46,7 +50,10 @@ export async function receive(fixture, deliveries, together) {
       );
   if (together) return Promise.all(entries.map(apply));
   const results = [];
-  for (const entry of entries) results.push(await apply(entry));
+  for (const [index, entry] of entries.entries()) {
+    results.push(await apply(entry));
+    after?.(index);
+  }
   return results;
 }
 

@@ -84,13 +84,22 @@ holds waiting. Each frame then still runs through the ordinary sync path in
 order, so recorded nodes, tips, held frames, refusals and update notifications
 match applying the frames one at a time. A frame with a snapshot, a keychain
 or ACL change, a block to fetch, or changes that wait for a later frame is
-applied alone, and a frame that the sync path refuses or that fails rebuilds
-the document the earlier frames left. Remote update handlers of a batch run
-once its document is settled, so each sees the document after the batch.
-Compaction settles the batch before it takes a snapshot. One queue slot
-applies at most 32 frames and 4 MiB. Yjs and Loro apply each frame on its own.
+applied alone. When the sync path refuses a frame, applies something the
+batch did not plan, or fails, or when compaction is about to take a snapshot,
+the batch ends and the document is rebuilt from the batch's base with what
+the frames applied, as one by one.
 
-Source: [`peerborne-document.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/core/src/peerborne-document.ts) and [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`batched-remote-changes.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes.fixture.mjs) compares batched and one-by-one replicas for forged, unauthorized, out-of-order, removed-writer, failing and compacting frames, and [`batched-remote-changes-properties.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes-properties.fixture.mjs) for generated frame sequences. A local edit queued behind a burst still waits for the batch ahead of it.
+While a batch is applied, `document` still returns the document from before
+it, and remote update handlers run once the batch's document is settled, so
+each sees the document after the batch and never a change the frames did not
+apply. If the instance closes or stops accepting work during a batch, the
+handlers of frames it applied are not called. One queue slot applies at most
+one batch of up to 32 frames and 4 MiB; the frames after it return to their
+own slots, so state operations queued ahead of those slots run between
+batches. A local edit queued behind a burst waits for the batch ahead of it.
+Yjs and Loro apply each frame on its own.
+
+Source: [`peerborne-document.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/core/src/peerborne-document.ts) and [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`batched-remote-changes.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes.fixture.mjs) compares batched and one-by-one replicas for forged, unauthorized, out-of-order, removed-writer, conflicting-actor, failing, trimmed, compacting and stopped frames, the batch caps and the document getter, and [`batched-remote-changes-properties.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes-properties.fixture.mjs) does so for generated frame sequences.
 
 ### Revocation latency
 

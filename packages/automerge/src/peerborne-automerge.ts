@@ -530,7 +530,7 @@ export class AutomergeProvider<T = any>
       changes.push(...frame);
       frames++;
     }
-    if (frames === 0) return [document, 0];
+    if (frames === 0) return undefined;
     const copy = clone(document, { actor: getActorId(document) });
     let next: Doc<T>;
     try {
