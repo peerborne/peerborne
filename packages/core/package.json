@@ -118,7 +118,7 @@
     "it-pipe": "^3.0.1",
     "js-base64": "^3.9.7",
     "libp2p": "^3.5.2",
-    "multiformats": "^14.0.7",
+    "multiformats": "^14.0.8",
     "uint8arraylist": "^3.0.2"
   },
   "publishConfig": {

@@ -4183,7 +4183,7 @@ __metadata:
     jest: "npm:^30.5.2"
     js-base64: "npm:^3.9.7"
     libp2p: "npm:^3.5.2"
-    multiformats: "npm:^14.0.7"
+    multiformats: "npm:^14.0.8"
     ts-jest: "npm:^29.4.15"
     ts-node: "npm:^10.9.2"
     tsx: "npm:4.23.15"
@@ -12101,10 +12101,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"multiformats@npm:^14.0.0, multiformats@npm:^14.0.2, multiformats@npm:^14.0.7":
+"multiformats@npm:^14.0.0, multiformats@npm:^14.0.2":
   version: 14.0.7
   resolution: "multiformats@npm:14.0.7"
   checksum: 10/b270cebf88429ebd792aa04d2b8b1b0226c30605688c509576e5e671260e9a9c625af4d0654e9021d01883aedc64e69f8667cfb9f684545012bee9611bc69054
+  languageName: node
+  linkType: hard
+
+"multiformats@npm:^14.0.8":
+  version: 14.0.8
+  resolution: "multiformats@npm:14.0.8"
+  checksum: 10/63db5641482490e43bb6c90c1fadc9d04f18d496e058037f8c2aa9fd1d26acd707181e88141802e594ece73cfe232252f7072c2388d3729249911bf05bfc28f1
   languageName: node
   linkType: hard
 
