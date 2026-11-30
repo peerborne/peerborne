@@ -349,6 +349,7 @@ test('closing and reopening skips old queued receive work and applies fresh fram
         assertStillActive: expect.any(Function),
         frameBytes: expect.any(Number),
       },
+      {},
     );
   } finally {
     unblock.resolve();
