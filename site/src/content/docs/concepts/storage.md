@@ -163,6 +163,30 @@ change that was committed locally but not delivered to peers, as reported to
 `subscribeDeliveryFailures()` handlers, exists only on this device, so export a
 checkpoint after each such change. Otherwise reopening loses it.
 
+A change that did reach a member is not in an earlier checkpoint either. An
+instance reopened from that checkpoint gets it back only through
+[catch-up](../networking/#automatic-catch-up), from an online member that
+still holds it, and the same holds for its reader and writer changes, such as
+a writer removal. A writer that holds the change replies with it, also when it
+sits on a branch concurrent with the writer's own latest change. A reader
+cannot sign a reply, so every replica keeps in memory the encrypted frames
+that delivered its current heads, at most eight frames and 4 MiB per document.
+When a current writer's verified sync request names a head the reader holds
+but not the root of a frame that writer signed, the reader publishes that
+frame again, byte for byte. Receivers decrypt it and verify its writer
+signature, actor binding and ACL changes as they did the original. A reader
+re-serves only frames the requester signed and that are encrypted under the
+current document key, one per request and at most one reply every 2 s, and
+never answers a reader or a removed writer this way.
+
+The change stays missing while no member that holds it is online. A reader
+cannot return it after reopening itself, after dropping the frame for space,
+or when the change reached it in a load, an invitation or a reply that carried
+a snapshot. A writer that keeps neither a concurrent branch's delivered
+history nor its frame, as after its own restore, returns the branch only in
+its next change. Exporting a checkpoint after each change remains the only way to
+keep a change on the device that made it.
+
 ### Several tabs of one origin
 
 `defaultConfig()` opens the same IndexedDB blockstore (`/peerborne-blocks`) and

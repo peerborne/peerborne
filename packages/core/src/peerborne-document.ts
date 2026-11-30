@@ -1090,6 +1090,10 @@ const LOAD_PREFETCH_MAX_CONCURRENCY = 8;
 const LOAD_PROTOCOL_REFRESH_TIMEOUT_MS = 5_000;
 const CRDT_AUTHOR_VERIFICATION_CONCURRENCY = 16;
 const MAX_RESERVED_CRDT_ACTORS = 64;
+// Frames a replica keeps for writers that reopen without them, together
+// within one GossipSub RPC.
+const MAX_HELD_FRAMES = 8;
+const MAX_HELD_FRAME_BYTES = 4 * 1024 * 1024;
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -1646,6 +1650,12 @@ export class PeerborneDocument<
   private _tipNodes?: Map<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+  >;
+  // Encrypted frames whose roots are heads here, with their serialized
+  // signers, oldest first, for writers that reopen without them.
+  private _heldFrames?: Map<
+    string,
+    { readonly frame: Uint8Array; readonly signer: string }
   >;
   // First-seen actor registrations of each ACL, which derives its actors in
   // its own domain, and the actor this instance writes each ACL under.
@@ -8789,13 +8799,17 @@ export class PeerborneDocument<
       const changeKnown =
         previous?.changeId !== undefined &&
         request.knownTips.includes(previous.changeId);
+      const headUnknown =
+        changeKnown &&
+        (this._unheldTip(request, previous!.changeId!) !== undefined ||
+          this._heldFrameFor(request) !== undefined);
       if (
         now === undefined ||
         !syncResponseAllowed(
           now,
           this._lastSyncResponseAt,
           hasChange,
-          changeKnown,
+          changeKnown && !headUnknown,
           snapshot !== undefined,
           false,
         ) ||
@@ -8804,12 +8818,27 @@ export class PeerborneDocument<
         return;
       if (!(await this._verifySyncRequest(request, verification))) return;
       this._noteMemberPeer(request.requesterPeer);
-      if ((await this._writers.check(this._userPublicKey)) !== true) return;
+      if ((await this._writers.check(this._userPublicKey)) !== true) {
+        await this._serveHeldFrame(request, await role(), isCurrent);
+        return;
+      }
       const snapshotKnown =
         !snapshot ||
         request.knownSnapshots.includes(
           await syncSnapshotHint(snapshot.signature),
         );
+      const tip =
+        changeKnown && snapshotKnown
+          ? this._unheldTip(request, previous!.changeId!)
+          : undefined;
+      if (changeKnown && snapshotKnown && tip === undefined) {
+        await this._serveHeldFrame(request, await role(), isCurrent);
+        return;
+      }
+      const changes =
+        tip === undefined
+          ? previous!.changes
+          : await this._carriedTip(tip, previous!);
       now = this._observeSyncRequestClock();
       if (
         !isCurrent() ||
@@ -8819,7 +8848,7 @@ export class PeerborneDocument<
           now,
           this._lastSyncResponseAt,
           hasChange,
-          changeKnown,
+          changeKnown && tip === undefined,
           snapshot !== undefined,
           snapshotKnown,
         )
@@ -8828,8 +8857,8 @@ export class PeerborneDocument<
       const message: CRDTSyncMessage<ChangesType> = {
         documentId: this.documentPath,
         signatureContext: 'ordinary-sync-v1',
-        changeId: previous!.changeId,
-        changes: previous!.changes,
+        changeId: tip ?? previous!.changeId,
+        changes,
         ...(snapshot === undefined || snapshotKnown ? {} : { snapshot }),
       };
       // A reply GossipSub would drop is not sent, and does not use up the
@@ -8878,7 +8907,10 @@ export class PeerborneDocument<
         if (
           publicationRecipients(publication, this._localPeerId())?.includes(
             request.requesterPeer,
-          )
+          ) &&
+          (tip === undefined ||
+            (covered !== undefined &&
+              syncMessageReferences(message, covered.changeId)))
         )
           this._confirmDelivery(covered);
       } finally {
@@ -8886,6 +8918,163 @@ export class PeerborneDocument<
         if (settled !== undefined) this._lastSyncResponseAt = settled;
       }
     });
+  }
+
+  /** Whether `cid` is a recorded change that no recorded change references. */
+  private _isHead(cid: string): boolean {
+    return this._hashes.has(cid) && !this._referencedAncestors.has(cid);
+  }
+
+  /**
+   * The newest recent tip, other than this writer's served root, that is one
+   * of its heads, that the requester does not name, and whose delivered
+   * history this writer keeps. Only a requester whose head this writer holds
+   * can be known to lack it.
+   */
+  private _unheldTip(request: SyncRequest, served: string): string | undefined {
+    if (!this._holdsChange(request.knownTips[0]!)) return;
+    for (let index = this._recentTips.length - 1; index >= 0; index--) {
+      const { cid } = this._recentTips[index]!;
+      if (
+        cid !== served &&
+        this._isHead(cid) &&
+        !request.knownTips.includes(cid) &&
+        this._tipNodes?.has(cid) === true
+      )
+        return cid;
+    }
+    return;
+  }
+
+  /**
+   * A tip's delivered history, citing without their changes the CIDs the
+   * served tree describes, which a requester that holds its root holds.
+   */
+  private async _carriedTip(
+    cid: string,
+    served: CRDTSyncMessage<ChangesType>,
+  ): Promise<CRDTChangeNode<ChangesType>> {
+    const node = this._tipNodes!.get(cid)!.node;
+    const carried = describedCids(served.changeId, served.changes);
+    const held = new Set<string>();
+    for (const cited of citedWithoutChanges(cid, node))
+      if (!carried.has(cited) && (await this._holdsBlock(cited)))
+        held.add(cited);
+    return carryRemoteSubtree(cid, node, carried, held);
+  }
+
+  /**
+   * Keep the frame that delivered `message`, byte for byte, while its root
+   * is one of this replica's heads, so the writer that signed it can recover
+   * the change after reopening from an earlier checkpoint.
+   */
+  private async _holdFrame(
+    message: CRDTSyncMessage<ChangesType>,
+    frame: Uint8Array,
+    signer: PublicKey,
+  ): Promise<void> {
+    for (const cid of [...(this._heldFrames?.keys() ?? [])])
+      if (!this._isHead(cid)) this._heldFrames!.delete(cid);
+    const root = message.changeId;
+    if (
+      root === undefined ||
+      message.snapshot !== undefined ||
+      !this._isHead(root) ||
+      frame.byteLength > MAX_HELD_FRAME_BYTES
+    )
+      return;
+    const serialized = await this._serializeFrameSigner(signer);
+    if (serialized === undefined) return;
+    const frames = (this._heldFrames ??= new Map());
+    frames.delete(root);
+    frames.set(root, { frame: frame.slice(), signer: serialized });
+    let bytes = 0;
+    for (const entry of frames.values()) bytes += entry.frame.byteLength;
+    for (const [cid, entry] of frames) {
+      if (frames.size <= MAX_HELD_FRAMES && bytes <= MAX_HELD_FRAME_BYTES)
+        break;
+      frames.delete(cid);
+      bytes -= entry.frame.byteLength;
+    }
+  }
+
+  /**
+   * The newest held frame that the requester signed and whose root is still
+   * one of this replica's heads that the requester does not name, encrypted
+   * under `keyId` when it is given. Only a requester whose head this replica
+   * holds can be known to lack it.
+   */
+  private _heldFrameFor(
+    request: SyncRequest,
+    keyId?: Uint8Array,
+  ): Uint8Array | undefined {
+    const frames = this._heldFrames;
+    if (!frames?.size || !this._holdsChange(request.knownTips[0]!)) return;
+    let found: Uint8Array | undefined;
+    for (const [cid, { frame, signer }] of frames)
+      if (
+        signer === request.requester &&
+        this._isHead(cid) &&
+        !request.knownTips.includes(cid) &&
+        (keyId === undefined ||
+          equalBytes(frame.subarray(0, keyId.byteLength), keyId))
+      )
+        found = frame;
+    return found;
+  }
+
+  /**
+   * Re-publish, unchanged, a held frame that a current writer's verified
+   * request shows it lacks. The frame keeps that writer's signature and its
+   * encryption, so receivers verify it exactly as the original, and only a
+   * frame under the current document key is sent.
+   */
+  private async _serveHeldFrame(
+    request: SyncRequest,
+    role: 'sole-writer' | 'writer' | 'reader' | undefined,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    if (role !== 'writer' && role !== 'sole-writer') return;
+    const [keyId] = await this._keychain.current();
+    if (keyId === undefined || !isCurrent()) return;
+    const frame = this._heldFrameFor(request, keyId);
+    const now = this._observeSyncRequestClock();
+    if (
+      frame === undefined ||
+      now === undefined ||
+      !this._syncRequestCanBeAdmitted(request, now) ||
+      !syncResponseAllowed(
+        now,
+        this._lastSyncResponseAt,
+        true,
+        false,
+        false,
+        false,
+      )
+    )
+      return;
+    this._syncRequestsSeen = rememberSyncRequest(
+      this._syncRequestsSeen,
+      JSON.stringify([request.requester, request.requestId]),
+      request.issuedAtMs,
+      128,
+    );
+    this._lastSyncResponseAt = now;
+    try {
+      const dispatch = this._observeSyncRequestClock();
+      if (
+        isCurrent() &&
+        dispatch !== undefined &&
+        isSyncRequestFresh(request, dispatch)
+      )
+        await this.swarm.heliaNode.libp2p.services.pubsub.publish(
+          this._topic,
+          frame,
+        );
+    } finally {
+      const settled = this._observeSyncRequestClock();
+      if (settled !== undefined) this._lastSyncResponseAt = settled;
+    }
   }
 
   /** Returns the GossipSub publication, or undefined when nothing was sent. */
@@ -9299,6 +9488,7 @@ export class PeerborneDocument<
       this._waiting = undefined;
       this._missingChanges = undefined;
       this._tipNodes = undefined;
+      this._heldFrames = undefined;
       this._snapshotCovered = undefined;
       this._keychain = keychain;
       this._lastSyncMessage = retainedMessage;
@@ -10120,6 +10310,7 @@ export class PeerborneDocument<
         // A reply carrying a snapshot is not a frame the author published,
         // so it must not trigger size-bound compaction.
         message.snapshot === undefined ? rawContent.byteLength : undefined,
+        frame,
       );
       if (applied && receiveAdmission.active) {
         this._antiEntropy?.memberPeer(sender);
@@ -10497,6 +10688,7 @@ export class PeerborneDocument<
     message: CRDTSyncMessage<ChangesType>,
     isActive: () => boolean,
     frameBytes?: number,
+    frame?: Uint8Array,
   ): Promise<boolean> {
     let remoteFetches: RemoteBlockFetchScope | undefined;
     let prefetchedBlocks: ReadonlyMap<string, Uint8Array> | undefined;
@@ -10528,6 +10720,7 @@ export class PeerborneDocument<
           antiEntropy !== undefined &&
           changeId !== undefined &&
           !this._holdsChange(changeId);
+        const verified: { signer?: PublicKey } = {};
         const applied = await this._syncUnlocked(
           message,
           true,
@@ -10543,9 +10736,17 @@ export class PeerborneDocument<
             prefetchedBlocks,
             remoteFetches,
           },
+          verified,
         );
         if (applied && newlyHeld && isActive() && this._holdsChange(changeId))
           antiEntropy.acknowledge();
+        if (
+          applied &&
+          frame !== undefined &&
+          verified.signer !== undefined &&
+          isActive()
+        )
+          await this._holdFrame(message, frame, verified.signer);
         return applied;
       });
     } finally {
@@ -10793,6 +10994,7 @@ export class PeerborneDocument<
     onStateApplicationStart?: () => void,
     continuePendingBootstrapApplication = false,
     changeFetchOptions: DocumentChangeFetchOptions<DocumentKey> = {},
+    verified: { signer?: PublicKey } = {},
   ): Promise<boolean> {
     const assertStillActive = (): void => {
       throwIfLoadAborted(changeFetchOptions.signal);
@@ -10839,7 +11041,6 @@ export class PeerborneDocument<
 
     // Only serialize for signature verification -- skip when signing is disabled
     // to avoid expensive serialization of large messages.
-    const verified: { signer?: PublicKey } = {};
     if (signingEnabled && verifySignature) {
       const unsigned = this._serializeUnsignedForVerification(
         message,
