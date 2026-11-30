@@ -374,7 +374,9 @@ export function checkpointDecode(value: unknown): Uint8Array {
  * a list then holds a count and each item's length and bytes.
  */
 const CHECKPOINT_FORMAT = 'peerborne/local-document-checkpoint/5';
-const CHECKPOINT_MAGIC = new TextEncoder().encode(CHECKPOINT_FORMAT);
+const CHECKPOINT_MAGIC = Uint8Array.from(CHECKPOINT_FORMAT, (value) =>
+  value.charCodeAt(0),
+);
 const CHECKPOINT_SECTIONS = [
   'document',
   'readers',
