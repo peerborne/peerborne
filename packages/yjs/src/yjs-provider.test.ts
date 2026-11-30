@@ -138,11 +138,11 @@ describe('YjsProvider', () => {
     expect(history.length).toBeGreaterThan(0);
   });
 
-  test('getChangesSinceSnapshot returns what a document added after a snapshot it holds', () => {
+  test('getChangesSinceSnapshot returns a few changes a document added after a snapshot it holds', () => {
     const provider = new YjsProvider();
     const doc = provider.newDocument();
     provider.localChange(doc, 'base', (d) => {
-      d.getText('t').insert(0, 'hello world '.repeat(100));
+      d.getText('t').insert(0, 'hello world '.repeat(1000));
     });
     const snapshot = provider.getSnapshot(doc);
     provider.localChange(doc, 'later', (d) => {
@@ -158,6 +158,10 @@ describe('YjsProvider', () => {
     expect(restored.getText('t').toString()).toBe(doc.getText('t').toString());
     expect(restored.getMap('m').get('later')).toBe(true);
     expect(encodeStateVector(restored)).toEqual(encodeStateVector(doc));
+    provider.localChange(doc, 'rewrite', (d) => {
+      d.getText('t').insert(0, 'rewritten '.repeat(100));
+    });
+    expect(provider.getChangesSinceSnapshot(doc, snapshot)).toBe(undefined);
 
     const other = provider.newDocument();
     provider.localChange(other, 'other', (d) => {

@@ -992,7 +992,11 @@ export class YjsProvider
     const vector = encodeStateVectorFromUpdateV2(snapshot);
     for (const [client, clock] of decodeStateVector(vector))
       if (getState(document.store, client) < clock) return undefined;
-    return encodeStateAsUpdateV2(document, vector);
+    // Integrating edits into an existing document costs many times what
+    // applying them within a full state does, so restore from the full state
+    // unless few changes follow.
+    const changes = encodeStateAsUpdateV2(document, vector);
+    return changes.length <= snapshot.length / 32 ? changes : undefined;
   }
   hasPendingChanges(document: Doc): boolean {
     return (
