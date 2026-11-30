@@ -4554,17 +4554,6 @@ export class PeerborneDocument<
   ): Promise<CRDTSyncMessage<ChangesType>> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    let signerAuthority: string | undefined;
-    let loadSecurityState: LoadSecurityCommitments | undefined;
-    if (context === 'load-response-v4') {
-      signerAuthority = await requireSerializePublicKey(
-        this._authProvider, 'Initial-load signer',
-      )(this._userPublicKey);
-      validateInitialLoadSignerAuthority(signerAuthority);
-      loadSecurityState = await captureTrustedLoadSecurityCommitments(
-        this.documentPath, this.swarm.resolveLoadSecurityCommitments,
-      );
-    }
     const { state, keychainChanges, unservable } =
       await this._runStateMutation(async () => {
         let captured = this._captureLoadResponseState();
@@ -4596,8 +4585,14 @@ export class PeerborneDocument<
       message.changeId, message.changes, message.snapshot?.lastChangeNodeCID,
     );
     if (context === 'load-response-v4') {
+      const signerAuthority = await requireSerializePublicKey(
+        this._authProvider, 'Initial-load signer',
+      )(this._userPublicKey);
+      validateInitialLoadSignerAuthority(signerAuthority);
       message.signerAuthority = signerAuthority;
-      message.loadSecurityState = loadSecurityState;
+      message.loadSecurityState = await captureTrustedLoadSecurityCommitments(
+        this.documentPath, this.swarm.resolveLoadSecurityCommitments,
+      );
     }
     return snapshotSyncMessageForContext<ChangesType>(message, context);
   }
