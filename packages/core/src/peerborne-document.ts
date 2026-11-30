@@ -4393,16 +4393,17 @@ export class PeerborneDocument<
   ): Promise<CRDTSyncMessage<ChangesType>> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    if ((await this._unservableChanges(true)) > 0)
-      await this._runStateMutation(() =>
-        this._coverUnservableChangesUnlocked(true),
-      );
-    const unservable = await this._unservableChanges(complete);
-    if (unservable > 0) {
-      console.warn(
-        `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
-      );
-      throw new Error('Load response names changes it cannot serve');
+    if ((await this._unservableChanges(true)) > 0) {
+      const unservable = await this._runStateMutation(async () => {
+        await this._coverUnservableChangesUnlocked(true);
+        return this._unservableChanges(complete);
+      });
+      if (unservable > 0) {
+        console.warn(
+          `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
+        );
+        throw new Error('Load response names changes it cannot serve');
+      }
     }
     const message = this._createSyncMessage(context);
     delete message.signature;
