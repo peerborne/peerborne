@@ -223,17 +223,19 @@ describe('coordinated redelivery', () => {
       await pause(2_000);
       expect(content()).toEqual([]);
       await pause(600);
+      // Members also ask after applying frames, so count only resent frames.
+      const resent = (publications: GroupPublication[]) =>
+        publications.filter((publication) => !isRequest(publication)).length;
       g.dispatch(await ask(), 2);
-      expect(await settled(() => g.publications.length === 64)).toBe(true);
-      // The truncated answer ends with the author's latest frame.
+      expect(await settled(() => resent(g.publications) === 64)).toBe(true);
       for (const publication of content())
         expect(await g.deliver(publication, [1])).toEqual([]);
       expect(g.doc(1).document).toEqual(
-        Array.from({ length: 63 }, (_, index) => index + 1),
+        Array.from({ length: 64 }, (_, index) => index + 1),
       );
       await pause(2_600);
       g.dispatch(await ask(), 2);
-      expect(await settled(() => g.publications.length === 6)).toBe(true);
+      expect(await settled(() => resent(g.publications) === 6)).toBe(true);
       for (const publication of content())
         expect(await g.deliver(publication, [1])).toEqual([]);
       expect(g.doc(1).document).toEqual(
@@ -243,7 +245,9 @@ describe('coordinated redelivery', () => {
       try {
         await g2.write(64, () => false);
         g2.g.dispatch(await g2.request(), 0);
-        expect(await settled(() => g2.g.publications.length === 64)).toBe(true);
+        expect(await settled(() => resent(g2.g.publications) === 64)).toBe(
+          true,
+        );
         for (const publication of g2.content())
           expect(await g2.g.deliver(publication, [1])).toEqual([]);
         expect(g2.g.doc(1).document).toHaveLength(64);

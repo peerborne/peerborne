@@ -252,6 +252,18 @@ function outboxHolds(
   return nonce !== undefined && queued.rowOf.has(bytesToHex(nonce));
 }
 
+/** The index of the first of an author's frames, in sequence order, past `sequence`. */
+function ownFramesAfter(frames: readonly OwnFrame[], sequence: number): number {
+  let low = 0,
+    high = frames.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (frames[middle].sequence <= sequence) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function joinFrames(frames: readonly Uint8Array[]): Uint8Array {
   const result = new Uint8Array(
     frames.reduce((sum, frame) => sum + frame.length, 0),
@@ -2350,8 +2362,7 @@ export class CoordinatedDocument<
       if (author === local) {
         // The author holds every frame no member has shown it holds, so it
         // resends from the requester's head as far as one answer allows.
-        const picked: { frame: OwnFrame; size: number }[] = [];
-        let truncated = false;
+        let full = false;
         for (const frame of this.ownSuffix(
           context,
           known?.sequence ?? 0,
@@ -2360,34 +2371,14 @@ export class CoordinatedDocument<
           if (skip.has(`${author}:${frame.sequence}`)) continue;
           const size = this.ownFrameSize(context, frame);
           if (!fits(size)) {
-            truncated = frame.sequence <= head;
+            full = true;
             break;
           }
           state.tokens--;
           bytes += size;
-          picked.push({ frame, size });
           own.push(frame);
         }
-        // A truncated answer ends with the author's latest frame instead, so
-        // the requester holds it and keeps asking while the gap closes.
-        const latest = this.own?.frames.at(-1);
-        const replaced = picked.at(-1);
-        if (
-          truncated &&
-          picked.length > 1 &&
-          replaced &&
-          latest &&
-          latest.sequence === head &&
-          latest !== replaced.frame &&
-          !skip.has(`${author}:${head}`)
-        ) {
-          const size = this.ownFrameSize(context, latest);
-          if (bytes - replaced.size + size <= REDELIVERY_RESPONSE_BYTES) {
-            own[own.length - 1] = latest;
-            bytes += size - replaced.size;
-          }
-        }
-        if (truncated) break;
+        if (full) break;
         continue;
       }
       const suffix = this.retainedSuffix(
@@ -2422,13 +2413,7 @@ export class CoordinatedDocument<
     const own = this.own;
     if (!own || !documentContextsMatch(own.context, context)) return;
     const frames = own.frames;
-    let low = 0,
-      high = frames.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (frames[middle].sequence <= sequence) low = middle + 1;
-      else high = middle;
-    }
+    const low = ownFramesAfter(frames, sequence);
     const first = frames[low];
     if (
       !first ||
@@ -4738,14 +4723,25 @@ export class CoordinatedDocument<
         this.confirmed.sequence >= receipt.sequence)
     )
       return false;
-    const shown = own.frames.find((frame) => frame.sequence === receipt.sequence);
-    if (!shown || !equalBytes(shown.hash, receipt.hash)) return false;
+    const shown = ownFramesAfter(own.frames, receipt.sequence - 1);
+    if (
+      own.frames[shown]?.sequence !== receipt.sequence ||
+      !equalBytes(own.frames[shown].hash, receipt.hash)
+    )
+      return false;
+    // Frames through an earlier confirmation in this context are marked already.
+    const from = ownFramesAfter(
+      own.frames,
+      this.confirmed && documentContextsMatch(this.confirmed.context, context)
+        ? this.confirmed.sequence
+        : 0,
+    );
     this.confirmed = { context, sequence: receipt.sequence };
     let newly = false;
-    for (const frame of own.frames) {
-      if (frame.sequence > receipt.sequence) break;
-      if (!frame.nonce) continue;
-      const id = bytesToHex(frame.nonce);
+    for (let index = from; index <= shown; index++) {
+      const { nonce } = own.frames[index];
+      if (!nonce) continue;
+      const id = bytesToHex(nonce);
       if (!this.unsent.has(id) || this.delivered.has(id)) continue;
       this.delivered.add(id);
       newly = true;

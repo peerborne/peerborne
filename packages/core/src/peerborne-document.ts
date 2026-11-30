@@ -1816,7 +1816,6 @@ export class PeerborneDocument<
   private _redeliverySentAt = -Infinity;
   private _redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
   private _redeliveryHeldSeen = 0;
-  private _redeliveryProgressSeen = 0;
   private _redeliveryDeferredUntil?: number;
   private readonly _redeliveryPeers = new Map<string, number>();
   private _securityDisconnectHandler?: EventHandler<CustomEvent<unknown>>;
@@ -9425,13 +9424,8 @@ export class PeerborneDocument<
     try {
       applied = await engine.receive(frame, sender);
     } finally {
-      // Ask soon when a frame newly starts waiting, or while answers close
-      // the gap before held frames; otherwise repeats follow the backoff.
-      const progressed =
-        engine.heldProgress !== this._redeliveryProgressSeen &&
-        engine.hasHeldFrames();
-      this._redeliveryProgressSeen = engine.heldProgress;
-      if (engine.heldGeneration !== this._redeliveryHeldSeen || progressed) {
+      // Ask soon only when a frame newly starts waiting; repeats follow the backoff.
+      if (engine.heldGeneration !== this._redeliveryHeldSeen) {
         this._redeliveryHeldSeen = engine.heldGeneration;
         this._redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
         this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
@@ -9439,7 +9433,8 @@ export class PeerborneDocument<
     }
     if (applied) {
       // The request's heads let the frame's author release it from its
-      // outbox when GossipSub handed it only to a relay.
+      // outbox when GossipSub handed it only to a relay, and ask for what an
+      // answer cut short left out.
       this._scheduleSecurityRedelivery(jitter(REDELIVERY_ACKNOWLEDGE_MS));
       const rosterIsCurrent = engine.captureStrictNotificationGuard();
       if (rosterIsCurrent) {

@@ -565,10 +565,9 @@ Requests go out about a second after open. One also goes out when a peer
 subscribes to the topic, at most once per peer every 30 s unless the peer
 disconnected since, so a member that reconnects through a relay asks at once.
 One also goes out 1 to 2 s after a frame applies, so its author learns the
-new heads. One goes out sooner when a frame newly starts waiting, and when a
-frame applies from an author whose later frames are held, so a requester
-keeps asking while answers close the gap. While frames otherwise stay held, requests back off
-from 5 s to 30 s. Otherwise one goes out every 30-60 s.
+new heads and a requester whose answer was cut short asks for the rest, and
+sooner when a frame newly starts waiting. While frames otherwise stay held,
+requests back off from 5 s to 30 s. Otherwise one goes out every 30-60 s.
 `requestSecurityRedelivery()` sends one at once. A document sends at most one
 request every 2.5 s. An automatic request first waits up to 5 s for received
 frames to be processed, so answers do not repeat frames already on their way.
@@ -589,9 +588,8 @@ ones, rebuilt from its journal after a restart. The first of them must name
 the requester's head hash as its parent. A frame the author no longer retains
 as ciphertext is signed again and sealed under the current epoch with a fresh
 nonce. Its content is the accepted content, which the rebuilt bytes must hash
-to, so receivers see the same frame. An answer the caps cut short ends with
-the author's latest frame instead of the last one that fit; the requester
-holds it, so it asks again as the gap closes. Other members wait in roster
+to, so receivers see the same frame. A requester whose answer the caps cut
+short asks again once it applies the frames. Other members wait in roster
 order, 200 ms apart (at most 1.6 s), and skip frames another member or they
 themselves resent in the meantime. Each replica answers a member at most once
 every 2 s. One answer is at most 64 frames and 1 MiB, and all answers share a

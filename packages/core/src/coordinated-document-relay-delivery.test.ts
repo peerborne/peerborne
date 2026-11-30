@@ -231,38 +231,36 @@ describe('coordinated delivery through a relay', () => {
       const values = range(1, 300);
       for (const value of values) await g.doc(2).change(push(value));
       content();
-      const started = Date.now();
+      const asks = (publication: GroupPublication) =>
+        isRequest(publication) && publication.sender === 1;
+      /** Wait for the author's answer to start, then for it to end. */
+      const answered = async () => {
+        await eventually(() =>
+          g.publications.some((value) => !isRequest(value)),
+        );
+        for (let seen = -1; g.publications.length !== seen; await pause(200))
+          seen = g.publications.length;
+      };
       g.dispatch(await request(1), 2);
       let rounds = 1;
       for (;;) {
-        await pause(300);
+        await answered();
         for (const publication of content())
           expect(await g.deliver(publication, [1])).toEqual([]);
         if (g.doc(1).document.length === values.length || rounds > 8) break;
-        // Member 1 asks again by itself: its latest frame is held.
-        expect(
-          await eventually(
-            () =>
-              g.publications.some(
-                (value) => isRequest(value) && value.sender === 1,
-              ),
-            6_000,
-          ),
-        ).toBe(true);
-        const asked = g
-          .take()
-          .filter((value) => isRequest(value) && value.sender === 1);
-        g.dispatch(asked.at(-1)!, 2);
+        // Member 1 asks again by itself, before the backoff would reach 10 s.
+        expect(await eventually(() => g.publications.some(asks), 9_000)).toBe(
+          true,
+        );
+        g.dispatch(g.take().filter(asks).at(-1)!, 2);
         rounds++;
       }
       expect(g.doc(1).document).toEqual(values);
       expect(rounds).toBe(5);
-      // Without progress-driven requests the backoff would take over 30 s.
-      expect(Date.now() - started).toBeLessThan(20_000);
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 90_000);
 
   test('asks at once when a peer that disconnected subscribes again', async () => {
     const { g } = await group(2);
