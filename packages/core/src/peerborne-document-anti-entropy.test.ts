@@ -46,7 +46,7 @@ function documentFixture(config: Record<string, unknown> = {}) {
   const document = Object.assign(Object.create(PeerborneDocument.prototype), {
     documentPath: '/anti-entropy',
     _invitationBootstrapReady: true,
-    load: jest.fn(async () => true),
+    _loadAuthenticated: jest.fn(async () => true),
     _hashes: new Set<string>(),
     _referencedAncestors: new Set<string>(),
     _computeTopic: () => topic,
@@ -167,7 +167,10 @@ test('pending CRDT state after applied remote state opens a gap, and loads need 
   await advance(6_500);
   expect(fixture.publishSyncRequest).toHaveBeenCalledTimes(2);
   await advance(30_000);
-  expect(fixture.document.load).not.toHaveBeenCalled();
+  expect(
+    (fixture.document as unknown as { _loadAuthenticated: unknown })
+      ._loadAuthenticated,
+  ).not.toHaveBeenCalled();
   fixture.pending.value = false;
   antiEntropy.remoteStateApplied();
   expect(fixture.document.antiEntropyStatus.gap).toBe(false);
@@ -244,16 +247,16 @@ test('closing the document aborts a catch-up load in progress', async () => {
     resolveLoadSecurityCommitments: () => ({}),
   });
   const signals: AbortSignal[] = [];
-  (fixture.document as unknown as { load: unknown }).load = jest.fn(
-    (_peer: unknown, signal: AbortSignal) => {
-      signals.push(signal);
-      return new Promise((_resolve, reject) =>
-        signal.addEventListener('abort', () => reject(signal.reason), {
-          once: true,
-        }),
-      );
-    },
-  );
+  (
+    fixture.document as unknown as { _loadAuthenticated: unknown }
+  )._loadAuthenticated = jest.fn((_peer: unknown, signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      }),
+    );
+  });
   await fixture.document.open();
   await advance(1_500);
   fixture.pending.value = true;

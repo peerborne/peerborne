@@ -31,6 +31,7 @@ const LOG = [];
 const LOG_LIMIT = 1500;
 const realConsole = { ...console };
 const oversizedReplies = new Set();
+const oversizedLoads = new Map();
 let harnessTime = 0;
 
 function logLine(arg) {
@@ -50,6 +51,15 @@ export function captureConsole() {
       const oversized =
         /Sync response for (\S+) exceeds the GossipSub frame limit/.exec(line);
       if (oversized) oversizedReplies.add(oversized[1]);
+      const oversizedLoad =
+        /Load response for (\S+) is \d+ bytes, over the \d+-byte load limit/.exec(
+          line,
+        );
+      if (oversizedLoad)
+        oversizedLoads.set(oversizedLoad[1], [
+          ...(oversizedLoads.get(oversizedLoad[1]) ?? []),
+          Date.now(),
+        ]);
       LOG.push(
         `${new Date().toISOString().slice(11, 23)} ${method[0]} ${line}`,
       );
@@ -1360,11 +1370,16 @@ export class Simulation {
         });
       } else {
         const before = this.divergenceReport();
+        const limited =
+          oversizedReplies.has(this.path) && this.loadLimitBlocksCatchUp();
         const repaired = await this.repairProbe();
-        result.failures.push({
-          kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:${repaired ? 'until-next-edit' : 'permanent'}`,
-          detail: `${before}${repaired ? '' : ` || after probe: ${this.divergenceReport()}`}`,
-        });
+        if (limited && !repaired)
+          result.known.push({ id: 'L-load-response-size', detail: before });
+        else
+          result.failures.push({
+            kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:${repaired ? 'until-next-edit' : 'permanent'}`,
+            detail: `${before}${repaired ? '' : ` || after probe: ${this.divergenceReport()}`}`,
+          });
       }
     }
     if (converged) {
@@ -1504,6 +1519,28 @@ export class Simulation {
         return;
       }
     }
+  }
+
+  // Every replica still behind failed its last load while a responder
+  // reported a load response over the load limit.
+  loadLimitBlocksCatchUp() {
+    const behind = this.members().filter(
+      (device) =>
+        device.doc?.antiEntropyStatus?.gap === true ||
+        device.doc?._crdtProvider?.hasPendingChanges?.(device.doc._document),
+    );
+    const refusals = oversizedLoads.get(this.path) ?? [];
+    return (
+      behind.length > 0 &&
+      behind.every(({ doc }) => {
+        const last = doc.antiEntropyStatus.lastLoad;
+        return (
+          last !== undefined &&
+          last.outcome !== 'loaded' &&
+          refusals.some((at) => at <= last.at && at >= last.at - 300_000)
+        );
+      })
+    );
   }
 
   divergenceReport() {

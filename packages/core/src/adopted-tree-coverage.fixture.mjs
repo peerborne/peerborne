@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { MemoryBlockstore } from 'blockstore-core/memory';
+import { MemoryDatastore } from 'datastore-core/memory';
+import {
+  documentFixture,
+  linkLoads,
+  project,
+  publishedMessage,
+  replicaOf,
+  signedMessage,
+} from '../../../verification/fixtures.mjs';
+
+for (const method of ['log', 'info', 'debug', 'warn', 'error'])
+  console[method] = () => {};
+
+const compaction = { pruneAfterSnapshot: true, keepRecentNodes: 1 };
+
+const set = (fixture, adapter, key, value) =>
+  fixture.document.change(
+    adapter === 'automerge'
+      ? (doc) => {
+          doc[key] = value;
+        }
+      : (doc) => doc.getMap('root').set(key, value),
+  );
+
+const contents = (fixture) =>
+  typeof fixture.document.document.getMap === 'function'
+    ? fixture.document.document.getMap('root').toJSON()
+    : project(fixture);
+
+for (const adapter of ['yjs', 'automerge']) {
+  test(`${adapter}: a device that adopted another's pruned tree serves the changes only it still holds`, async (t) => {
+    const fixtures = [];
+    t.after(() =>
+      Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+    );
+    // Two tabs of one origin share a block store, so each can serve every
+    // block the other stored.
+    const stores = {
+      blockstore: new MemoryBlockstore(),
+      datastore: new MemoryDatastore(),
+    };
+    const a = await documentFixture({
+      adapter,
+      index: 1,
+      compaction,
+      ...stores,
+    });
+    fixtures.push(a);
+    await set(a, adapter, 'base', 0);
+    const checkpoint = await a.document.exportPlaintextCheckpoint();
+    const b = await replicaOf(a, 2, { adapter, ...stores });
+    fixtures.push(b);
+
+    await set(a, adapter, 'k0', 0);
+    await a.document.snapshot();
+    assert.equal(
+      await b.document.sync(
+        await signedMessage(a, {
+          changeId: a.document._lastSyncMessage.changeId,
+          changes: a.document._lastSyncMessage.changes,
+          snapshot: a.document._latestSnapshot,
+        }),
+      ),
+      true,
+    );
+    const edits = ['x1', 'x2', 'x3', 'x4', 'x5', 'x6'];
+    for (const key of edits) {
+      await set(a, adapter, key, 1);
+      assert.equal(await b.document.sync(await publishedMessage(a)), true);
+    }
+    // The first tab prunes its tree under a snapshot the second never
+    // receives, and the second adopts the pruned tree its next change
+    // carries, which no longer describes the earliest of those changes.
+    await a.document.snapshot();
+    await set(a, adapter, 'y', 2);
+    assert.equal(await b.document.sync(await publishedMessage(a)), true);
+    assert.equal(
+      b.document._lastSyncMessage.changeId,
+      a.document._lastSyncMessage.changeId,
+    );
+    assert.deepEqual(contents(b), {
+      base: 0,
+      k0: 0,
+      ...Object.fromEntries(edits.map((key) => [key, 1])),
+      y: 2,
+    });
+
+    // The first tab reopens from a checkpoint taken before any of them and
+    // loads from the second.
+    await a.close();
+    fixtures.splice(fixtures.indexOf(a), 1);
+    const restored = await documentFixture({
+      adapter,
+      index: 3,
+      identity: a.identity,
+      path: a.document.documentPath,
+      open: false,
+      ...stores,
+    });
+    fixtures.push(restored);
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    linkLoads(restored, b);
+
+    assert.equal(await restored.document.load(), true);
+    assert.deepEqual(contents(restored), contents(b));
+    assert.notEqual(
+      restored.document._crdtProvider.hasPendingChanges?.(
+        restored.document._document,
+      ),
+      true,
+    );
+  });
+}
+
+for (const adapter of ['yjs', 'automerge']) {
+  test(`${adapter}: a writer restored from a checkpoint serves a load without snapshotting again`, async (t) => {
+    const fixtures = [];
+    t.after(() =>
+      Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+    );
+    const stores = {
+      blockstore: new MemoryBlockstore(),
+      datastore: new MemoryDatastore(),
+    };
+    const a = await documentFixture({
+      adapter,
+      index: 1,
+      compaction,
+      ...stores,
+    });
+    fixtures.push(a);
+    await set(a, adapter, 'base', 0);
+    const device = await replicaOf(a, 2, { adapter, ...stores });
+    fixtures.push(device);
+    for (let i = 0; i < 5; i++) await set(a, adapter, `before${i}`, i);
+    await a.document.snapshot();
+    for (let i = 0; i < 2; i++) await set(a, adapter, `after${i}`, i);
+    const checkpoint = await a.document.exportPlaintextCheckpoint();
+    await a.close();
+    fixtures.splice(fixtures.indexOf(a), 1);
+    const restored = await documentFixture({
+      adapter,
+      index: 3,
+      identity: a.identity,
+      path: a.document.documentPath,
+      compaction,
+      open: false,
+      ...stores,
+    });
+    fixtures.push(restored);
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    const snapshot = restored.document._latestSnapshot;
+    linkLoads(device, restored);
+
+    assert.equal(await device.document.load(), true);
+    assert.equal(restored.document._latestSnapshot, snapshot);
+    assert.deepEqual(contents(device), contents(restored));
+  });
+}

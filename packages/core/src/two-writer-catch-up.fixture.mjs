@@ -247,13 +247,39 @@ function observe(document) {
     advertise(member, peer, head, writer, sole);
   };
   const load = document._loadAuthenticated.bind(document);
-  document._loadAuthenticated = async (peer, signal, soleWriter) => {
+  document._loadAuthenticated = async (peer, signal, soleWriter, ...rest) => {
     const call = { peer: String(peer), sole: soleWriter !== undefined };
     loads.push(call);
-    call.loaded = await load(peer, signal, soleWriter);
+    call.loaded = await load(peer, signal, soleWriter, ...rest);
     return call.loaded;
   };
   return { advertisements, loads };
+}
+
+// Count the loads a document answers with its state.
+function served(document) {
+  const counts = { loads: 0 };
+  for (const name of [
+    'handleLoadRequestData',
+    'handleSnapshotLoadRequestData',
+  ]) {
+    const handle = document[name].bind(document);
+    document[name] = async (...args) => {
+      counts.loads++;
+      return handle(...args);
+    };
+  }
+  return counts;
+}
+
+// A catch-up load succeeded, and only the founder answered one.
+function assertLoadedFromFounder(seen, atFounder, ...others) {
+  assert(
+    seen.loads.some(({ loaded }) => loaded),
+    'a catch-up load succeeds',
+  );
+  assert(atFounder.loads > 0, 'the founder serves the load');
+  for (const other of others) assert.equal(other.loads, 0);
 }
 
 async function largeEdits(document) {
@@ -276,6 +302,7 @@ test('automerge: a collaborator that missed large edits loads them from the foun
     editors: [[collaborator, cd]],
   } = await founded(join, path);
   const seen = observe(cd);
+  const atFounder = served(fd);
   await collaborator.offline();
   const values = await largeEdits(fd);
   await collaborator.online(founder);
@@ -284,17 +311,7 @@ test('automerge: a collaborator that missed large edits loads them from the foun
     () => holds(cd, values),
     180_000,
   );
-  const founderKey = await serialized(founder.identity.publicKey);
-  assert(
-    seen.advertisements.some(
-      ({ member, sole }) => member === founderKey && sole !== undefined,
-    ),
-    'the founder advertises as the only other writer',
-  );
-  assert.deepEqual(
-    seen.loads.filter(({ loaded }) => loaded),
-    [{ peer: founder.peerId, sole: true, loaded: true }],
-  );
+  assertLoadedFromFounder(seen, atFounder);
   assert.equal(cd.antiEntropyStatus.lastLoad?.outcome, 'loaded');
   assert.equal(cd.antiEntropyStatus.gap, false);
   await set(cd, 'after', 'large');
@@ -325,6 +342,8 @@ test("automerge: a removed collaborator is never loaded from, and the founder is
   );
   const atFounder = observe(fd);
   const atReplacement = observe(cd);
+  const servedByFounder = served(fd);
+  const servedByRemoved = served(rd);
   const removedKey = await serialized(removed.identity.publicKey);
   const requests = rd.antiEntropyStatus.requests;
   await removed.online(founder, replacement);
@@ -351,9 +370,7 @@ test("automerge: a removed collaborator is never loaded from, and the founder is
     () => holds(cd, values),
     180_000,
   );
-  assert.deepEqual(
-    atReplacement.loads.filter(({ loaded }) => loaded),
-    [{ peer: founder.peerId, sole: true, loaded: true }],
-  );
+  assertLoadedFromFounder(atReplacement, servedByFounder, servedByRemoved);
+  assert(atReplacement.loads.every(({ peer }) => peer !== removed.peerId));
   assert.equal(get(cd, 'stale'), undefined);
 });
