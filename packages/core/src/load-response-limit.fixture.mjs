@@ -32,7 +32,14 @@ test('a writer whose load response exceeds the load limit reports it instead of 
   );
   assert.ok(
     warnings.some((warning) =>
-      warning.includes(`over the ${LOAD_LIMIT}-byte load limit`),
+      /is \d+ bytes, over the \d+-byte load limit/.test(warning),
+    ),
+  );
+  assert.ok(
+    warnings.some((warning) =>
+      warning.includes(
+        `was empty although its responder advertised the document; a responder declines a response over the ${LOAD_LIMIT}-byte load limit`,
+      ),
     ),
   );
 });

@@ -435,8 +435,9 @@ snapshot.
 
 A load response carries the snapshot and the retained tree in one encrypted
 response of at most 10 MiB. A responder whose response would be larger logs a
-warning that names its size and the limit and sends nothing, so that replica
-cannot serve the document by load; see
+warning that names its size and the limit and sends nothing, and the loader
+logs that a responder that advertised the document sent an empty response.
+That replica cannot serve the document by load; see
 [limitations](../limitations/#networking-and-availability).
 
 ### Configuration and status

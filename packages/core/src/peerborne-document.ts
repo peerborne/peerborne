@@ -6835,6 +6835,10 @@ export class PeerborneDocument<
 
         // Empty response means the peer couldn't serve this request.
         if (assembled.length === 0) {
+          if (expectedTipsHashHex !== null)
+            console.warn(
+              `Load response for ${this.documentPath} was empty although its responder advertised the document; a responder declines a response over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit and logs its size`,
+            );
           return false;
         }
 
