@@ -55,11 +55,15 @@ import {
   applyUpdateV2,
   ContentAny,
   ContentDeleted,
+  createDeleteSetFromStructStore,
+  decodeSnapshotV2,
   decodeUpdateV2,
   Doc,
+  encodeSnapshotV2,
   encodeStateAsUpdateV2,
   encodeStateVector,
   getState,
+  snapshot,
   mergeDeleteSets,
   mergeUpdatesV2,
   tryGc,
@@ -989,6 +993,46 @@ export class YjsProvider
       document.store.pendingDs !== null
     );
   }
+  encodeVersion(document: Doc): Uint8Array {
+    return encodeSnapshotV2(snapshot(document));
+  }
+  coversVersion(document: Doc, version: Uint8Array): boolean {
+    try {
+      const described = decodeSnapshotV2(version);
+      for (const [client, clock] of described.sv)
+        if (!(getState(document.store, client) >= clock)) return false;
+      const deleted = createDeleteSetFromStructStore(document.store).clients;
+      for (const [client, ranges] of described.ds.clients) {
+        const held = deleted.get(client) ?? [];
+        for (const { clock, len } of ranges)
+          if (!deletedRangeHeld(held, clock, len)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * Whether `[clock, clock + len)` lies within one of `held`, the sorted and
+ * merged deletions of one client.
+ */
+function deletedRangeHeld(
+  held: readonly { clock: number; len: number }[],
+  clock: number,
+  len: number,
+): boolean {
+  let low = 0;
+  let high = held.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    const range = held[middle]!;
+    if (clock < range.clock) high = middle - 1;
+    else if (clock >= range.clock + range.len) low = middle + 1;
+    else return clock + len <= range.clock + range.len;
+  }
+  return false;
 }
 
 export class YjsACLProvider implements ACLProvider<Uint8Array, CryptoKey> {

@@ -523,6 +523,32 @@ export class AutomergeProvider<T = any>
   hasPendingChanges(document: Doc<T>): boolean {
     return getMissingDeps(document, []).length > 0;
   }
+  encodeVersion(document: Doc<T>): Uint8Array {
+    const heads = getHeads(document);
+    const version = new Uint8Array(heads.length * 32);
+    for (const [index, head] of heads.entries())
+      for (let offset = 0; offset < 32; offset++)
+        version[index * 32 + offset] = parseInt(
+          head.slice(offset * 2, offset * 2 + 2),
+          16,
+        );
+    return version;
+  }
+  coversVersion(document: Doc<T>, version: Uint8Array): boolean {
+    if (version.byteLength % 32 !== 0) return false;
+    const heads: string[] = [];
+    for (let offset = 0; offset < version.byteLength; offset += 32)
+      heads.push(
+        Array.from(version.subarray(offset, offset + 32), (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join(''),
+      );
+    try {
+      return hasHeads(document, heads);
+    } catch {
+      return false;
+    }
+  }
 }
 
 export type AutomergeACLDoc = Doc<{

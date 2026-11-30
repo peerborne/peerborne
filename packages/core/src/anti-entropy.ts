@@ -5,7 +5,8 @@
  * request. It asks when it opens, when a peer subscribed to its topic
  * connects, when the CRDT buffers changes whose dependencies are missing,
  * when a frame names a change that cannot be fetched, when a member
- * advertises a head it does not hold, and periodically with jitter. When a
+ * advertises a head it does not hold, when a writer's load notice shows that
+ * this replica lacks some of its state, and periodically with jitter. When a
  * detected gap outlives a request and the evidence is strong enough, it
  * loads through the authenticated V4 load path, preferring a writer that
  * advertised newer state. A request also follows a frame that added a
@@ -19,6 +20,7 @@ export type AntiEntropyTrigger =
   | 'pending-changes'
   | 'missing-change'
   | 'advertised-state'
+  | 'load-notice'
   | 'acknowledgment'
   | 'periodic';
 
@@ -159,7 +161,10 @@ export interface AntiEntropyStatus {
   readonly enabled: boolean;
   readonly running: boolean;
   readonly phase: 'idle' | 'requesting' | 'loading';
-  /** A detected gap (missing dependencies, unfetched changes or newer advertised state) is open. */
+  /**
+   * A detected gap (missing dependencies, unfetched changes, newer advertised
+   * state or a writer's load notice) is open.
+   */
   readonly gap: boolean;
   readonly requests: number;
   readonly loads: number;
@@ -383,6 +388,7 @@ const GAP_TRIGGERS: readonly AntiEntropyTrigger[] = [
   'pending-changes',
   'missing-change',
   'advertised-state',
+  'load-notice',
 ];
 
 interface Advertisement {
@@ -390,6 +396,13 @@ interface Advertisement {
   readonly head: string;
   readonly writer: boolean;
   readonly at: number;
+  readonly soleWriter?: SoleWriterAdvertisement;
+}
+
+interface LoadNoticeRecord {
+  readonly peer: string;
+  readonly at: number;
+  readonly held: () => boolean;
   readonly soleWriter?: SoleWriterAdvertisement;
 }
 
@@ -424,7 +437,10 @@ function remember<V>(
  * advertises is asked for over gossip but never loaded for, unless that member
  * is the sole writer; a load needs two members advertising the same head,
  * local evidence (pending CRDT state or an unfetched change), or a current
- * sole-writer advertisement, which is preferred to local evidence. After three
+ * sole-writer advertisement, which is preferred to local evidence. A writer's
+ * load notice counts as that writer advertising state this replica lacks
+ * until the replica holds it; notices from two writers corroborate each
+ * other, and a head advertisement never retracts a notice. After three
  * loads without corroboration, a gap that stays open waits the longest load
  * backoff between loads. A load that leaves an advertised head or a change
  * unknown penalizes that member, or remembers that change as unresolvable, and
@@ -448,6 +464,7 @@ export class AntiEntropy {
   private readonly peerSignals = new Map<string, number>();
   private readonly memberPeers = new Map<string, number>();
   private readonly advertised = new Map<string, Advertisement>();
+  private readonly noticed = new Map<string, LoadNoticeRecord>();
   private readonly penalties = new Map<
     string,
     { readonly until: number; readonly strikes: number }
@@ -497,6 +514,7 @@ export class AntiEntropy {
     if (this.waitingForToken) this.budget.wait(false);
     this.triggers.clear();
     this.advertised.clear();
+    this.noticed.clear();
     this.missing.clear();
     for (const callback of this.closeCallbacks.splice(0)) callback();
   }
@@ -645,6 +663,52 @@ export class AntiEntropy {
   }
 
   /**
+   * Whether a load notice from writer `member` should be verified. Like an
+   * advertisement, one member is admitted once per cooldown and not while it
+   * is penalized, within the shared verification budget.
+   */
+  admitLoadNotice(member: string): boolean {
+    if (this.closed) return false;
+    const now = this.clock.now();
+    const penalty = this.penalties.get(member);
+    if (
+      (penalty !== undefined && penalty.until > now) ||
+      !this.peerSignalAllowed('load-notice', member, now) ||
+      !this.takeAdvertisementCheck(now)
+    ) {
+      this.suppressed++;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * A verified load notice from writer `member`, published by `peer`, shows
+   * that this replica lacks some of that writer's state until `held()` is
+   * true. It replaces the member's earlier notice.
+   */
+  loadNotice(
+    member: string,
+    peer: string,
+    held: () => boolean,
+    soleWriter?: Pick<SoleWriterAdvertisement, 'writerVersion' | 'issuedAtMs'>,
+  ): void {
+    if (this.closed || held()) return;
+    remember(
+      this.noticed,
+      member,
+      {
+        peer,
+        at: this.clock.now(),
+        held,
+        soleWriter: soleWriter ? { ...soleWriter, member, peer } : undefined,
+      },
+      MAX_ADVERTISERS,
+    );
+    this.gap('load-notice', member);
+  }
+
+  /**
    * Whether a request from `member` naming a head this replica holds should
    * be verified to retract that member's earlier advertisement.
    */
@@ -755,10 +819,15 @@ export class AntiEntropy {
       if (this.host.isKnown(head)) this.advertised.delete(member);
       else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
     }
+    for (const [member, { held, at }] of this.noticed) {
+      if (held()) this.noticed.delete(member);
+      else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
+    }
     for (const cid of this.missing)
       if (this.host.isKnown(cid)) this.missing.delete(cid);
     const open =
       this.advertised.size > 0 ||
+      this.noticed.size > 0 ||
       this.missing.size > 0 ||
       this.host.hasPendingChanges();
     if (open) {
@@ -917,16 +986,21 @@ export class AntiEntropy {
     this.emit({ type: 'request', at, triggers, outcome });
   }
 
-  /** A head that enough distinct members advertise, with those members. */
-  private corroboratedHead(): { head: string; members: string[] } | undefined {
+  /**
+   * Enough distinct members that advertise one head, or enough writers whose
+   * load notices are open.
+   */
+  private corroboratingMembers(): string[] | undefined {
     const byHead = new Map<string, string[]>();
     for (const [member, { head }] of this.advertised) {
       const members = byHead.get(head) ?? [];
       members.push(member);
       byHead.set(head, members);
     }
-    for (const [head, members] of byHead)
-      if (members.length >= CORROBORATING_MEMBERS) return { head, members };
+    for (const members of byHead.values())
+      if (members.length >= CORROBORATING_MEMBERS) return members;
+    if (this.noticed.size >= CORROBORATING_MEMBERS)
+      return [...this.noticed.keys()];
     return undefined;
   }
 
@@ -936,6 +1010,8 @@ export class AntiEntropy {
     for (const [member, { peer, writer }] of newest)
       if (candidates.has(member) && writer && this.host.isConnected(peer))
         return peer;
+    for (const [member, { peer }] of [...this.noticed].reverse())
+      if (candidates.has(member) && this.host.isConnected(peer)) return peer;
     return undefined;
   }
 
@@ -947,11 +1023,11 @@ export class AntiEntropy {
   }
 
   private async runLoad(now: number): Promise<void> {
-    const corroborated = this.corroboratedHead();
+    const corroborated = this.corroboratingMembers();
     const localGap = this.missing.size > 0 || this.host.hasPendingChanges();
     const soleWriter =
       corroborated === undefined
-        ? [...this.advertised.values()].find(
+        ? [...this.noticed.values(), ...this.advertised.values()].find(
             ({ soleWriter }) =>
               soleWriter !== undefined &&
               this.canLoadFromSoleWriter(soleWriter),
@@ -970,8 +1046,8 @@ export class AntiEntropy {
     }
     const peer =
       soleWriter?.peer ??
-      this.loadTarget(corroborated?.members ?? []) ??
-      this.loadTarget(this.advertised.keys());
+      this.loadTarget(corroborated ?? []) ??
+      this.loadTarget([...this.advertised.keys(), ...this.noticed.keys()]);
     const release = this.budget.acquireLoad(peer, now);
     if (release === undefined) {
       this.loadNotBefore = now + 1_000 + this.clock.random() * 2_000;
@@ -1026,11 +1102,19 @@ export class AntiEntropy {
     });
   }
 
-  /** Members whose advertised head a load did not reveal are penalized. */
+  /**
+   * Members whose advertised head, or writers whose noticed state, a load
+   * did not reveal are penalized.
+   */
   private penalizeUnresolved(now: number): boolean {
     let penalized = false;
     for (const [member, { head }] of this.advertised)
       if (!this.host.isKnown(head)) {
+        this.penalize(member, now);
+        penalized = true;
+      }
+    for (const [member, { held }] of this.noticed)
+      if (!held()) {
         this.penalize(member, now);
         penalized = true;
       }
@@ -1058,6 +1142,7 @@ export class AntiEntropy {
       MAX_TRACKED_PEERS,
     );
     this.advertised.delete(member);
+    this.noticed.delete(member);
     this.gapAbandoned = true;
   }
 

@@ -1,12 +1,12 @@
 import {
   LoroDoc,
+  VersionVector,
   decodeImportBlobMeta,
   isValidContainerId,
   type ContainerID,
   type JsonOp,
   type OpId,
   type PeerID,
-  type VersionVector,
 } from 'loro-crdt';
 import { PartialLocalChangeError, type CRDTProvider } from '@peerborne/core';
 import { loroActorBinding } from './actor-binding.js';
@@ -635,6 +635,21 @@ export class LoroProvider implements CRDTProvider<
 
   getSnapshot(document: LoroDoc): Uint8Array {
     return document.export({ mode: 'snapshot' });
+  }
+
+  encodeVersion(document: LoroDoc): Uint8Array {
+    return document.oplogVersion().encode();
+  }
+
+  coversVersion(document: LoroDoc, version: Uint8Array): boolean {
+    try {
+      const order = document
+        .oplogVersion()
+        .compare(VersionVector.decode(version));
+      return order !== undefined && order >= 0;
+    } catch {
+      return false;
+    }
   }
 
   /**

@@ -167,9 +167,11 @@ half:
   because the snapshot already holds the edit.
 
 A `requestSync()` reply that does not fit GossipSub, usually because of its
-snapshot, is not sent and does not use up the request or the response rate
-limit. The responder logs a warning, and the requester loads the document
-instead; see [large catch-up](#large-catch-up).
+snapshot, is not sent and does not use up the response rate limit. The
+responder logs a warning and, when the reply needed a snapshot the requester
+lacks, publishes a small signed load notice instead, so a requester that lacks
+some of the writer's state loads the document; see
+[large catch-up](#large-catch-up).
 
 ### IP colocation scoring
 
@@ -318,6 +320,8 @@ updates without an application call. It sends the signed sync request that
 - when a frame names a change that cannot be fetched;
 - when a verified member's request names, as its own head, a change this
   replica does not hold;
+- when a current writer's [load notice](#large-catch-up) shows that this
+  replica lacks some of the writer's state;
 - 1 to 2 s after a frame adds a change this replica did not hold, so the
   change's author sees a member's request that names it even when the frame
   reached members only through a relay; changes applied before the request
@@ -388,20 +392,47 @@ topic, so one request repairs every replica that is behind in the same way.
 ### Large catch-up
 
 A reply carries the responder's retained tree and, when the requester lacks
-it, the snapshot. If that does not fit a GossipSub frame, no reply arrives
-and a detected gap stays open; a writer's own request still names its head.
+it, the snapshot. When a reply that carries the snapshot does not fit a
+GossipSub frame, the writer answers the request with a load notice instead.
+The notice names the request, the writer's PeerId and the snapshot, and, when
+the CRDT provider can encode one in 16 KiB, the writer's state version:
+Automerge heads, a Loro version vector, or a Yjs state vector with its delete
+set. It is signed by the writer, encrypted under the document key like a
+frame, at most 32 KiB, and sent once per request and at most once every 2 s.
+
+The snapshot can be the only cover of a change. A Yjs writer that restores a
+checkpoint writes under a new client, so its later edits do not depend on its
+own earlier changes that no member received. Once compaction prunes those
+changes from its tree, a member can hold every head the writer names and
+still lack them, and only the snapshot carries them. The notice is how that
+member learns it.
+
+A requester accepts a notice only from the GossipSub publisher it names, only
+within 60 s of one of its own eight latest requests, once per writer and
+request, and only when a current writer's signature verifies. One writer's
+notice is checked at most once per `peerCooldownMs`, and the checks share the
+advertisement budget. A requester whose document already covers the noticed
+version lists the snapshot as known, so the writer stops answering with it, and
+loads nothing. Otherwise the notice counts as that writer advertising state
+this replica lacks, until the document covers the version or, without a
+version, holds the snapshot or one that includes it. A request that names a
+head this replica holds does not retract it. Without a version, a requester
+that lacks the snapshot always loads, since it cannot tell what the snapshot
+holds.
+
 Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
-two members advertise can trigger an authenticated V4 load. So can local
-evidence (pending CRDT state or an unfetched change) or a fresh signed
-advertisement from the connected sole writer. A writer is the sole writer when
-the verified writer ACL holds no other writer or, on a replica that is itself a
-writer, no writer besides the replica's own key: a founder and its one
-collaborator are each other's sole writer. A sole-writer advertisement is used
-before local evidence. Its load rechecks that the writer ACL has not changed
-and still holds only that writer and the replica's own key, queries only the
-advertising peer, and accepts one valid response from that writer, since no
-other writer exists to agree with it. Adding or removing a writer invalidates
-the advertisement. Every other catch-up load of a replica that is itself a
+two members advertise, or notices from two writers, can trigger an
+authenticated V4 load. So can local evidence (pending CRDT state or an
+unfetched change) or a fresh signed advertisement or notice from the connected
+sole writer. A writer is the sole writer when the verified writer ACL holds no
+other writer or, on a replica that is itself a writer, no writer besides the
+replica's own key: a founder and its one collaborator are each other's sole
+writer. A sole-writer advertisement or notice is used before local evidence.
+Its load rechecks that the writer ACL has not changed and still holds only
+that writer and the replica's own key, queries only the advertising peer, and
+accepts one valid response from that writer, since no other writer exists to
+agree with it. Adding or removing a writer invalidates the advertisement or
+notice. Every other catch-up load of a replica that is itself a
 writer, beside exactly one other writer, such as one that local evidence
 triggered, likewise accepts one valid response from that writer, from
 whichever connected peer serves it: the replica's own devices are the only
@@ -412,8 +443,9 @@ connected writer that named the head and enforce the configured quorum, so a
 reader of a document with two or more writers, or a writer with two or more
 other writers, loads only once two of them agree. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
-A load that leaves an advertised head unknown penalizes its advertisers, and
-an unfetched change it does not reveal is not escalated again for an hour.
+A load that leaves an advertised head unknown, or a writer's noticed state
+unheld, penalizes those members, and an unfetched change it does not reveal is
+not escalated again for an hour.
 Each load that leaves anything unresolved doubles the delay before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
 without two advertising members, a gap that stays open waits the full

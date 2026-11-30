@@ -173,4 +173,26 @@ export interface CRDTProvider<DocType, ChangesType, ChangeFnType> {
    * @param document CRDT document to inspect.
    */
   hasPendingChanges?(document: DocType): boolean;
+
+  /**
+   * Encode a compact version of `document`'s state, such as Automerge heads,
+   * a Loro version vector or a Yjs state vector with its delete set. A writer
+   * whose catch-up reply does not fit a frame sends it, and the requester
+   * loads only when `coversVersion()` reports that it lacks some of that
+   * state. When not implemented, the requester always loads.
+   *
+   * @param document CRDT document to describe.
+   */
+  encodeVersion?(document: DocType): Uint8Array;
+
+  /**
+   * Report whether `document` holds all of the state that `version`, from
+   * `encodeVersion()` on another replica, describes. Every insertion and
+   * deletion counts, so a replica that lacks a deletion is not covered.
+   * Return false, without throwing, for a malformed version.
+   *
+   * @param document CRDT document to inspect.
+   * @param version Bytes from another replica's `encodeVersion()`.
+   */
+  coversVersion?(document: DocType, version: Uint8Array): boolean;
 }

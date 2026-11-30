@@ -81,6 +81,7 @@ function harness(identity = writer, writers = [writer]) {
     _recentTips: [],
     _topic: 'fixture',
     _lastSyncRequestAt: 0,
+    _sentSyncRequests: new Map(),
     _knownSyncSnapshots: new Set(),
     _lastSyncResponseAt: 0,
     _syncRequestsSeen: new Map(),
