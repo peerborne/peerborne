@@ -6406,9 +6406,6 @@ export class PeerborneDocument<
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       // Sign new message.
-      this._assertLoadResponseFits(
-        this._syncMessageSerializer.serializeSyncMessage(loadMessage).byteLength,
-      );
       loadMessage.signature = await this._signAsWriterUnconditional(loadMessage);
 
       const serializedLoad =
@@ -6503,10 +6500,6 @@ export class PeerborneDocument<
       }
 
       const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
-      this._assertLoadResponseFits(
-        this._syncMessageSerializer.serializeSyncMessage(snapshotMessage)
-          .byteLength,
-      );
       snapshotMessage.signature =
         await this._signAsWriterUnconditional(snapshotMessage);
 
@@ -6675,7 +6668,7 @@ export class PeerborneDocument<
     }
   }
 
-  /** Refuse, before signing or sending, a load response over the load limit. */
+  /** Refuse, before sending, a load response over the load limit. */
   private _assertLoadResponseFits(byteLength: number): void {
     if (byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE) return;
     console.warn(
