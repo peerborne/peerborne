@@ -398,8 +398,18 @@ export async function runProductionDocumentChecks() {
     await docs[0].change(change('beforeHandlerClose', 12));
     await notified;
     docs[0].unsubscribe('current-notification');
-    const beforeHandlerClose = publications.shift()!;
-    check(beforeHandlerClose?.sender === 0, 'one publication reaches the close fixture');
+    // The controller never acknowledged member 1's frames here, so member 1
+    // re-signed them at the renewal, and the controller accepts the copies.
+    const pending = publications.splice(0);
+    for (const publication of pending)
+      if (publication.sender === 1)
+        check(
+          await docs[0].receiveSecurityFrame(publication.data),
+          'the controller accepts frames re-signed for it at the renewal',
+        );
+    const fromController = pending.filter((publication) => publication.sender === 0);
+    check(fromController.length === 1, 'one publication reaches the close fixture');
+    const beforeHandlerClose = fromController[0];
     let closing: Promise<void> | undefined;
     let closedContentStillReadable = false;
     let notificationsAfterClose = 0;

@@ -14,6 +14,7 @@ import {
 } from '../../core/src/coordinated-document.js';
 import { bytesToHex } from '../../core/src/internal/hex.js';
 import { splitDocumentPublication } from '../../core/src/document-security-wire.js';
+import { isDocumentRedeliveryFrame } from '../../core/src/document-redelivery-wire.js';
 
 jest.mock('@helia/unixfs', () => ({ unixfs: () => ({}) }));
 
@@ -55,10 +56,11 @@ async function rotate(
   return { delivery, record, controller };
 }
 
-async function setup(keys: string[], { catchUp = false } = {}) {
+async function setup(keys: string[], { catchUp = false, peers = false } = {}) {
   const g: any = await coordinatedGroupFixture(crdt as any, serializer as any, {
     members: 2,
     catchUp,
+    peers,
   });
   await g.addMember(1);
   await g.open(0);
@@ -866,8 +868,10 @@ test('T8: a restricted writer re-signs a large offline backlog after a restart w
   }
 }, 180_000);
 
-test('refuses an offline edit whose paths no checkpoint could carry exactly, and resumes after delivery', async () => {
-  const { g, online } = await setup([]);
+test('refuses an offline edit whose paths no checkpoint could carry exactly, and resumes once the controller holds them', async () => {
+  const { g, online } = await setup([], { peers: true });
+  const frames = (g: any) =>
+    g.take().filter((publication: any) => !isDocumentRedeliveryFrame(publication.data));
   try {
     const wide = (prefix: string) => (draft: any) => {
       for (let key = 0; key < 1000; key++)
@@ -890,10 +894,22 @@ test('refuses an offline edit whose paths no checkpoint could carry exactly, and
     online();
     await g.doc(1).retrySecurityPublications();
     const errors: string[] = [];
-    await flush(g, errors);
+    for (const publication of frames(g))
+      errors.push(...(await g.deliver(publication, [0])));
     expect(errors).toEqual([]);
+    // The frames left the outbox, but their paths stay carried until the
+    // controller's request shows it holds them.
+    await expect(g.doc(1).change(wide('early_'))).rejects.toBeInstanceOf(
+      DocumentPublicationBacklogError,
+    );
+    g.take();
+    await g.doc(0).requestSecurityRedelivery();
+    for (const publication of g.take())
+      if (isDocumentRedeliveryFrame(publication.data)) g.dispatch(publication, 1);
+    await new Promise((resolve) => setTimeout(resolve, 500));
     await g.doc(1).change(wide('later_'));
-    await flush(g, errors);
+    for (const publication of frames(g))
+      errors.push(...(await g.deliver(publication, [0])));
     expect(errors).toEqual([]);
     expect(keys(g)).toHaveLength(14_000);
   } finally {
