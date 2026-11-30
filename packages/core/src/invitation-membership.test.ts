@@ -86,6 +86,90 @@ describe('invitation membership queue', () => {
     await expect(queue.run(async () => 'next')).resolves.toBe('next');
   });
 
+  test('runs a next operation after the running one, ahead of those waiting', async () => {
+    const queue = new InvitationMembershipQueue();
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+
+    const first = queue.run(async () => {
+      events.push('first:start');
+      firstStarted();
+      await firstGate;
+      events.push('first:end');
+    });
+    const waiting = [1, 2, 3].map((index) =>
+      queue.run(async () => {
+        events.push(`waiting:${index}`);
+      }),
+    );
+    await firstStartedPromise;
+    const next = queue.runNext(async () => {
+      events.push('next');
+      return 'next-result';
+    });
+    const failing = queue.runNext(async () => {
+      events.push('failing');
+      throw new Error('next failure');
+    });
+    releaseFirst();
+
+    await expect(next).resolves.toBe('next-result');
+    await expect(failing).rejects.toThrow('next failure');
+    await Promise.all([first, ...waiting]);
+    expect(events).toEqual([
+      'first:start',
+      'first:end',
+      'next',
+      'failing',
+      'waiting:1',
+      'waiting:2',
+      'waiting:3',
+    ]);
+    await expect(queue.runNext(async () => 'idle')).resolves.toBe('idle');
+  });
+
+  test('does not let next operations queued while others run starve the FIFO', async () => {
+    const queue = new InvitationMembershipQueue();
+    const events: string[] = [];
+    let chained = 0;
+    const chain = (): Promise<void> =>
+      queue.runNext(async () => {
+        events.push(`next:${chained}`);
+        if (++chained < 3) void chain();
+      });
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const first = queue.run(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+          firstStarted();
+        }),
+    );
+    const waiting = queue.run(async () => {
+      events.push('waiting');
+    });
+    await firstStartedPromise;
+    void chain();
+    releaseFirst();
+    await first;
+    await waiting;
+    await queue.run(async () => undefined);
+    await queue.run(async () => undefined);
+
+    expect(events).toEqual(['next:0', 'waiting', 'next:1', 'next:2']);
+  });
+
   test('holds captured bootstrap state until the final bundle releases', async () => {
     const queue = new InvitationMembershipQueue();
     const events: string[] = [];

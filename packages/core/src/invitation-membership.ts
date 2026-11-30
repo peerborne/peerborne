@@ -96,6 +96,7 @@ export function assertInitialInvitationMembershipTopology(
 /** @internal One non-poisoning FIFO for invitation-sensitive state writers. */
 export class InvitationMembershipQueue {
   private _tail: Promise<void> = Promise.resolve();
+  private readonly _next: Array<() => Promise<void>> = [];
   private _enqueued = 0;
 
   /** How many operations were queued, so the latest has this position. */
@@ -112,10 +113,30 @@ export class InvitationMembershipQueue {
     });
     await previous;
     try {
+      for (const next of this._next.splice(0)) await next();
       return await operation();
     } finally {
       release();
     }
+  }
+
+  /**
+   * Run `operation` exclusively as soon as the running operation finishes,
+   * ahead of the operations waiting for it. Operations queued this way while
+   * earlier ones run wait for the next slot, so they cannot starve the FIFO.
+   */
+  public runNext<T>(operation: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const drains = this._next.length === 0;
+      this._next.push(async () => {
+        try {
+          resolve(await operation());
+        } catch (error) {
+          reject(error);
+        }
+      });
+      if (drains) void this.run(async () => undefined);
+    });
   }
 }
 
