@@ -1,0 +1,70 @@
+{
+  "skippedRepros": {
+    "reader-only-change-after-writer-crash.json": "Fixed by #737",
+    "writer-held-concurrent-branch-after-crash.json": "Fixed by #737",
+    "variant-editor.json": "Fixed by #737",
+    "variant-reader-loads.json": "Fixed by #737",
+    "variant-reader-novalidators.json": "Fixed by #737",
+    "burst-editor-loads.json": "Fixed by #738",
+    "burst-editor-loads-b.json": "Fixed by #738",
+    "burst-editor-loads-nocompaction.json": "Fixed by #738",
+    "burst-editor-loads-nocompaction-small.json": "Fixed by #738",
+    "burst-editor-loads-noquorum.json": "Fixed by #738",
+    "burst-1123a.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-1123b-churn.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured"
+  },
+  "suites": {
+    "pr": {
+      "jobs": 4,
+      "caseTimeoutMs": 420000,
+      "seeds": [
+        {
+          "name": "automerge",
+          "seeds": "2,4,5,6,7,8,9,13,14,16,17,18,20,27,28"
+        },
+        {
+          "name": "yjs-two-devices",
+          "seeds": "1,3,4,7,8,11,14,15,17,18",
+          "options": { "adapter": "yjs", "devices": 2 }
+        }
+      ],
+      "repros": true
+    },
+    "nightly": {
+      "jobs": 3,
+      "caseTimeoutMs": 900000,
+      "seeds": [
+        { "name": "automerge", "seeds": "1..240" },
+        {
+          "name": "automerge-long-churn",
+          "seeds": "1001..1080",
+          "options": { "ops": 60, "churn": true }
+        },
+        {
+          "name": "yjs-two-devices",
+          "seeds": "1..160",
+          "options": { "adapter": "yjs", "devices": 2 }
+        },
+        {
+          "name": "yjs-two-devices-long-churn",
+          "seeds": "2001..2040",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2,
+            "ops": 50,
+            "churn": true
+          }
+        },
+        {
+          "name": "yjs",
+          "seeds": "3001..3040",
+          "options": { "adapter": "yjs" }
+        }
+      ],
+      "repros": true
+    }
+  }
+}
