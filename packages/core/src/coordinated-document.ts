@@ -1,5 +1,6 @@
 import {
   DocumentJournalCapacityError,
+  MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES,
   type DocumentJournalCarriedFrame,
   type DocumentReplayJournal,
   type DocumentReplayReceipt,
@@ -188,6 +189,12 @@ const MAX_OWN_FRAMES = 16 * MAX_DOCUMENT_PUBLICATION_FRAMES + 64;
 const MAX_OWN_BYTES = 32 * 1024 * 1024;
 /** Encoded recorded paths of unsent frames; past it a local edit fails as a backlog. */
 const MAX_CARRIED_PATH_BYTES = 4 * 1024 * 1024;
+/**
+ * Deltas a checkpoint carries: own frames still in the outbox and those that
+ * left it but that the controller has not shown it holds. Past this a local
+ * edit fails as a backlog until the controller acknowledges enough of them.
+ */
+const MAX_CARRIED_CHANGE_BYTES = 16 * 1024 * 1024;
 const WHOLE_DOCUMENT: DocumentWritePaths = Object.freeze([Object.freeze([])]);
 /**
  * A whole-document record comes from an inspection that could not finish.
@@ -251,6 +258,15 @@ function outboxHolds(
 ): boolean {
   return nonce !== undefined && queued.rowOf.has(bytesToHex(nonce));
 }
+
+// Nonce ids of own frames, computed once per frame.
+const ownFrameIds = new WeakMap<OwnFrame, string>();
+const ownFrameId = (frame: OwnFrame): string | undefined => {
+  if (!frame.nonce) return undefined;
+  let id = ownFrameIds.get(frame);
+  if (id === undefined) ownFrameIds.set(frame, (id = bytesToHex(frame.nonce)));
+  return id;
+};
 
 /** The index of the first of an author's frames, in sequence order, past `sequence`. */
 function ownFramesAfter(frames: readonly OwnFrame[], sequence: number): number {
@@ -423,11 +439,13 @@ const MAX_PUBLICATIONS = 16,
 
 /** Unsent changes fill the publication outbox; nothing was committed. */
 export class DocumentPublicationBacklogError extends DocumentJournalCapacityError {
-  constructor() {
+  constructor(waitingFor: 'peer' | 'controller' = 'peer') {
     super();
     this.name = 'DocumentPublicationBacklogError';
     this.message =
-      'Document outbox capacity is full of unsent encrypted changes (16 publications, 16 MiB); deliver them to a document peer before changing the document again';
+      waitingFor === 'peer'
+        ? 'Document outbox capacity is full of unsent encrypted changes (16 publications, 16 MiB); deliver them to a document peer before changing the document again'
+        : 'Document keeps as many encrypted changes as it can for the controller to acknowledge (16,385 frames, 16 MiB of deltas, 4 MiB of paths, counting the outbox); reach the controller before changing the document again';
   }
 }
 
@@ -797,13 +815,22 @@ export class CoordinatedDocument<
   private diverged = false;
   private resendQueue: OwnFrame[] = [];
   // Encoded paths of own frames still in the outbox, by frame nonce.
-  private readonly unsent = new Map<string, number>();
+  private readonly unsent = new Map<
+    string,
+    { readonly paths: number; readonly changes: number }
+  >();
   private unsentPathBytes = 0;
+  private unsentChangeBytes = 0;
   // Outbox frames handed to a topic peer in this session, and those that reached a member.
   private readonly dispatched = new Set<string>();
   private readonly delivered = new Set<string>();
   // This author's frames, through this sequence, that a member's signed request shows it holds.
   private confirmed?: { context: GroupSecurityDocumentContext; sequence: number };
+  // This author's frames, through this sequence, that the controller's signed request shows it holds.
+  private controllerHolds?: {
+    context: GroupSecurityDocumentContext;
+    sequence: number;
+  };
   // PeerIds a member's verified request named, with the member and the
   // context and authority head the request was bound to.
   private readonly memberPeers = new Map<
@@ -2286,6 +2313,7 @@ export class CoordinatedDocument<
         requesterId,
         { context, authorityHead: lease.headId },
         body.receipts,
+        contentRolePermits(requester.role, true),
       );
       const chosen = this.chooseRedelivery({ binding, lease }, requesterId, body);
       const aad = documentContentAAD(this.documentId, context, lease.headId);
@@ -4121,7 +4149,8 @@ export class CoordinatedDocument<
                 outbound = merged ? concatFrames(tail!.bytes, result) : result;
                 if (!merged && rows !== undefined && rows >= maxRows)
                   throw new DocumentPublicationBacklogError();
-                // A checkpoint must carry every unsent frame's exact paths.
+                // A checkpoint must carry every unsent frame's exact paths,
+                // and every frame the controller lacks.
                 if (
                   this.options.journal &&
                   !resend &&
@@ -4129,6 +4158,12 @@ export class CoordinatedDocument<
                     MAX_CARRIED_PATH_BYTES
                 )
                   throw new DocumentPublicationBacklogError();
+                if (!resend)
+                  this.assertControllerBacklog(
+                    captured,
+                    ownPaths!,
+                    changes.length,
+                  );
                 if (!this.options.journal) {
                   const queued = this.publications.reduce(
                     (sum, frame) => sum + frame.length,
@@ -4281,7 +4316,8 @@ export class CoordinatedDocument<
                 }
                 if (input === undefined) {
                   const nonce = documentFrameNonce(result);
-                  if (outbound) this.markUnsent(nonce, ownPaths!);
+                  if (outbound)
+                    this.markUnsent(nonce, ownPaths!, ownChanges!.length);
                   this.recordOwn({
                     context: captured,
                     order: resend?.order ?? ++this.ownOrder,
@@ -4372,7 +4408,7 @@ export class CoordinatedDocument<
       const retired: Array<NonNullable<typeof this.own>> = [];
       const restoreOwn = (frame: Omit<OwnFrame, 'order'>) => {
         if (queued && outboxHolds(queued, frame.nonce))
-          this.markUnsent(frame.nonce!, frame.paths);
+          this.markUnsent(frame.nonce!, frame.paths, frame.changes.length);
         const replaced = this.recordOwn({ ...frame, order: ++this.ownOrder });
         if (replaced) retired.push(replaced);
       };
@@ -4677,8 +4713,10 @@ export class CoordinatedDocument<
     own.frames.push(frame);
     own.bytes += ownFrameBytes(frame);
     while (own.frames.length > MAX_OWN_FRAMES || own.bytes > MAX_OWN_BYTES) {
+      const lacks = this.controllerLacks(own);
       const index = own.frames.findIndex(
-        (value) => !value.nonce || !this.unsent.has(bytesToHex(value.nonce)),
+        (value, at) =>
+          at < lacks && !this.unsent.has(ownFrameId(value) ?? ''),
       );
       if (index === -1) break;
       const [oldest] = own.frames.splice(index, 1);
@@ -4687,12 +4725,85 @@ export class CoordinatedDocument<
     return replaced;
   }
 
-  private markUnsent(nonce: Uint8Array, paths: DocumentWritePaths): void {
+  /** Whether this member controls `context`, so its own frames there are the controller's. */
+  private controlsContext(context: GroupSecurityDocumentContext): boolean {
+    const local = this.options.coordinator.localMemberId;
+    if (
+      documentContextsMatch(context, this.options.coordinator.documentContext)
+    ) {
+      try {
+        const member = this.authority(context).members.get(bytesToHex(local));
+        return member !== undefined && contentRolePermits(member.role, true);
+      } catch {
+        // The retired history below still names the controller.
+      }
+    }
+    const authority = this.options.authority;
+    const controller =
+      authority instanceof DocumentAuthorityLog
+        ? authority.controllerAtHead(context.controlHead)
+        : undefined;
+    return controller !== undefined && equalBytes(controller, local);
+  }
+
+  /**
+   * The index of the first of `own`'s frames that the controller of its
+   * context has not shown it holds. Only the controller is a checkpoint
+   * source, so these stay re-signable and servable whoever else holds them.
+   */
+  private controllerLacks(own: NonNullable<typeof this.own>): number {
+    // Without an outbox nothing is re-signed, so nothing is kept for it.
+    if (!this.options.persistPublications || this.controlsContext(own.context))
+      return own.frames.length;
+    const held =
+      this.controllerHolds &&
+      documentContextsMatch(this.controllerHolds.context, own.context)
+        ? this.controllerHolds.sequence
+        : 0;
+    return ownFramesAfter(own.frames, held);
+  }
+
+  /**
+   * Fail a local edit that a checkpoint could not carry beside the frames
+   * the controller lacks: those still in the outbox, waiting to be re-signed,
+   * or out of the outbox but not shown held by the controller.
+   */
+  private assertControllerBacklog(
+    context: GroupSecurityDocumentContext,
+    paths: DocumentWritePaths,
+    changes: number,
+  ): void {
+    const own = this.own;
+    let frames = this.unsent.size + this.resendQueue.length + 1,
+      bytes = this.unsentChangeBytes + changes,
+      pathBytes = this.unsentPathBytes + encodedPathBytes(paths);
+    if (own && documentContextsMatch(own.context, context))
+      for (let index = this.controllerLacks(own); index < own.frames.length; index++) {
+        const frame = own.frames[index];
+        if (this.unsent.has(ownFrameId(frame) ?? '')) continue;
+        frames++;
+        bytes += frame.changes.length;
+        pathBytes += encodedPathBytes(frame.paths);
+      }
+    if (
+      frames > MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES ||
+      bytes > MAX_CARRIED_CHANGE_BYTES ||
+      pathBytes > MAX_CARRIED_PATH_BYTES
+    )
+      throw new DocumentPublicationBacklogError('controller');
+  }
+
+  private markUnsent(
+    nonce: Uint8Array,
+    paths: DocumentWritePaths,
+    changes: number,
+  ): void {
     const id = bytesToHex(nonce);
     if (this.unsent.has(id)) return;
-    const bytes = encodedPathBytes(paths);
+    const bytes = { paths: encodedPathBytes(paths), changes };
     this.unsent.set(id, bytes);
-    this.unsentPathBytes += bytes;
+    this.unsentPathBytes += bytes.paths;
+    this.unsentChangeBytes += bytes.changes;
   }
 
   /** Forget the outbox frames a publication held but `kept` does not. */
@@ -4712,7 +4823,8 @@ export class CoordinatedDocument<
       const bytes = this.unsent.get(id);
       if (bytes === undefined) continue;
       this.unsent.delete(id);
-      this.unsentPathBytes -= bytes;
+      this.unsentPathBytes -= bytes.paths;
+      this.unsentChangeBytes -= bytes.changes;
     }
   }
 
@@ -4735,6 +4847,7 @@ export class CoordinatedDocument<
       authorityHead,
     }: { context: GroupSecurityDocumentContext; authorityHead: Uint8Array },
     receipts: readonly DocumentReplayReceipt[],
+    fromController: boolean,
   ): boolean {
     this.memberPeers.delete(peer);
     this.memberPeers.set(peer, {
@@ -4748,19 +4861,27 @@ export class CoordinatedDocument<
     const local = this.options.coordinator.localMemberId;
     const receipt = receipts.find((value) => equalBytes(value.memberId, local));
     const own = this.own;
-    if (
-      !receipt ||
-      !own ||
-      !documentContextsMatch(own.context, context) ||
-      (this.confirmed !== undefined &&
-        documentContextsMatch(this.confirmed.context, context) &&
-        this.confirmed.sequence >= receipt.sequence)
-    )
+    if (!receipt || !own || !documentContextsMatch(own.context, context))
       return false;
     const shown = ownFramesAfter(own.frames, receipt.sequence - 1);
     if (
       own.frames[shown]?.sequence !== receipt.sequence ||
       !equalBytes(own.frames[shown].hash, receipt.hash)
+    )
+      return false;
+    if (
+      fromController &&
+      !(
+        this.controllerHolds &&
+        documentContextsMatch(this.controllerHolds.context, context) &&
+        this.controllerHolds.sequence >= receipt.sequence
+      )
+    )
+      this.controllerHolds = { context, sequence: receipt.sequence };
+    if (
+      this.confirmed !== undefined &&
+      documentContextsMatch(this.confirmed.context, context) &&
+      this.confirmed.sequence >= receipt.sequence
     )
       return false;
     // Frames through an earlier confirmation in this context are marked already.
@@ -4806,20 +4927,18 @@ export class CoordinatedDocument<
       )
     )
       return undefined;
-    const authority = this.options.authority;
-    const controller =
-      authority instanceof DocumentAuthorityLog
-        ? authority.controllerAtHead(retired.context.controlHead)
-        : undefined;
-    const committed =
-      controller !== undefined &&
-      equalBytes(controller, this.options.coordinator.localMemberId);
+    const committed = this.controlsContext(retired.context);
+    const lacks = this.controllerLacks(retired);
     // A frame handed only to peers that never proved membership, such as a
-    // relay, stays in the outbox, so it is carried like an unsent one.
-    const carried = retired.frames.flatMap((frame) => {
+    // relay, stays in the outbox, so it is carried like an unsent one. One
+    // that other members hold but the controller has not shown it holds is
+    // carried too: without it no checkpoint could ever supply it.
+    const carried = retired.frames.flatMap((frame, index) => {
       const queuedFrame = outboxHolds(queued, frame.nonce);
       return queuedFrame ||
-        (!unsentOnly && !committed && frame.order > retired.remoteMark)
+        (!unsentOnly &&
+          (index >= lacks ||
+            (!committed && frame.order > retired.remoteMark)))
         ? [
             {
               ...frame,
@@ -4894,7 +5013,12 @@ export class CoordinatedDocument<
     if (!this.options.persistPublications) return [];
     const queued = await this.queuedFrames();
     const frames = new Map<string, OwnFrame>();
-    for (const frame of [...(this.own?.frames ?? []), ...this.resendQueue])
+    const own = this.own;
+    const lacks = own ? this.controllerLacks(own) : 0;
+    for (const [index, frame] of (own?.frames ?? []).entries())
+      if (frame.nonce && (index >= lacks || outboxHolds(queued, frame.nonce)))
+        frames.set(bytesToHex(frame.nonce), frame);
+    for (const frame of this.resendQueue)
       if (outboxHolds(queued, frame.nonce))
         frames.set(bytesToHex(frame.nonce!), frame);
     const carried = [...frames.values()]
