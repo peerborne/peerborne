@@ -97,7 +97,7 @@ describe('Compaction trigger logic', () => {
 });
 
 describe('Snapshot sign payload construction', () => {
-  const DOMAIN = 'peerborne/snapshot-signature/v2\0';
+  const DOMAIN = 'peerborne/snapshot-signature/v3\0';
   const PATH = '/docs/alpha';
   const build = (
     stateBytes: Uint8Array,
@@ -105,6 +105,7 @@ describe('Snapshot sign payload construction', () => {
     timestamp: number,
     compactedCount: number,
     documentPath = PATH,
+    includes?: readonly string[],
   ) =>
     buildSnapshotSignaturePayload(
       documentPath,
@@ -112,7 +113,10 @@ describe('Snapshot sign payload construction', () => {
       lastChangeNodeCID,
       timestamp,
       compactedCount,
+      includes,
     );
+  const ID_A = 'ab'.repeat(32);
+  const ID_B = '0f'.repeat(32);
 
   test('produces deterministic output for same inputs', () => {
     const state = new Uint8Array([1, 2, 3]);
@@ -130,9 +134,73 @@ describe('Snapshot sign payload construction', () => {
       0, 0, 0, 1, 2, 3, 4, 5,
       0, 0, 0, 9,
       0, 0, 0, 3, ...encoder.encode('cid'),
+      0, 0, 0, 0,
       0, 0, 0, 2, 7, 8,
     ]);
     expect(payload).toEqual(expected);
+  });
+
+  test('encodes included snapshot identities as raw digests in order', () => {
+    const payload = build(new Uint8Array([7]), 'cid', 1, 9, PATH, [
+      ID_A,
+      ID_B,
+    ]);
+    const tail = payload.subarray(payload.length - (4 + 64 + 4 + 1));
+    expect(tail).toEqual(
+      new Uint8Array([
+        0, 0, 0, 2,
+        ...new Array(32).fill(0xab),
+        ...new Array(32).fill(0x0f),
+        0, 0, 0, 1, 7,
+      ]),
+    );
+    expect(build(new Uint8Array([7]), 'cid', 1, 9, PATH, [])).toEqual(
+      build(new Uint8Array([7]), 'cid', 1, 9),
+    );
+  });
+
+  test('binds the included snapshots and their order', () => {
+    const state = new Uint8Array([1]);
+    const payloads = [
+      build(state, 'cid', 1, 1, PATH, []),
+      build(state, 'cid', 1, 1, PATH, [ID_A]),
+      build(state, 'cid', 1, 1, PATH, [ID_A, ID_B]),
+      build(state, 'cid', 1, 1, PATH, [ID_B, ID_A]),
+    ];
+    for (let i = 0; i < payloads.length; i++)
+      for (let j = i + 1; j < payloads.length; j++)
+        expect(payloads[i]).not.toEqual(payloads[j]);
+  });
+
+  test.each([
+    ['a non-array', 'ab' as unknown as string[]],
+    ['an uppercase identity', ['AB'.repeat(32)]],
+    ['a short identity', ['ab'.repeat(31)]],
+    ['a long identity', ['ab'.repeat(33)]],
+    ['a non-hex identity', ['zz'.repeat(32)]],
+    ['a non-string identity', [7 as unknown as string]],
+    ['a repeated identity', ['ab'.repeat(32), 'ab'.repeat(32)]],
+    [
+      'more than 32 identities',
+      Array.from({ length: 33 }, (_, i) => i.toString(16).padStart(64, '0')),
+    ],
+  ])('rejects %s in includes', (_name, includes) => {
+    expect(() =>
+      build(new Uint8Array([1]), 'cid', 1, 1, PATH, includes),
+    ).toThrow('Invalid snapshot includes');
+  });
+
+  test('accepts 32 included identities', () => {
+    expect(() =>
+      build(
+        new Uint8Array([1]),
+        'cid',
+        1,
+        1,
+        PATH,
+        Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(64, '0')),
+      ),
+    ).not.toThrow();
   });
 
   test('different inputs produce different payloads', () => {
@@ -237,8 +305,9 @@ describe('Snapshot sign payload construction', () => {
 
 describe('Snapshot tie-breaking', () => {
   /**
-   * Mirrors the snapshot selection logic in PeerborneDocument.sync().
-   * Returns true if `incoming` should replace `current`.
+   * Mirrors the order a replica that cannot merge snapshots uses to pick
+   * between two that do not include each other. Returns true if `incoming`
+   * should replace `current`.
    */
   function shouldReplace(
     current: CRDTSnapshotNode<Uint8Array> | undefined,

@@ -659,6 +659,7 @@ describe('snapshot-bearing invitation sync', () => {
       _documentChangeCount: 0,
       _fireOrDeferRemoteUpdateHandlers: jest.fn(async () => undefined),
       _isSigningEnabled: () => false,
+      _changesSerializer: { serializeChanges: (value: unknown) => value },
       _crdtProvider: { remoteChange: (_doc: unknown, state: unknown) => state },
       _collectACLFromTree: () => ({ aclEntries: [], changes: [] }),
       _applyCollectedACL: () => undefined,
@@ -684,7 +685,7 @@ describe('snapshot-bearing invitation sync', () => {
           document._hashes,
           () => document._syncValidatedProtocolMessage(message, context),
           phase,
-          { isSnapshotApplied: () => document._isLatestSnapshotFrom(message) },
+          { isSnapshotApplied: () => document._holdsSnapshotFrom(message) },
         ),
       ).resolves.toBe(true);
       expect(document._latestSnapshot).not.toBe(message.snapshot);
@@ -693,12 +694,14 @@ describe('snapshot-bearing invitation sync', () => {
     },
   );
 
-  test('requires history below a snapshot that was not applied', async () => {
-    const document = snapshotDocument({
-      lastChangeNodeCID: 'newer-cid',
-      compactedCount: 20,
+  test('requires history below a snapshot whose signature does not verify', async () => {
+    const document = snapshotDocument();
+    Object.assign(document, {
+      _isSigningEnabled: () => true,
+      _verifySnapshotSignature: jest.fn(async () => false),
     });
     const message = snapshotMessage('invitation-bootstrap-v1');
+    message.signature = 'AAAA';
 
     await expect(
       syncInvitationMessageCompletely(
@@ -710,10 +713,10 @@ describe('snapshot-bearing invitation sync', () => {
             'invitation-bootstrap-v1',
           ),
         'bootstrap',
-        { isSnapshotApplied: () => document._isLatestSnapshotFrom(message) },
+        { isSnapshotApplied: () => document._holdsSnapshotFrom(message) },
       ),
     ).rejects.toThrow(/advertised CIDs were not installed/);
-    expect(document._isLatestSnapshotFrom(message)).toBe(false);
+    expect(document._holdsSnapshotFrom(message)).toBe(false);
   });
 
   test('installs a snapshot-bearing bootstrap on the reserved invitation candidate', async () => {
@@ -755,7 +758,7 @@ describe('snapshot-bearing invitation sync', () => {
 
     await expect(document.sync(message)).resolves.toBe(true);
     expect(document._latestSnapshot?.lastChangeNodeCID).toBe('boundary-cid');
-    expect(document._isLatestSnapshotFrom(message)).toBe(false);
+    expect(document._holdsSnapshotFrom(message)).toBe(false);
   });
 
   test('notifies subscribers when the response root is the applied snapshot boundary', async () => {
@@ -818,7 +821,7 @@ describe('snapshot-bearing invitation sync', () => {
 
       expect(document._verifySnapshotSignature).toHaveBeenCalledTimes(1);
       expect(boundarySeenByChangeSync).toBe(false);
-      expect(document._isLatestSnapshotFrom(message)).toBe(expectedApplied);
+      expect(document._holdsSnapshotFrom(message)).toBe(expectedApplied);
       expect(document._document).toEqual(
         expectedApplied ? message.snapshot.state : undefined,
       );
@@ -869,7 +872,7 @@ describe('snapshot-bearing invitation sync', () => {
         ),
       ).resolves.toBe(true);
 
-      expect(document._isLatestSnapshotFrom(message)).toBe(true);
+      expect(document._holdsSnapshotFrom(message)).toBe(true);
       expect(document._documentChangeCount).toBe(12);
       expect(document._changesSinceSnapshot).toBe(2);
     },
