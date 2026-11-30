@@ -69,8 +69,8 @@ async function eventually(
  * delivered only where a test sends them, so a member that is never sent
  * anything is offline.
  */
-async function group(members = 3) {
-  const g = await coordinatedGroupFixture(testCRDT, testChanges, {
+async function group(members = 3, crdt = testCRDT) {
+  const g = await coordinatedGroupFixture(crdt, testChanges, {
     members,
     peers: true,
   });
@@ -223,18 +223,32 @@ describe('frames the controller has not shown it holds', () => {
   }, 180_000);
 
   test('stop local edits at their bound until the controller shows it holds them', async () => {
-    const { g, ask } = await group();
+    // The test CRDT caps one remote change at 1,000 values; these edits are
+    // close to the 512 KiB delta bound, so few of them fill the 16 MiB budget.
+    const wideCRDT: typeof testCRDT = {
+      ...testCRDT,
+      createDocumentSession(initial) {
+        const session = testCRDT.createDocumentSession!(initial);
+        return Object.assign(session, {
+          prepareRemote: (changes: number[]) => ({
+            ...session.prepareSnapshot!([...session.document, ...changes]),
+            changes,
+          }),
+        });
+      },
+    };
+    const { g, ask } = await group(3, wideCRDT);
     try {
       const large =
         (offset: number) =>
         (document: number[]): void => {
-          for (let index = 0; index < 1_000; index++)
-            document.push(1e15 + offset * 1_000 + index);
+          for (let index = 0; index < 28_000; index++)
+            document.push(1e15 + offset * 28_000 + index);
         };
       // Every handoff counts as delivery here, so the outbox stays empty.
       let accepted = 0,
         failure: unknown;
-      for (let round = 0; round < 1_200 && failure === undefined; round++) {
+      for (let round = 0; round < 60 && failure === undefined; round++) {
         try {
           await g.doc(1).change(large(round));
           accepted++;
@@ -245,7 +259,9 @@ describe('frames the controller has not shown it holds', () => {
       expect(failure).toBeInstanceOf(DocumentPublicationBacklogError);
       expect((failure as Error).message).toMatch(/controller/);
       expect(await rows(g.doc(1))).toEqual([]);
-      expect(accepted).toBeGreaterThan(900);
+      // About 476 KB each: 16 MiB holds 35, less the frames kept from setup.
+      expect(accepted).toBeGreaterThanOrEqual(30);
+      expect(accepted).toBeLessThanOrEqual(36);
       for (const publication of g.take())
         if (publication.sender === 1 && !isRequest(publication))
           await g.deliver(publication, [0]);
@@ -254,5 +270,5 @@ describe('frames the controller has not shown it holds', () => {
     } finally {
       await g.close();
     }
-  }, 180_000);
+  }, 120_000);
 });
