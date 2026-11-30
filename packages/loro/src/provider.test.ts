@@ -37,6 +37,45 @@ describe('experimental Loro provider', () => {
     expect(restored.toJSON()).toEqual(alice.toJSON());
   });
 
+  test('returns what a document added after a snapshot it holds', () => {
+    const provider = new LoroProvider();
+    const doc = provider.newDocument();
+    provider.localChange(doc, 'base', (document) => {
+      document.getText('body').insert(0, 'hello world');
+    });
+    const snapshot = provider.getSnapshot(doc);
+    provider.localChange(doc, 'later', (document) => {
+      document.getText('body').delete(0, 6);
+      document.getMap('meta').set('later', true);
+    });
+    const since = provider.getChangesSinceSnapshot(doc, snapshot)!;
+    expect(since.byteLength).toBeLessThan(snapshot.byteLength);
+    const restored = provider.remoteChange(
+      provider.applySnapshot(provider.newDocument(), snapshot),
+      since,
+    );
+    expect(restored.toJSON()).toEqual(doc.toJSON());
+    expect(restored.oplogVersion().compare(doc.oplogVersion())).toBe(0);
+    const current = provider.getChangesSinceSnapshot(
+      doc,
+      provider.getSnapshot(doc),
+    )!;
+    expect(provider.remoteChange(restored, current).toJSON()).toEqual(
+      doc.toJSON(),
+    );
+
+    const other = provider.newDocument();
+    provider.localChange(other, 'other', (document) => {
+      document.getText('body').insert(0, 'unrelated');
+    });
+    expect(
+      provider.getChangesSinceSnapshot(doc, provider.getSnapshot(other)),
+    ).toBe(undefined);
+    expect(
+      provider.getChangesSinceSnapshot(doc, provider.getHistory(doc)),
+    ).toBe(undefined);
+  });
+
   test('buffers out-of-order dependencies and tolerates replayed updates', () => {
     const provider = new LoroProvider();
     const source = provider.newDocument();
