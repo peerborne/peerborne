@@ -4,13 +4,17 @@ import { createHeliaLight } from 'helia';
 import { MemoryBlockstore } from 'blockstore-core/memory';
 import { MemoryDatastore } from 'datastore-core/memory';
 import {
+  LOAD_SECURITY_STATE_VERSION,
   Peerborne,
   SubtleCrypto,
   createCRDTActorNonce,
   crdtActorRegistrationPayload,
   crdtChangeAuthorPayload,
   deriveCRDTActorDigest,
+  documentLoadV4,
   encodeCRDTChangeAuthor,
+  securityAdvertiseV1,
+  snapshotLoadV4,
 } from '@peerborne/core';
 import {
   AutomergeProvider,
@@ -315,4 +319,102 @@ export async function receiveEncrypted(fixture, bytes) {
   const raw = await fixture.document._decryptGossipFrame(bytes);
   if (raw === undefined) return false;
   return fixture.document.sync(fixture.serializer.deserializeSyncMessage(raw));
+}
+
+const loadCommitments = () => ({
+  version: LOAD_SECURITY_STATE_VERSION,
+  controlHead: new Uint8Array(32).fill(1),
+  groupId: 'fixture-loads',
+  epoch: 0n,
+  treeHash: new Uint8Array(32).fill(2),
+  confirmedTranscriptHash: new Uint8Array(32).fill(3),
+});
+
+const loadHandlers = {
+  [securityAdvertiseV1]: 'handleSecurityAdvertiseRequestData',
+  [documentLoadV4]: 'handleLoadRequestData',
+  [snapshotLoadV4]: 'handleSnapshotLoadRequestData',
+};
+
+/**
+ * Connect `loader` to `responders` for authenticated loads with the default
+ * quorum. Each dial reaches the responder's own request handler with the
+ * bytes the loader sent, and a block the loader lacks is read from a
+ * responder that stores it, as Bitswap would.
+ */
+export function linkLoads(loader, ...responders) {
+  for (const fixture of [loader, ...responders]) {
+    fixture.document.swarm._loadTrustPolicy = Object.freeze({
+      resolveLoadSecurityCommitments: loadCommitments,
+    });
+    fixture.document.swarm._config = {
+      ...fixture.document.swarm._config,
+      loadQuorumEnabled: true,
+    };
+  }
+  const peerOf = (fixture) => fixture.helia.libp2p.peerId.toString();
+  const addresses = new Map(
+    responders.map((responder) => [
+      responder,
+      { toString: () => `/memory/0/p2p/${peerOf(responder)}` },
+    ]),
+  );
+  const blockstore = loader.document.swarm.heliaNode.blockstore;
+  const get = blockstore.get.bind(blockstore);
+  blockstore.get = async function* (cid, options) {
+    if (!(await blockstore.has(cid)))
+      for (const responder of responders)
+        if (await responder.blockstore.has(cid)) {
+          yield* responder.blockstore.get(cid, options);
+          return;
+        }
+    yield* get(cid, options);
+  };
+  Object.assign(loader.helia.libp2p, {
+    getConnections: () =>
+      responders.map((responder) => ({
+        status: 'open',
+        direction: 'outbound',
+        remotePeer: { toString: () => peerOf(responder) },
+        remoteAddr: addresses.get(responder),
+      })),
+    async dialProtocol(address, [protocol]) {
+      const responder = responders.find(
+        (candidate) => addresses.get(candidate) === address,
+      );
+      if (responder === undefined) throw new Error('No such peer');
+      const sent = [];
+      let closed;
+      const done = new Promise((resolve) => {
+        closed = resolve;
+      });
+      return {
+        send: (chunk) => {
+          sent.push(new Uint8Array(chunk));
+          return true;
+        },
+        onDrain: async () => {},
+        close: async () => closed(),
+        closeRead: async () => {},
+        abort: () => closed(),
+        async *[Symbol.asyncIterator]() {
+          await done;
+          const request =
+            responder.document._loadMessageSerializer.deserializeLoadRequest(
+              Buffer.concat(sent),
+            );
+          const response = [];
+          await responder.document[loadHandlers[protocol]](request, {
+            send: (chunk) => {
+              response.push(new Uint8Array(chunk));
+              return true;
+            },
+            onDrain: async () => {},
+            close: async () => {},
+          });
+          if (response.length > 0) yield Buffer.concat(response);
+        },
+      };
+    },
+  });
 }

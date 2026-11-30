@@ -50,6 +50,7 @@ function state(
     recentTips: [['cid-root', 'document']],
     ownBlocks: [],
     gcCandidates: [],
+    snapshotCovered: [],
     documentChangeCount: 1,
     changesSinceSnapshot: 1,
     historyVisibility: 'full_history',
@@ -70,6 +71,7 @@ describe('document checkpoint state', () => {
       recentTips: [['cid-1', 'document']],
       ownBlocks: cids(GC_CANDIDATE_LIMIT, 'cid-pruned-'),
       gcCandidates: cids(GC_CANDIDATE_LIMIT, 'cid-pruned-'),
+      snapshotCovered: cids(LIMIT),
     });
     expect(decodeCheckpointState(encodeCheckpointState(value))).toEqual(value);
   });
@@ -143,6 +145,31 @@ describe('document checkpoint state', () => {
     [
       'no garbage collection candidates',
       { gcCandidates: undefined },
+      /Invalid document checkpoint/,
+    ],
+    [
+      'snapshot coverage of a change it does not know',
+      { snapshotCovered: ['cid-forgotten'] },
+      /snapshot coverage/,
+    ],
+    [
+      'duplicate snapshot coverage',
+      { snapshotCovered: ['cid-root', 'cid-root'] },
+      /snapshot coverage/,
+    ],
+    [
+      'non-canonical snapshot coverage',
+      { snapshotCovered: ['cid-NotCanonical'] },
+      /Invalid checkpoint CID/,
+    ],
+    [
+      'snapshot coverage that is not a CID string',
+      { snapshotCovered: [7] as unknown as string[] },
+      /Invalid checkpoint CID/,
+    ],
+    [
+      'no snapshot coverage',
+      { snapshotCovered: undefined },
       /Invalid document checkpoint/,
     ],
   ])('refuses to encode a state with %s', (_name, overrides, error) => {
