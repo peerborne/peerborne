@@ -881,7 +881,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@libp2p/gossipsub@npm:^17.2.2":
+"@libp2p/gossipsub@npm:17.2.2":
   version: 17.2.2
   resolution: "@libp2p/gossipsub@npm:17.2.2"
   dependencies:
@@ -900,6 +900,28 @@ __metadata:
     uint8arraylist: "npm:^3.0.2"
     uint8arrays: "npm:^6.1.1"
   checksum: 10/c2631037e2330f38fae3368a90278a450cf2befd41f9494f6770d8a9c46e83d6e09d19121163f3471207dc6dcbc4551870a29c34c514f887381d092775fea76d
+  languageName: node
+  linkType: hard
+
+"@libp2p/gossipsub@patch:@libp2p/gossipsub@npm%3A17.2.2#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.2-41fd37b576.patch":
+  version: 17.2.2
+  resolution: "@libp2p/gossipsub@patch:@libp2p/gossipsub@npm%3A17.2.2#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.2-41fd37b576.patch::version=17.2.2&hash=addabb"
+  dependencies:
+    "@libp2p/crypto": "npm:^5.2.0"
+    "@libp2p/interface": "npm:^3.4.0"
+    "@libp2p/interface-internal": "npm:^3.2.3"
+    "@libp2p/peer-id": "npm:^6.0.18"
+    "@libp2p/utils": "npm:^7.4.6"
+    "@multiformats/multiaddr": "npm:^13.0.3"
+    denque: "npm:^2.1.0"
+    it-length-prefixed: "npm:^11.0.1"
+    it-pipe: "npm:^3.0.1"
+    it-pushable: "npm:^3.2.3"
+    multiformats: "npm:^14.0.0"
+    protons-runtime: "npm:^7.0.0"
+    uint8arraylist: "npm:^3.0.2"
+    uint8arrays: "npm:^6.1.1"
+  checksum: 10/2b91495a47a972571c6e7f31d65c7e191b68568ed45aaaba240043e3ecefb88bc1407e1843c0c3ffa7ee0c571d91f1221d6cb36ff4e18681d29f318acedb4179
   languageName: node
   linkType: hard
 

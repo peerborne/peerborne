@@ -150,15 +150,21 @@ half:
 - **The retained tree** is compacted once the change frame that carried it
   passes 1.75 MiB: the writer snapshots and keeps only its newest changes, up
   to 512 KiB of payload, and a depth-bound compaction keeps no more than that
-  either. A writer that adopts a published change frame prunes the same tree
+  either. A concurrent change carried inline past that budget is pruned too,
+  and the snapshot covers it. A tree that still serializes past 1.75 MiB, as
+  when large membership changes are kept beside it, keeps only the newest
+  change. A writer that adopts a published change frame prunes the same tree
   the same way. A `requestSync()` reply does not trigger this, since it can
   carry a snapshot the author never published. Retained trees then match, but
   load digests can still differ, because each writer signs its own snapshot.
   A reader keeps the larger tree, as with depth-bound compaction. A peer that
   missed the pruned changes recovers them through
   [automatic catch-up](#automatic-catch-up).
-- **A membership change** is never refused for retained size: if its frame
-  would not fit, the tree is compacted first and the change published again.
+- **No change within its own limit** is refused for retained size: if its
+  frame would not fit, as after adopting a `requestSync()` reply, the tree is
+  compacted first and the change published again. A document change that
+  then fails, for example because it cannot be signed, retires the instance,
+  because the snapshot already holds the edit.
 
 A `requestSync()` reply that does not fit GossipSub, usually because of its
 snapshot, is not sent and does not use up the request or the response rate

@@ -594,7 +594,7 @@ the author's latest frame instead of the last one that fit; the requester
 holds it, so it asks again as the gap closes. Other members wait in roster
 order, 200 ms apart (at most 1.6 s), and skip frames another member or they
 themselves resent in the meantime. Each replica answers a member at most once
-every 2 s. One answer is at most 64 frames and 4 MiB, and all answers share a
+every 2 s. One answer is at most 64 frames and 1 MiB, and all answers share a
 budget of 64 frames, refilled at 32 per second. Resent frames are ordinary
 frames: receivers admit them through the full path, and duplicates are
 no-ops. A requester further behind than the retained 64 frames per author,

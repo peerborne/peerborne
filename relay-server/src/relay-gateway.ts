@@ -143,6 +143,7 @@ export async function startRelayGateway(config: GatewayConfig) {
     }
     const upstream = connect({ host: '127.0.0.1', port: config.relayPort })
     let closed = false
+    const meters: Transform[] = []
     const close = () => {
       if (closed) return
       closed = true
@@ -151,6 +152,7 @@ export async function startRelayGateway(config: GatewayConfig) {
       limiter.release(session)
       client.destroy()
       upstream.destroy()
+      for (const transform of meters) transform.destroy()
     }
     const expiry = setTimeout(close, config.limits.sessionMs)
     expiry.unref()
@@ -163,16 +165,27 @@ export async function startRelayGateway(config: GatewayConfig) {
     upstream.once('close', close)
 
     const meter = () => {
+      let held: NodeJS.Timeout | undefined
       const transform = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
-          if (limiter.consume(session, chunk.length)) callback(null, chunk)
-          else {
+          const delayMs = limiter.consume(session, chunk.length)
+          if (delayMs === undefined) {
             if (limiter.budgetExhausted) warnBudgetExhausted()
             callback(new Error('Relay traffic limit reached'))
+          } else if (delayMs > 0) {
+            // Holding the chunk pauses its sender through backpressure.
+            held = setTimeout(() => callback(null, chunk), delayMs)
+          } else {
+            callback(null, chunk)
           }
+        },
+        destroy(error, callback) {
+          clearTimeout(held)
+          callback(error)
         },
       })
       transform.on('error', close)
+      meters.push(transform)
       return transform
     }
     upstream.once('connect', () => {

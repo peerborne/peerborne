@@ -25,6 +25,7 @@
     "uint8arraylist": "^3.0.2"
   },
   "resolutions": {
+    "@libp2p/gossipsub": "patch:@libp2p/gossipsub@npm%3A17.2.2#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.2-41fd37b576.patch",
     "glob": "14.0.6",
     "minimatch": "11.0.9",
     "uint8arraylist": "^3.0.2",

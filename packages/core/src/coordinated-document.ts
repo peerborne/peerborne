@@ -531,7 +531,7 @@ interface RetainedFrame {
 }
 
 const REDELIVERY_RESPONSE_FRAMES = 64;
-const REDELIVERY_RESPONSE_BYTES = 4 * 1024 * 1024;
+const REDELIVERY_RESPONSE_BYTES = MAX_DOCUMENT_SECURITY_FRAME_BYTES;
 /** Above a sealed frame's size beyond its delta: binding, signature, tag and framing. */
 const RESEALED_FRAME_OVERHEAD = 4096;
 const REDELIVERY_REQUESTER_INTERVAL_MS = 2_000;
