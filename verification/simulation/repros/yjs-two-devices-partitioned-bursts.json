@@ -1,0 +1,53 @@
+{
+  "seed": 9104,
+  "config": {
+    "adapter": "yjs",
+    "founderDevices": 2,
+    "compactionMode": "off",
+    "gc": false,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 4,
+    "snapshotInterval": 6,
+    "churn": false,
+    "late": false
+  },
+  "ops": [
+    {
+      "op": "partition",
+      "groups": [["F"], ["F2"]]
+    },
+    {
+      "op": "edit",
+      "replica": "F2",
+      "key": "e_F2_b0",
+      "size": 900000,
+      "seed": 10
+    },
+    {
+      "op": "edit",
+      "replica": "F2",
+      "key": "e_F2_b1",
+      "size": 900000,
+      "seed": 11
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_b0",
+      "size": 900000,
+      "seed": 20
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_b1",
+      "size": 900000,
+      "seed": 21
+    },
+    {
+      "op": "heal"
+    }
+  ]
+}

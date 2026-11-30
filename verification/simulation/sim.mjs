@@ -762,6 +762,13 @@ export class Simulation {
       rendezvous: [String(founder.libp2p.addr)],
       beforeAcceptance: async () => {
         await founder.persist('plaintext');
+        if (this.schedule.config.editDuringAcceptance)
+          void this.edit({
+            replica: 'F',
+            key: `e_F_accept_${index}`,
+            size: 0,
+            seed: index,
+          }).catch(() => {});
       },
     });
     collaborator.pendingOffer = offer;

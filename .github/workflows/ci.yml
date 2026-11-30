@@ -242,7 +242,7 @@ jobs:
   convergence-simulation:
     name: Convergence simulation
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -259,7 +259,7 @@ jobs:
       - name: Build workspace packages
         run: yarn build
       - name: Run seeded schedules and regression repros
-        timeout-minutes: 18
+        timeout-minutes: 15
         run: node verification/simulation/run.mjs --suite pr --artifacts verification/results/simulation/pr
       - name: Upload failing schedules and logs
         if: failure()
