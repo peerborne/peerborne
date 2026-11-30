@@ -19,8 +19,10 @@ import {
   decodeChange as decodeAutomergeChange,
   encodeChange as encodeAutomergeChange,
   from as automergeFrom,
+  getActorId as getAutomergeActorId,
   getAllChanges as getAllAutomergeChanges,
   getChanges as getAutomergeChanges,
+  getHeads as getAutomergeHeads,
   init as automergeInit,
   merge as automergeMerge,
 } from '@automerge/automerge';
@@ -262,6 +264,117 @@ describe('AutomergeProvider', () => {
     expect(provider.hasIntegrated(replica, dependency)).toBe(true);
     expect(provider.hasIntegrated(replica, dependent)).toBe(true);
     expect({ ...replica }).toEqual({ title: 'base', count: 2 });
+  });
+
+  describe('remoteChangeBatch()', () => {
+    const provider = new AutomergeProvider<{ list: number[] }>();
+    const edits = (count: number) => {
+      const [base, baseChanges] = provider.localChange(
+        provider.newDocument(),
+        '',
+        (d) => {
+          d.list = [];
+        },
+      );
+      let document = base;
+      const frames: BinaryChange[][] = [];
+      for (let index = 0; index < count; index++) {
+        const [next, changes] = provider.localChange(document, '', (d) => {
+          d.list.push(index);
+        });
+        frames.push(changes);
+        document = next;
+      }
+      return { baseChanges, frames, final: document };
+    };
+    const replicaOf = (changes: BinaryChange[]) =>
+      provider.remoteChange(automergeInit({ actor: 'ab'.repeat(16) }), changes);
+
+    test('equals applying each frame in turn and leaves its input usable', () => {
+      const { baseChanges, frames, final } = edits(4);
+      const replica = replicaOf(baseChanges);
+      const before = JSON.stringify(replica);
+      const [batched, count] = provider.remoteChangeBatch(
+        replica,
+        frames.map((changes) => [changes]),
+      )!;
+      expect(count).toBe(4);
+      expect({ ...batched }).toEqual({ ...final });
+      expect(getAutomergeHeads(batched).sort()).toEqual(
+        getAutomergeHeads(final).sort(),
+      );
+      expect(getAutomergeActorId(batched)).toBe(getAutomergeActorId(replica));
+      expect(JSON.stringify(replica)).toBe(before);
+      const [later] = provider.localChange(replica, '', (d) => {
+        d.list.push(9);
+      });
+      expect({ ...later }.list).toEqual([9]);
+    });
+
+    test('copies a document under its actor for a frame without changes', () => {
+      const { baseChanges } = edits(1);
+      const replica = replicaOf(baseChanges);
+      const [copy, count] = provider.remoteChangeBatch(replica, [[]])!;
+      expect(count).toBe(1);
+      expect(copy).not.toBe(replica);
+      expect({ ...copy }).toEqual({ ...replica });
+      expect(getAutomergeActorId(copy)).toBe(getAutomergeActorId(replica));
+      const [later] = provider.localChange(replica, '', (d) => {
+        d.list.push(1);
+      });
+      expect({ ...later }.list).toEqual([1]);
+    });
+
+    test('stops before a frame that would wait for a later frame', () => {
+      const { baseChanges, frames } = edits(4);
+      const replica = replicaOf(baseChanges);
+      const [batched, count] = provider.remoteChangeBatch(replica, [
+        [frames[0]!],
+        [frames[2]!],
+        [frames[1]!],
+      ])!;
+      expect(count).toBe(1);
+      expect({ ...batched }).toEqual({ list: [0] });
+      expect(provider.remoteChangeBatch(replica, [[frames[1]!]])).toBe(
+        undefined,
+      );
+    });
+
+    test('stops before a frame that would release a buffered change', () => {
+      const { baseChanges, frames } = edits(3);
+      const buffered = provider.remoteChange(replicaOf(baseChanges), [
+        ...frames[0]!,
+        ...frames[2]!,
+      ]);
+      expect(provider.hasIntegrated(buffered, frames[2]!)).toBe(false);
+      const unrelated = automergeChange(
+        automergeInit({ actor: 'cd'.repeat(16) }),
+        (d: any) => {
+          d.other = 1;
+        },
+      );
+      const [, count] = provider.remoteChangeBatch(buffered, [
+        [getAllAutomergeChanges(unrelated)],
+        [frames[1]!],
+      ])!;
+      expect(count).toBe(1);
+      expect(provider.hasIntegrated(buffered, frames[2]!)).toBe(false);
+    });
+
+    test('stops before a frame that does not decode', () => {
+      const { baseChanges, frames } = edits(2);
+      const replica = replicaOf(baseChanges);
+      const before = JSON.stringify(replica);
+      const corrupt = new Uint8Array(frames[1]![0]!);
+      corrupt[corrupt.length - 1] ^= 0xff;
+      const [batched, count] = provider.remoteChangeBatch(replica, [
+        [frames[0]!],
+        [[corrupt as BinaryChange]],
+      ])!;
+      expect(count).toBe(1);
+      expect({ ...batched }).toEqual({ list: [0] });
+      expect(JSON.stringify(replica)).toBe(before);
+    });
   });
 });
 
