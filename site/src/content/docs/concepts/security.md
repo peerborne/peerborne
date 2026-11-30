@@ -142,6 +142,20 @@ authenticated handler after re-encryption. It does not prevent replay within
 the same context, and an authorized writer can still intentionally sign a new
 message for any operation its role permits.
 
+A reader relies on that replay to return a writer's own changes after the
+writer reopens from an earlier checkpoint: it publishes the writer's encrypted
+frame again byte for byte, without signing or re-encrypting anything, so a
+receiver accepts it only as that writer's message under the current writer
+ACL. A reader re-serves a frame only to a current writer that signed it and
+whose verified request lacks its root, and only while the frame is encrypted
+under the reader's current document key. It therefore never re-serves a
+removed writer's frame and never moves a frame into a later key epoch, and a
+receiver that applied a writer's removal rejects that writer's frames
+whoever replays them. Content-addressed, idempotent merges make a replayed
+change a no-op for replicas that hold it, so replaying an addition after its
+removal does not restore the addition. See
+[local checkpoints](../storage/#local-checkpoints).
+
 The reader-row and live-leaf promotion checks above are local API guards. An
 incoming raw ACL delta is not yet checked against replicated identity/KEM
 transition records, so this is not an end-to-end membership invariant across
