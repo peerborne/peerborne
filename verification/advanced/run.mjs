@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { catalog, options, root } from './catalog.mjs';
 
@@ -59,6 +59,57 @@ const save = async (path, value) => {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 };
+
+// A comparison's generated message quotes the compared values, which can be
+// document text, so only primitives are reported, as `actual` and `expected`.
+const shown = (value) =>
+  value === null ||
+  ['number', 'boolean', 'bigint', 'undefined'].includes(typeof value)
+    ? String(value)
+    : `[${typeof value}]`;
+
+function failure(error) {
+  const assertion = error?.code === 'ERR_ASSERTION';
+  const message = String(error?.message ?? '');
+  const comparison =
+    assertion &&
+    error.generatedMessage &&
+    (/equal/iu.test(String(error.operator)) ||
+      !message.startsWith('The expression evaluated to a falsy value'));
+  const stack = String(error?.stack ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('at '))
+    .slice(0, 6)
+    .map((line) =>
+      line.replaceAll(pathToFileURL(root).href, '').replaceAll(root, ''),
+    );
+  return {
+    name: error?.name,
+    assertion: assertion ? error.operator : undefined,
+    message: comparison
+      ? undefined
+      : message.replace(/\s+/gu, ' ').trim().slice(0, 300),
+    ...(assertion
+      ? { actual: shown(error.actual), expected: shown(error.expected) }
+      : {}),
+    location: stack.find((line) => line.includes('verification/advanced/')),
+    stack,
+  };
+}
+
+function describeFailure(error) {
+  if (typeof error !== 'object' || error === null) return [`  error: ${error}`];
+  const lines = [
+    `  error: ${[error.name, error.assertion, error.message].filter(Boolean).join(': ')}`,
+  ];
+  if ('actual' in error || 'expected' in error)
+    lines.push(`  actual: ${error.actual}, expected: ${error.expected}`);
+  for (const line of error.stack ?? [error.location].filter(Boolean))
+    lines.push(`    ${line}`);
+  return lines;
+}
+
 if (values.list) {
   for (const { id, runtime, category, name } of selected)
     process.stdout.write(`${category}/${id} [${runtime}]: ${name}\n`);
@@ -99,14 +150,7 @@ if (values.list) {
       ...definition,
       ...settings,
       status: 'failed',
-      error: {
-        name: error.name,
-        assertion: error.code === 'ERR_ASSERTION' ? error.operator : undefined,
-        location: error.stack
-          ?.split('\n')
-          .find((line) => line.includes('/verification/advanced/'))
-          ?.trim(),
-      },
+      error: failure(error),
       diagnostics,
     };
   } finally {
@@ -192,6 +236,8 @@ if (values.list) {
       report.results.push(result);
       await save(output, report);
       process.stdout.write(`${definition.id}: ${result.status}\n`);
+      if (result.status === 'failed')
+        process.stdout.write(`${describeFailure(result.error).join('\n')}\n`);
     }
     await save(output, report);
   } finally {

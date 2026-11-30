@@ -4297,3 +4297,62 @@ describe('YjsProvider pending changes', () => {
     expect(carol.getArray('items').toJSON()).toEqual(['b', 'c']);
   });
 });
+
+describe('YjsProvider versions', () => {
+  test('a version is covered only by a document that holds its insertions and deletions', () => {
+    const provider = new YjsProvider();
+    const alice = provider.newDocument();
+    const [, insert] = provider.localChange(alice, 'insert', (doc) => {
+      doc.getArray('items').insert(0, ['a', 'b', 'c']);
+    });
+    const bob = provider.newDocument();
+    provider.remoteChange(bob, insert);
+    expect(provider.coversVersion(bob, provider.encodeVersion(alice))).toBe(
+      true,
+    );
+
+    const [, remove] = provider.localChange(alice, 'remove', (doc) => {
+      doc.getArray('items').delete(1, 1);
+    });
+    const deleted = provider.encodeVersion(alice);
+    expect(encodeStateVector(alice)).toEqual(encodeStateVector(bob));
+    expect(provider.coversVersion(bob, deleted)).toBe(false);
+    provider.remoteChange(bob, remove);
+    expect(provider.coversVersion(bob, deleted)).toBe(true);
+
+    const [, own] = provider.localChange(bob, 'own', (doc) => {
+      doc.getArray('items').delete(0, 2);
+      doc.getMap('root').set('bob', 1);
+    });
+    expect(provider.coversVersion(bob, deleted)).toBe(true);
+    expect(provider.coversVersion(alice, provider.encodeVersion(bob))).toBe(
+      false,
+    );
+    provider.remoteChange(alice, own);
+    expect(provider.coversVersion(alice, provider.encodeVersion(bob))).toBe(
+      true,
+    );
+
+    const restarted = new Doc();
+    provider.remoteChange(restarted, provider.getSnapshot(alice));
+    restarted.getMap('root').set('restarted', 1);
+    expect(
+      provider.coversVersion(alice, provider.encodeVersion(restarted)),
+    ).toBe(false);
+  });
+
+  test('a malformed version is not covered, and an empty one always is', () => {
+    const provider = new YjsProvider();
+    const document = provider.newDocument();
+    for (const version of [
+      new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff]),
+      new Uint8Array([1]),
+      new TextEncoder().encode('not a version'),
+    ])
+      expect(provider.coversVersion(document, version)).toBe(false);
+    expect(
+      provider.coversVersion(document, provider.encodeVersion(document)),
+    ).toBe(true);
+    expect(provider.coversVersion(document, new Uint8Array([0, 0]))).toBe(true);
+  });
+});
