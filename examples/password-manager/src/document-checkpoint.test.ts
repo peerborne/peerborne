@@ -345,7 +345,7 @@ test('rejects malformed signed state atomically and permits a subsequent valid r
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },
       signing.privateKey,
-      payload,
+      new Uint8Array(payload),
     ),
   );
   const candidate = document();
@@ -425,7 +425,7 @@ test('rejects a signed checkpoint that forgot its change root', async () => {
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },
       signing.privateKey,
-      payload,
+      new Uint8Array(payload),
     ),
   );
   const candidate = document();
@@ -1005,7 +1005,7 @@ test('provider decoding failures do not install staged ACLs or document keys', a
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },
       signing.privateKey,
-      payload,
+      new Uint8Array(payload),
     ),
   );
   const candidate = document();
