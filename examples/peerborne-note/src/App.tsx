@@ -28,6 +28,7 @@ import {
   type TextSelection,
 } from './peerborne-note.js';
 import type { SavedDocument } from './note-store.js';
+import { carryEdit } from './note-text.js';
 import { acquireSingleTabLease, type SingleTabLease } from './single-tab.js';
 import { NoteSharingError } from './sharing-error.js';
 
@@ -35,6 +36,22 @@ type Screen = 'booting' | 'blocked' | 'ready' | 'review' | 'note' | 'fatal';
 
 interface EditorSelection extends TextSelection {
   readonly direction: 'forward' | 'backward' | 'none';
+}
+
+interface PendingSelection extends EditorSelection {
+  readonly text: string;
+}
+
+function editorSelection(
+  element: HTMLTextAreaElement | null,
+): EditorSelection | undefined {
+  return element && element === document.activeElement
+    ? {
+        start: element.selectionStart,
+        end: element.selectionEnd,
+        direction: element.selectionDirection,
+      }
+    : undefined;
 }
 
 interface PendingInvitation {
@@ -206,7 +223,13 @@ export default function App({ initialFragment }: AppProps) {
   const bodyRef = useRef('');
   const baseRef = useRef<NoteVersion | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const pendingSelectionRef = useRef<EditorSelection | undefined>(undefined);
+  const shownRef = useRef('');
+  const observedRef = useRef<
+    | { readonly element: HTMLTextAreaElement; readonly value: string }
+    | undefined
+  >(undefined);
+  const composingRef = useRef(false);
+  const pendingSelectionRef = useRef<PendingSelection | undefined>(undefined);
   const [localPending, setLocalPending] = useState(false);
   const [editFailed, setEditFailed] = useState(false);
   const [storageState, setStorageState] = useState<StorageStatus>('saved');
@@ -374,10 +397,16 @@ export default function App({ initialFragment }: AppProps) {
     );
   }, []);
 
+  const showBody = useCallback((text: string, selection?: EditorSelection) => {
+    pendingSelectionRef.current = selection && { ...selection, text };
+    setBody(text);
+  }, []);
+
   const showNote = (note: NoteVersion) => {
     baseRef.current = note;
     bodyRef.current = note.body;
-    setBody(note.body);
+    composingRef.current = false;
+    showBody(note.body);
     setEditFailed(false);
     setConfirmRemoval(false);
     updatePending();
@@ -386,15 +415,15 @@ export default function App({ initialFragment }: AppProps) {
   const reconcile = useCallback(() => {
     const base = baseRef.current;
     if (!session || !base || committingRef.current) return;
-    const element = textareaRef.current;
-    const selection: EditorSelection | undefined =
-      element && element === document.activeElement
-        ? {
-            start: element.selectionStart,
-            end: element.selectionEnd,
-            direction: element.selectionDirection,
-          }
-        : undefined;
+    const composing = composingRef.current;
+    const pending = pendingSelectionRef.current;
+    const selection = composing
+      ? undefined
+      : shownRef.current === bodyRef.current
+        ? editorSelection(textareaRef.current)
+        : pending?.text === bodyRef.current
+          ? pending
+          : undefined;
     let rebased;
     try {
       rebased = session.rebase(base, bodyRef.current, selection);
@@ -404,14 +433,18 @@ export default function App({ initialFragment }: AppProps) {
     baseRef.current = rebased.note;
     if (rebased.body !== bodyRef.current) {
       bodyRef.current = rebased.body;
-      pendingSelectionRef.current =
-        selection && rebased.selection
-          ? { ...rebased.selection, direction: selection.direction }
-          : undefined;
-      setBody(rebased.body);
+      if (!composing)
+        showBody(
+          rebased.body,
+          selection &&
+            rebased.selection && {
+              ...rebased.selection,
+              direction: selection.direction,
+            },
+        );
     }
     updatePending();
-  }, [session, updatePending]);
+  }, [session, showBody, updatePending]);
 
   const scheduleCommit = useCallback(() => {
     if (saveTimerRef.current !== undefined) {
@@ -520,16 +553,24 @@ export default function App({ initialFragment }: AppProps) {
   }, [reconcile, screen, session]);
 
   useLayoutEffect(() => {
+    const element = textareaRef.current;
+    const observed = observedRef.current;
+    if (
+      !element ||
+      (observed?.element === element && observed.value === element.value)
+    )
+      return;
+    observedRef.current = { element, value: element.value };
+    shownRef.current = element.value;
     const selection = pendingSelectionRef.current;
     pendingSelectionRef.current = undefined;
-    const element = textareaRef.current;
-    if (selection && element && element === document.activeElement)
+    if (selection?.text === element.value && element === document.activeElement)
       element.setSelectionRange(
         selection.start,
         selection.end,
         selection.direction,
       );
-  }, [body]);
+  });
 
   useEffect(() => {
     if (screen !== 'note') return;
@@ -607,9 +648,28 @@ export default function App({ initialFragment }: AppProps) {
     [],
   );
 
-  const changeBody = (nextBody: string) => {
-    bodyRef.current = nextBody;
-    setBody(nextBody);
+  const editBody = (element: HTMLTextAreaElement) => {
+    const text = element.value;
+    observedRef.current = { element, value: text };
+    if (composingRef.current && shownRef.current !== bodyRef.current) {
+      setBody(text);
+      return;
+    }
+    const selection = editorSelection(element);
+    const edited = carryEdit(
+      shownRef.current,
+      text,
+      bodyRef.current,
+      selection,
+    );
+    shownRef.current = text;
+    bodyRef.current = edited.body;
+    showBody(
+      edited.body,
+      edited.body !== text && selection && edited.selection
+        ? { ...edited.selection, direction: selection.direction }
+        : undefined,
+    );
     setErrorMessage(undefined);
     updatePending();
     scheduleCommit();
@@ -1007,7 +1067,14 @@ export default function App({ initialFragment }: AppProps) {
                     ? 'Waiting for note content…'
                     : 'Start with what matters…'
                 }
-                onChange={(event) => changeBody(event.currentTarget.value)}
+                onChange={(event) => editBody(event.currentTarget)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false;
+                  editBody(event.currentTarget);
+                }}
                 onBlur={flushBodyUpdate}
               />
               <div className="editor-meta">

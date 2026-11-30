@@ -1,4 +1,10 @@
-import { expect, test, type Page } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from '@playwright/test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -421,11 +427,33 @@ test('deployed reader invitation receives edits and remains read-only after a br
   }
 });
 
-test('deployed editors keep both edits when one types while the other saves', async ({
-  browser,
-}) => {
+async function delayScheduledRenders(context: BrowserContext) {
+  await context.addInitScript(() => {
+    const NativeMessageChannel = MessageChannel;
+    window.MessageChannel = class extends NativeMessageChannel {
+      constructor() {
+        super();
+        for (const port of [this.port1, this.port2]) {
+          const post = port.postMessage;
+          port.postMessage = (...args: unknown[]) => {
+            const delay = Number(Reflect.get(window, 'renderDelayMs') ?? 0);
+            const send = () => Reflect.apply(post, port, args);
+            if (delay > 0 && args[0] === null) setTimeout(send, delay);
+            else send();
+          };
+        }
+      }
+    };
+  });
+}
+
+async function typeWhileTheOtherEditorSaves(
+  browser: Browser,
+  founderRenderDelayMs: number,
+) {
   const founderContext = await browser.newContext();
   const recipientContext = await browser.newContext();
+  if (founderRenderDelayMs > 0) await delayScheduledRenders(founderContext);
   const founder = await founderContext.newPage();
   const recipient = await recipientContext.newPage();
   const founderErrors = failOnRuntimeErrors(founder);
@@ -450,6 +478,11 @@ test('deployed editors keep both edits when one types while the other saves', as
     await recipientEditor.evaluate((element: HTMLTextAreaElement) =>
       element.setSelectionRange(element.value.length, element.value.length),
     );
+    if (founderRenderDelayMs > 0)
+      await founder.evaluate(
+        (delay) => Reflect.set(window, 'renderDelayMs', delay),
+        founderRenderDelayMs,
+      );
     const founderText = 'a'.repeat(40);
     const recipientText = ` Remote ${crypto.randomUUID()}`;
     const founderTyping = shared.editor.pressSequentially(founderText, {
@@ -474,6 +507,18 @@ test('deployed editors keep both edits when one types while the other saves', as
     await recipientContext.close();
     await founderContext.close();
   }
+}
+
+test('deployed editors keep both edits when one types while the other saves', async ({
+  browser,
+}) => {
+  await typeWhileTheOtherEditorSaves(browser, 0);
+});
+
+test('deployed editors keep both edits when one types before a remote edit is drawn', async ({
+  browser,
+}) => {
+  await typeWhileTheOtherEditorSaves(browser, 400);
 });
 
 test('deployed founder removes a collaborator whose tab closed while accepting, then invites again', async ({
