@@ -4,8 +4,7 @@
     "burst-1123b-churn.json": "Documented large catch-up limitation: loads are not configured",
     "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
     "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
-    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured",
-    "edit-during-acceptance-then-founder-crash.json": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
+    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured"
   },
   "suites": {
     "pr": {
@@ -18,7 +17,7 @@
           "skip": {
             "7": "Open bug, fix in progress on fix/load-gap-recovery: an editor whose in-flight edits reach the founder after it crashes keeps the founder's later change pending, and its loads fail",
             "21": "Open bug, fix in progress on fix/load-gap-recovery: an editor that took a snapshot and then missed a large partitioned burst from the founder never completes a load",
-            "38": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
+            "38": "Documented limitation: the reader restarts and loses its held frames before the founder crashes, so it cannot return the founder's later edit"
           }
         },
         {
