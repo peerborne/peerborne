@@ -641,11 +641,14 @@ test('a requester with advertisements in preparation is declined another', async
       await delay(1);
 
     assert.equal(
-      await serve(
-        writer,
-        'handleSecurityAdvertiseRequestData',
-        await request(readers[0]),
-      ),
+      await Promise.race([
+        serve(
+          writer,
+          'handleSecurityAdvertiseRequestData',
+          await request(readers[0]),
+        ),
+        delay(1_000).then(() => 'pending'),
+      ]),
       undefined,
     );
     assert.notEqual(
