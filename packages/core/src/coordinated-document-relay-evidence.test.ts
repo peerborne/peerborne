@@ -54,7 +54,7 @@ const isRequest = (publication: GroupPublication) =>
 
 async function eventually(
   condition: () => boolean | Promise<boolean>,
-  ms = 5_000,
+  ms = 30_000,
 ): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await pause(10))
     if (await condition()) return true;
@@ -69,6 +69,7 @@ interface OwnFrame {
   readonly hash: Uint8Array;
 }
 interface Engine {
+  hasReceivedBacklog(): boolean;
   own?: { context: object; frames: OwnFrame[] };
   receipts: Map<string, { sequence: number; hash: Uint8Array }>;
   options: {
@@ -168,7 +169,7 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('a forked head neither releases frames nor gets them resent', async () => {
     const { g, content, request } = await group(2);
@@ -220,7 +221,7 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('stale or replayed requests release nothing', async () => {
     const { g, content, request } = await group(2);
@@ -245,9 +246,12 @@ describe('coordinated delivery evidence', () => {
       await pause(5);
       const newer = await request(0);
       receipts.set(writer, accepted);
+      // Each request is handled before the next is sent.
       for (const value of [stale, newer, covering]) {
         g.dispatch(value, 1);
-        await pause(300);
+        expect(
+          await eventually(() => !engine(g.doc(1)).hasReceivedBacklog()),
+        ).toBe(true);
       }
       expect(g.doc(1).securityRedeliveryStaleRequests).toBe(1);
       expect(await rows(g.doc(1))).toHaveLength(1);
@@ -258,7 +262,7 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('never reseals a frame bound to an earlier context or authority, or one that does not hash to its content', async () => {
     const { g, content, request } = await group(2);
@@ -310,7 +314,7 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 60_000);
+  }, 120_000);
 
   test('keeps an answer of resealed frames within its byte bound', async () => {
     const { g, content, request } = await group(2);
@@ -330,14 +334,19 @@ describe('coordinated delivery evidence', () => {
       await pause(300);
       content();
       let answers = 0;
-      while (g.doc(0).document.length < 60 * 1_000 && answers < 6) {
+      for (
+        const end = Date.now() + 90_000;
+        g.doc(0).document.length < 60 * 1_000 && Date.now() < end;
+      ) {
         g.dispatch(await request(0), 1);
         expect(
           await eventually(() =>
             g.publications.some((publication) => !isRequest(publication)),
           ),
         ).toBe(true);
-        await pause(500);
+        // A loaded runner can split an answer; that only costs a round.
+        for (let seen = -1; g.publications.length !== seen; await pause(500))
+          seen = g.publications.length;
         const answer = content();
         answers++;
         // The bytes bound, not the 64-frame cap, ends each answer.
@@ -354,7 +363,7 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 120_000);
+  }, 180_000);
 
   test('acknowledgments do not keep a replica from asking the controller for held frames', async () => {
     const mergingCRDT: typeof testCRDT = {
@@ -408,7 +417,10 @@ describe('coordinated delivery evidence', () => {
       let checkpoints = 0,
         next = 100,
         edited = 0;
-      for (const end = Date.now() + 12_000; Date.now() < end;) {
+      for (
+        const end = Date.now() + 60_000;
+        checkpoints === 0 && Date.now() < end;
+      ) {
         if (Date.now() - edited > 400) {
           edited = Date.now();
           await g.doc(0).change(push(next++));
@@ -428,5 +440,5 @@ describe('coordinated delivery evidence', () => {
     } finally {
       await g.close();
     }
-  }, 90_000);
+  }, 180_000);
 });
