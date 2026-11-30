@@ -169,6 +169,38 @@ describe('relay gateway', () => {
     await once(socket, 'close')
   })
 
+  it('paces a frame larger than the session burst at the session rate without closing', async () => {
+    const burstBytes = 32 * 1024
+    const bytesPerSecond = 512 * 1024
+    const { gateway } = await fixture({ ...demoGatewayLimits, burstBytes, bytesPerSecond })
+    const { socket } = await upgrade(gateway.port, trusted())
+    let closed = false
+    socket.once('close', () => { closed = true })
+    const chunks: Buffer[] = []
+    let echoed = 0
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
+      echoed += chunk.length
+    })
+    const frame = Buffer.alloc(512 * 1024)
+    for (let index = 0; index < frame.length; index++) frame[index] = index % 251
+    const started = Date.now()
+    socket.write(frame)
+    // Both directions share the session's allowance.
+    const allowance = () => burstBytes + bytesPerSecond * (Date.now() - started + 50) / 1000
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(echoed).toBeLessThan(allowance())
+    while (echoed < frame.length && !closed && Date.now() - started < 10_000) {
+      expect(echoed).toBeLessThan(allowance())
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    expect(closed).toBe(false)
+    expect(Buffer.concat(chunks).equals(frame)).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(
+      (2 * frame.length - burstBytes) / bytesPerSecond * 1000 - 50,
+    )
+  }, 15_000)
+
   it('rejects a client that spent its traffic share and keeps admitting other clients', async () => {
     const { gateway } = await fixture({
       ...demoGatewayLimits, burstBytes: 1024, clientWindowBytes: 2048, windowBytes: 65_536,

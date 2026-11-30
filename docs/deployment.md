@@ -321,9 +321,9 @@ both directions, including traffic outside document GossipSub topics:
 | Rejected upgrade lifetime | 1 second to drain the response, then closed |
 | Session lifetime / inactivity | 10 minutes / 60 seconds |
 | Total bytes per session | 8 MiB across both directions |
-| Session throughput | 64 KiB/second with a 128 KiB burst |
-| Shared tunnel traffic window (`RELAY_GATEWAY_WINDOW_BYTES`) | 128 MiB, refilling continuously over 10 minutes; below 128 KiB, upgrades get `503` and sessions that send more close |
-| Tunnel traffic per client (`RELAY_GATEWAY_CLIENT_WINDOW_BYTES`) | 32 MiB across the client's sessions, refilling continuously over 10 minutes; below 128 KiB, the client's upgrades get `429` and its sessions that send more close |
+| Session throughput | 64 KiB/second with a 4 MiB burst; faster traffic is held, not closed |
+| Shared tunnel traffic window (`RELAY_GATEWAY_WINDOW_BYTES`) | 128 MiB, refilling continuously over 10 minutes; below 4 MiB, upgrades get `503` and sessions that send more close |
+| Tunnel traffic per client (`RELAY_GATEWAY_CLIENT_WINDOW_BYTES`) | 32 MiB across the client's sessions, refilling continuously over 10 minutes; below 4 MiB, the client's upgrades get `429` and its sessions that send more close |
 | GossipSub topic budget per peer | 16 KiB: discovery plus 13 coordinated-document topics |
 | Circuit Relay reservations / individual circuit bytes | 16 / 1 MiB |
 | Individual circuit lifetime | 5 minutes |
@@ -334,6 +334,14 @@ new-client budget counts distinct clients admitted in the current minute rather
 than sessions. A few clients reconnecting cannot exhaust it, and a client
 already admitted this minute can reconnect after the budget is spent. A full
 registry forgets idle clients instead of rejecting unseen ones.
+
+A session that sends faster than its throughput is paced: the gateway holds
+each chunk until the session's allowance covers it, so TCP backpressure slows
+the sender and the session stays open. The 4 MiB burst lets one GossipSub RPC,
+such as a 1 MiB coordinated checkpoint or a 3.5 MiB default-mode frame, pass at
+once. Traffic paced behind it delays libp2p pings, and libp2p closes a
+connection whose ping waits about 5 seconds, so a session that keeps more than
+about 300 KiB queued can still lose its connection; the client then reconnects.
 
 Each tunnel's bytes in both directions count against its session, its client's
 share, and the shared window. A client's sessions draw on one share, so
