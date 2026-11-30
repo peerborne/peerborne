@@ -249,16 +249,14 @@ test('closing the document aborts a catch-up load in progress', async () => {
   const signals: AbortSignal[] = [];
   (
     fixture.document as unknown as { _loadAuthenticated: unknown }
-  )._loadAuthenticated = jest.fn(
-    (_peer: unknown, signal: AbortSignal) => {
-      signals.push(signal);
-      return new Promise((_resolve, reject) =>
-        signal.addEventListener('abort', () => reject(signal.reason), {
-          once: true,
-        }),
-      );
-    },
-  );
+  )._loadAuthenticated = jest.fn((_peer: unknown, signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      }),
+    );
+  });
   await fixture.document.open();
   await advance(1_500);
   fixture.pending.value = true;

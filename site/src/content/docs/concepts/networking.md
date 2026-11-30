@@ -416,6 +416,13 @@ connected writer that named the head and enforce the configured quorum, so a
 reader of a document with two or more writers, or a writer with two or more
 other writers, loads only once two of them agree. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
+A load that leaves an advertised head unknown penalizes its advertisers, and
+an unfetched change it does not reveal is not escalated again for an hour.
+Each load that leaves anything unresolved doubles the delay before the next,
+from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
+without two advertising members, a gap that stays open waits the full
+64 minutes between loads. Only a repair resets the delay.
+Closing the document aborts a load in progress.
 
 A writer that adopts another writer's pruned tree, under a snapshot it never
 received, can hold changes that neither its tree nor its own latest snapshot
@@ -431,13 +438,6 @@ response of at most 10 MiB. A responder whose response would be larger logs a
 warning that names its size and the limit and sends nothing, so that replica
 cannot serve the document by load; see
 [limitations](../limitations/#networking-and-availability).
-A load that leaves an advertised head unknown penalizes its advertisers, and
-an unfetched change it does not reveal is not escalated again for an hour.
-Each load that leaves anything unresolved doubles the delay before the next,
-from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
-without two advertising members, a gap that stays open waits the full
-64 minutes between loads. Only a repair resets the delay.
-Closing the document aborts a load in progress.
 
 ### Configuration and status
 

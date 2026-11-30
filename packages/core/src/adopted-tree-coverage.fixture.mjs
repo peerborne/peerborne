@@ -42,7 +42,12 @@ for (const adapter of ['yjs', 'automerge']) {
       blockstore: new MemoryBlockstore(),
       datastore: new MemoryDatastore(),
     };
-    const a = await documentFixture({ adapter, index: 1, compaction, ...stores });
+    const a = await documentFixture({
+      adapter,
+      index: 1,
+      compaction,
+      ...stores,
+    });
     fixtures.push(a);
     await set(a, adapter, 'base', 0);
     const checkpoint = await a.document.exportPlaintextCheckpoint();

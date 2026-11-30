@@ -74,6 +74,7 @@ function fakeDocument(fields: Record<string, unknown>): any {
   const document = Object.assign(Object.create(PeerborneDocument.prototype), {
     swarm: { config: {} },
     _keychain: { keys: async () => [] },
+    _hashes: new Set(),
     _writerKeysVersion: 0,
     _writerMutationsInFlight: 0,
     ...fields,

@@ -39,7 +39,12 @@ async function founded(t, adapter, roles = ['editor']) {
     Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
   );
   const path = `/two-writer-local-gap/${adapter}`;
-  const founder = await documentFixture({ adapter, index: 1, path, compaction });
+  const founder = await documentFixture({
+    adapter,
+    index: 1,
+    path,
+    compaction,
+  });
   fixtures.push(founder);
   const identities = await Promise.all(roles.map(() => signingIdentity()));
   for (const [index, role] of roles.entries()) {
@@ -62,7 +67,10 @@ async function founded(t, adapter, roles = ['editor']) {
     member.document._readers.merge(founder.document._readers.current());
     member.document._keychain.merge(founder.document._keychain.history());
     await member.document._keychain.keys();
-    assert.equal(await member.document.sync(await publishedMessage(founder)), true);
+    assert.equal(
+      await member.document.sync(await publishedMessage(founder)),
+      true,
+    );
     await member.document.open();
     members.push(member);
   }

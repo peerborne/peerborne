@@ -26,7 +26,10 @@ test('a writer whose load response exceeds the load limit reports it instead of 
   linkLoads(device, writer);
 
   await assert.rejects(device.document.load());
-  assert.equal(device.document.document.getMap('root').get('large8'), undefined);
+  assert.equal(
+    device.document.document.getMap('root').get('large8'),
+    undefined,
+  );
   assert.ok(
     warnings.some((warning) =>
       warning.includes(`over the ${LOAD_LIMIT}-byte load limit`),

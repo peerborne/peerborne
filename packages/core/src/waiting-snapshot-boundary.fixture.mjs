@@ -94,7 +94,8 @@ for (const adapter of ['automerge', 'loro', 'yjs']) {
     const newcomer = await replicaOf(writer, 3, { adapter });
     fixtures.push(device, newcomer);
 
-    for (let i = 0; i < MISSED; i++) await set(writer, adapter, `missed${i}`, i);
+    for (let i = 0; i < MISSED; i++)
+      await set(writer, adapter, `missed${i}`, i);
     assert.notEqual(writer.document._latestSnapshot, undefined);
 
     // The writer's next frame arrives first, then the device asks for the
