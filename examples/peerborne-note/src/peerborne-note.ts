@@ -97,6 +97,10 @@ type NoteDocument = PeerborneDocument<
   CryptoKey,
   CryptoKey
 >;
+interface QueuedSave {
+  removalPending?: boolean;
+  saved: Promise<void>;
+}
 
 const NOTE_SUBSCRIBER_ID = 'peerborne-note-ui';
 const PEER_SUBSCRIBER_ID = 'peerborne-note-network-ui';
@@ -171,6 +175,7 @@ export class PeerborneNoteSession {
   private removalPending = false;
   private removing?: Promise<void>;
   private writes: Promise<void> = Promise.resolve();
+  private queuedSave?: QueuedSave;
   private pendingSaves = 0;
   private pendingChanges = 0;
   private storageFailed = false;
@@ -632,36 +637,57 @@ export class PeerborneNoteSession {
     }
   }
 
+  /**
+   * Save a checkpoint after the save in progress. Requests made while one is
+   * waiting share it, since it captures the note when it starts, so at most
+   * one export runs and one waits however often the note changes.
+   */
   private persistDocument(removalPending?: boolean): Promise<void> {
     const document = this.requireDocument();
     this.pendingSaves++;
     this.emitStorage();
-    const operation = this.writes
-      .catch(() => undefined)
-      .then(async () => {
-        this.revision = await this.saveCheckpoint(
-          document,
-          this.revision,
-          removalPending ?? (this.removalPending ? true : undefined),
+    const queued = this.queuedSave;
+    let saved: Promise<void>;
+    if (
+      queued &&
+      (removalPending === undefined ||
+        queued.removalPending === undefined ||
+        queued.removalPending === removalPending)
+    ) {
+      queued.removalPending ??= removalPending;
+      saved = queued.saved;
+    } else {
+      const save: QueuedSave = { removalPending, saved: Promise.resolve() };
+      save.saved = this.writes
+        .catch(() => undefined)
+        .then(async () => {
+          if (this.queuedSave === save) this.queuedSave = undefined;
+          this.revision = await this.saveCheckpoint(
+            document,
+            this.revision,
+            save.removalPending ?? (this.removalPending ? true : undefined),
+          );
+          if (save.removalPending !== undefined)
+            this.removalPending = save.removalPending;
+        })
+        .then(
+          () => {
+            this.storageFailed = false;
+          },
+          async (error) => {
+            this.storageFailed = true;
+            await this.detectEviction();
+            throw error;
+          },
         );
-        if (removalPending !== undefined) this.removalPending = removalPending;
-      });
-    this.writes = operation;
-    return operation
-      .then(
-        () => {
-          this.storageFailed = false;
-        },
-        async (error) => {
-          this.storageFailed = true;
-          await this.detectEviction();
-          throw error;
-        },
-      )
-      .finally(() => {
-        this.pendingSaves--;
-        this.emitStorage();
-      });
+      this.queuedSave = save;
+      this.writes = save.saved;
+      saved = save.saved;
+    }
+    return saved.finally(() => {
+      this.pendingSaves--;
+      this.emitStorage();
+    });
   }
 
   async close(): Promise<void> {
