@@ -80,3 +80,69 @@ test('split stdout/stderr fragments remain private until a complete diagnostic c
   assert.equal(evidence.includes(token), false);
   assert.deepEqual(JSON.parse(evidence), { status: 'failed', results: [] });
 });
+
+test('live Note evidence persists progress without retaining test payloads', (context) => {
+  const reportDirectory = mkdtempSync(join(tmpdir(), 'peerborne-live-evidence-'));
+  context.after(() => rmSync(reportDirectory, { recursive: true, force: true }));
+  const output = join(reportDirectory, 'browser.json');
+  const reporter = new ReleaseReporter({ metadataOnly: true, reportDirectory });
+  const captured = [];
+  for (const stream of [process.stdout, process.stderr])
+    context.mock.method(stream, 'write', (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    });
+
+  const secrets = ['https://example.test/#invite=secret', 'privateKey', 'private note'];
+  const message = secrets.join('\n');
+  const file = '/suite/e2e/peerborne-note-live.spec.ts';
+  const fixture = {
+    titlePath: () => secrets,
+    expectedStatus: 'passed',
+    location: { file, line: 119, column: 1 },
+  };
+  reporter.onBegin();
+  reporter.onTestBegin(fixture, { retry: 1 });
+  assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), {
+    status: 'running',
+    results: [],
+    activeCase: { specLine: 119, retry: 1 },
+    infrastructureErrors: 0,
+  });
+  reporter.onStepBegin(fixture, { retry: 1 }, {
+    title: message,
+    location: { file, line: 172, column: 14 },
+  });
+  assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')).activeCase, {
+    specLine: 119,
+    retry: 1,
+    lastStep: { line: 172, column: 14 },
+  });
+  reporter.onStdOut(message);
+  reporter.onStdErr(message);
+  reporter.onError({ message });
+  reporter.onTestEnd(fixture, {
+    status: 'failed',
+    duration: 321,
+    retry: 1,
+    errors: [{ message, stack: `${message}\n    at ${file}:173:35` }],
+  });
+  reporter.onEnd({ status: 'failed' });
+  const evidence = readFileSync(output, 'utf8');
+  assert.deepEqual(captured, ['failed: Note test at line 119\n']);
+  assert.deepEqual(JSON.parse(evidence), {
+    status: 'failed',
+    results: [{
+      specLine: 119,
+      status: 'failed',
+      expectedStatus: 'passed',
+      durationMs: 321,
+      retry: 1,
+      failurePositions: [{ line: 173, column: 35 }],
+      lastStep: { line: 172, column: 14 },
+    }],
+    activeCase: null,
+    infrastructureErrors: 1,
+  });
+  for (const secret of secrets) assert.equal(evidence.includes(secret), false);
+});

@@ -8,7 +8,8 @@
  * advertises a head it does not hold, and periodically with jitter. When a
  * detected gap outlives a request and the evidence is strong enough, it
  * loads through the authenticated V4 load path, preferring a writer that
- * advertised newer state.
+ * advertised newer state. A request also follows a frame that added a
+ * change, so that its author learns a member holds it.
  */
 
 /** Why a catch-up request was scheduled. */
@@ -18,6 +19,7 @@ export type AntiEntropyTrigger =
   | 'pending-changes'
   | 'missing-change'
   | 'advertised-state'
+  | 'acknowledgment'
   | 'periodic';
 
 /** Tuning for automatic catch-up. Every field is optional in `PeerborneConfig`. */
@@ -31,8 +33,9 @@ export interface AntiEntropyConfig {
   intervalMs: number;
   /**
    * Minimum delay between this document's requests. It doubles while a
-   * detected gap persists, up to `intervalMs`. Default: 5000 ms; at least the
-   * 2000 ms sync-request rate limit.
+   * detected gap persists, up to `intervalMs`. A request that acknowledges
+   * an applied change waits only the 2000 ms sync-request rate limit.
+   * Default: 5000 ms; at least that rate limit.
    */
   minRequestIntervalMs: number;
   /**
@@ -196,8 +199,22 @@ export interface AntiEntropyHost {
   /** An authenticated load can be attempted. */
   canLoad(): boolean;
   isConnected(peer: string): boolean;
+  /** Check that the writer authorization and advertisement are still current. */
+  canLoadFromSoleWriter?(writer: SoleWriterAdvertisement): boolean;
   /** Run the authenticated load, preferring `peer`, until `signal` aborts. */
-  load(peer: string | undefined, signal: AbortSignal): Promise<boolean>;
+  load(
+    peer: string | undefined,
+    signal: AbortSignal,
+    soleWriter?: SoleWriterAdvertisement,
+  ): Promise<boolean>;
+}
+
+/** A verified sync request from the document's sole writer. */
+export interface SoleWriterAdvertisement {
+  readonly member: string;
+  readonly peer: string;
+  readonly writerVersion: number;
+  readonly issuedAtMs: number;
 }
 
 export interface AntiEntropyClock {
@@ -223,6 +240,8 @@ const systemClock: AntiEntropyClock = {
 const RESERVED_REQUEST_TOKENS = 4;
 // Share of the request rate that periodic requests are planned for.
 const PERIODIC_REQUEST_SHARE = 0.5;
+// An acknowledgment follows the first change it covers by one to two seconds.
+const ACKNOWLEDGMENT_DELAY_MS = 1_000;
 
 /**
  * Work shared by every document of one Peerborne instance: a token bucket for
@@ -339,9 +358,9 @@ const MAX_REQUEST_BACKOFF = 8;
 const MAX_LOAD_BACKOFF = 64;
 const MAX_ADVERTISEMENT_CHECKS = 4;
 const ADVERTISEMENT_CHECK_REFILL_MS = 2_000;
-// A head is loaded for only when this many members advertise it.
+// This many equivalent advertisements substitute for local evidence.
 const CORROBORATING_MEMBERS = 2;
-// Loads one gap may start from local evidence alone.
+// Loads one gap may start without corroboration.
 const MAX_LOCAL_GAP_LOADS = 3;
 const MEMBER_PEER_TTL_MS = 60 * 60 * 1000;
 const UNRESOLVED_CHANGE_TTL_MS = 60 * 60 * 1000;
@@ -366,6 +385,7 @@ interface Advertisement {
   readonly head: string;
   readonly writer: boolean;
   readonly at: number;
+  readonly soleWriter?: SoleWriterAdvertisement;
 }
 
 /** Settle with `work`, or reject once `signal` aborts, whichever is first. */
@@ -416,6 +436,8 @@ export class AntiEntropy {
   private requestRetryAt = 0;
   private lastRequestAt?: number;
   private requestBackoff = 0;
+  private acknowledgmentAt?: number;
+  private acknowledgments = 0;
   private readonly peerSignals = new Map<string, number>();
   private readonly memberPeers = new Map<string, number>();
   private readonly advertised = new Map<string, Advertisement>();
@@ -527,6 +549,22 @@ export class AntiEntropy {
     else this.arm();
   }
 
+  /**
+   * A frame added a change that this replica did not hold. A request follows
+   * one to two seconds later, and at least two seconds after the previous
+   * request, so the change's author sees a request signed by this member,
+   * from its own PeerId, that names the change, even when GossipSub carried
+   * the frame only through a relay. Changes applied before that request
+   * share it.
+   */
+  acknowledge(): void {
+    if (this.closed) return;
+    this.acknowledgments++;
+    this.acknowledgmentAt ??=
+      this.clock.now() + ACKNOWLEDGMENT_DELAY_MS * (1 + this.clock.random());
+    this.arm();
+  }
+
   /** A frame named a change that could not be fetched. */
   missingChange(cid: string): void {
     if (this.closed || this.host.isKnown(cid)) return;
@@ -550,7 +588,13 @@ export class AntiEntropy {
    */
   admitAdvertisement(member: string, head: string): boolean {
     if (this.closed || this.host.isKnown(head)) return false;
-    if (this.advertised.get(member)?.head === head) return false;
+    const previous = this.advertised.get(member);
+    if (
+      previous?.head === head &&
+      (previous.soleWriter === undefined ||
+        this.canLoadFromSoleWriter(previous.soleWriter))
+    )
+      return false;
     const now = this.clock.now();
     const penalty = this.penalties.get(member);
     if (
@@ -574,12 +618,20 @@ export class AntiEntropy {
     peer: string,
     head: string,
     writer: boolean,
+    soleWriter?: Pick<SoleWriterAdvertisement, 'writerVersion' | 'issuedAtMs'>,
   ): void {
     if (this.closed || this.host.isKnown(head)) return;
     remember(
       this.advertised,
       member,
-      { peer, head, writer, at: this.clock.now() },
+      {
+        peer,
+        head,
+        writer,
+        at: this.clock.now(),
+        soleWriter:
+          writer && soleWriter ? { ...soleWriter, member, peer } : undefined,
+      },
       MAX_ADVERTISERS,
     );
     this.gap('advertised-state', member);
@@ -629,6 +681,7 @@ export class AntiEntropy {
   manualRequest(): void {
     if (this.closed) return;
     const now = this.clock.now();
+    this.acknowledgmentAt = undefined;
     this.lastRequestAt = now;
     this.periodicAt = now + this.jitteredInterval();
     this.arm();
@@ -747,7 +800,18 @@ export class AntiEntropy {
         : this.gapSince !== undefined
           ? earliest
           : this.periodicAt;
-    return Math.max(wanted, earliest, this.requestRetryAt);
+    const at = Math.max(wanted, earliest, this.requestRetryAt);
+    if (this.acknowledgmentAt === undefined) return at;
+    return Math.min(
+      at,
+      Math.max(
+        this.acknowledgmentAt,
+        this.lastRequestAt === undefined
+          ? 0
+          : this.lastRequestAt + MIN_REQUEST_INTERVAL_MS,
+        this.requestRetryAt,
+      ),
+    );
   }
 
   private nextLoadAt(): number | undefined {
@@ -807,10 +871,17 @@ export class AntiEntropy {
       this.waitingForToken = false;
       this.budget.wait(false);
     }
+    const acknowledging = this.acknowledgmentAt !== undefined;
+    const acknowledgments = this.acknowledgments;
     const triggers: AntiEntropyTrigger[] =
       this.triggers.size > 0
         ? [...this.triggers]
-        : [this.gapSince !== undefined ? this.gapTrigger : 'periodic'];
+        : this.gapSince !== undefined
+          ? [this.gapTrigger]
+          : acknowledging
+            ? []
+            : ['periodic'];
+    if (acknowledging) triggers.push('acknowledgment');
     this.triggers.clear();
     this.phase = 'requesting';
     let outcome: AntiEntropyRequestOutcome | 'failed';
@@ -823,6 +894,8 @@ export class AntiEntropy {
     }
     if (this.closed) return;
     const at = this.clock.now();
+    if (this.acknowledgments === acknowledgments)
+      this.acknowledgmentAt = undefined;
     if (outcome === 'sent') this.requests++;
     this.lastRequestAt = at;
     this.periodicAt = at + this.jitteredInterval();
@@ -859,12 +932,32 @@ export class AntiEntropy {
     return undefined;
   }
 
+  private canLoadFromSoleWriter(writer: SoleWriterAdvertisement): boolean {
+    return (
+      this.host.isConnected(writer.peer) &&
+      this.host.canLoadFromSoleWriter?.(writer) === true
+    );
+  }
+
   private async runLoad(now: number): Promise<void> {
     const corroborated = this.corroboratedHead();
+    const mayLoadWithoutCorroboration =
+      this.localGapLoads < MAX_LOCAL_GAP_LOADS;
     const localGap =
-      this.localGapLoads < MAX_LOCAL_GAP_LOADS &&
+      mayLoadWithoutCorroboration &&
       (this.missing.size > 0 || this.host.hasPendingChanges());
-    if (!this.host.canLoad() || (corroborated === undefined && !localGap)) {
+    const soleWriter =
+      mayLoadWithoutCorroboration && corroborated === undefined && !localGap
+        ? [...this.advertised.values()].find(
+            ({ soleWriter }) =>
+              soleWriter !== undefined &&
+              this.canLoadFromSoleWriter(soleWriter),
+          )?.soleWriter
+        : undefined;
+    if (
+      !this.host.canLoad() ||
+      (corroborated === undefined && !localGap && soleWriter === undefined)
+    ) {
       // Without the load path or enough evidence, unfetched changes escalate
       // no further and advertisements wait for corroboration or expiry.
       if (!this.host.canLoad()) this.abandonMissing(now);
@@ -873,6 +966,7 @@ export class AntiEntropy {
       return;
     }
     const peer =
+      soleWriter?.peer ??
       this.loadTarget(corroborated?.members ?? []) ??
       this.loadTarget(this.advertised.keys());
     const release = this.budget.acquireLoad(peer, now);
@@ -891,7 +985,7 @@ export class AntiEntropy {
     let outcome: AntiEntropyLoadOutcome;
     try {
       outcome = (await untilAborted(
-        this.host.load(peer, loading.signal),
+        this.host.load(peer, loading.signal, soleWriter),
         loading.signal,
       ))
         ? 'loaded'

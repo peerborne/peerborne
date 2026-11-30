@@ -318,6 +318,10 @@ updates without an application call. It sends the signed sync request that
 - when a frame names a change that cannot be fetched;
 - when a verified member's request names, as its own head, a change this
   replica does not hold;
+- 1 to 2 s after a frame adds a change this replica did not hold, so the
+  change's author sees a member's request that names it even when the frame
+  reached members only through a relay; changes applied before the request
+  share it;
 - otherwise every 30 to 60 s, drawn uniformly around 45 s.
 
 A request names the requester's head, up to 32 recent tips, its known
@@ -336,7 +340,10 @@ behind in the same way.
 - Signals that arrive within 0.5 to 1.5 s are coalesced into one request. A
   document sends at most one request per 5 s (`minRequestIntervalMs`), and
   while a detected gap stays open that spacing doubles up to the periodic
-  interval.
+  interval. A request that follows an applied change waits only for the 2 s
+  sync-request rate limit, so a member sends at most one every 2 s however
+  fast writers edit, a frame whose change the replica already holds triggers
+  none, and one that cannot be sent is not retried.
 - Advertised heads are counted per member signing key, however many PeerIds
   the member uses. One member triggers at most one request per kind of signal
   per 30 s (`peerCooldownMs`), and a document verifies at most four
@@ -378,16 +385,14 @@ behind in the same way.
 A reply carries the responder's retained tree and, when the requester lacks
 it, the snapshot. If that does not fit a GossipSub frame, no reply arrives
 and a detected gap stays open; a writer's own request still names its head.
-Once the gap outlives the first request by 15 s (`loadAfterMs`), the document
-runs the authenticated V4 `load()` if the evidence is strong enough: local
-evidence (pending CRDT state or an unfetched change), for at most three loads
-per gap, or a head that at least two members advertise. One member, honest
-or not, can make replicas ask over gossip but not load. The load prefers the
-newest connected writer that named the head. Every load rule applies. It needs
-`resolveLoadSecurityCommitments`, and with the quorum enabled the agreeing
-peers decide what is served, so a single peer that is ahead of the others is
-not loaded from unless `loadQuorumAllowSinglePeer` or a disabled quorum allows
-it. Readers are never load targets, because they cannot sign load responses.
+Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
+two members advertise can trigger an authenticated V4 load. Local evidence
+(pending CRDT state or an unfetched change) or a fresh signed advertisement
+from the connected sole writer can trigger up to three loads per gap. For a
+sole-writer advertisement, the load checks the current writer roster and
+queries only the advertising peer. Other loads prefer the newest connected
+writer that named the head. All paths require `resolveLoadSecurityCommitments`
+and enforce the configured quorum. Readers cannot sign load responses.
 A load that leaves an advertised head unknown penalizes its advertisers, and
 an unfetched change it does not reveal is not escalated again for an hour.
 Each load that leaves anything unresolved doubles the delay before the next,

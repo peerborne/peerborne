@@ -35,6 +35,10 @@ reach a peer. Leaving the page with unsaved text asks for confirmation.
 
 The founding browser lists its collaborator's fingerprint and can remove the
 collaborator, which rotates the note key and lets it create a new invitation.
+The browser records removal intent before changing membership. If saving the
+updated note fails, the founder can finish the removal in the same tab.
+After a restart, reopening finishes a pending removal and saves the updated
+checkpoint before the old membership can become active again.
 Use this when a recipient's tab closed after accepting but before the note was
 saved there: that recipient sees an explanation, and the original link cannot
 be claimed again.

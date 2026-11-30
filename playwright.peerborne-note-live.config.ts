@@ -16,13 +16,26 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
   workers: 1,
-  reporter: 'line',
+  outputDir: 'verification/results/live-note/playwright-output',
+  reporter: [
+    [
+      './verification/release/reporter.mjs',
+      {
+        metadataOnly: true,
+        reportDirectory: 'verification/results/live-note',
+      },
+    ],
+  ],
   timeout: 180_000,
   expect: { timeout: 60_000 },
   retries: process.env.CI ? 1 : 0,
   use: {
     baseURL,
-    trace: 'on-first-retry',
+    actionTimeout: 45_000,
+    navigationTimeout: 45_000,
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
   },
   projects: [
     {

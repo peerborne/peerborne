@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import fc from 'fast-check';
 import {
   AntiEntropy,
   AntiEntropyBudget,
@@ -315,6 +316,102 @@ describe('anti-entropy triggering', () => {
     expect(state.requestTimes).toHaveLength(3);
   });
 
+  test('acknowledges applied changes one to two seconds later, two seconds after the previous request', async () => {
+    const { time, state, events, antiEntropy } = setup();
+    antiEntropy.start();
+    await time.to(1_000);
+    await time.to(20_000);
+    antiEntropy.acknowledge();
+    await time.to(20_400);
+    antiEntropy.acknowledge();
+    await time.to(21_499);
+    expect(state.requestTimes).toEqual([1_000]);
+    await time.to(21_500);
+    expect(state.requestTimes).toEqual([1_000, 21_500]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'request',
+      triggers: ['acknowledgment'],
+      outcome: 'sent',
+    });
+    await time.to(21_600);
+    antiEntropy.acknowledge();
+    await time.to(23_499);
+    expect(state.requestTimes).toHaveLength(2);
+    await time.to(23_500);
+    expect(state.requestTimes).toEqual([1_000, 21_500, 23_500]);
+    expect(antiEntropy.status().nextRunAt).toBe(START + 68_500);
+    await time.to(68_499);
+    expect(state.requestTimes).toHaveLength(3);
+  });
+
+  test('a request sent first acknowledges changes applied before it, and one applied during it is acknowledged again', async () => {
+    const { time, state, host, events, antiEntropy } = setup();
+    antiEntropy.start();
+    antiEntropy.acknowledge();
+    await time.to(1_000);
+    expect(events.at(-1)).toMatchObject({
+      triggers: ['open', 'acknowledgment'],
+    });
+    await time.to(10_000);
+    expect(state.requestTimes).toEqual([1_000]);
+    let during = true;
+    host.request = async () => {
+      state.requestTimes.push(time.now);
+      if (during) antiEntropy.acknowledge();
+      during = false;
+      return 'sent';
+    };
+    antiEntropy.acknowledge();
+    await time.to(11_500);
+    expect(state.requestTimes).toEqual([1_000, 11_500]);
+    await time.to(13_500);
+    expect(state.requestTimes).toEqual([1_000, 11_500, 13_500]);
+    await time.to(20_000);
+    expect(state.requestTimes).toHaveLength(3);
+  });
+
+  test('a sent manual request covers pending acknowledgments and keeps later changes eligible', async () => {
+    const { time, state, antiEntropy } = setup();
+    antiEntropy.start();
+    await time.to(1_000);
+    await time.to(10_000);
+    antiEntropy.acknowledge();
+    await time.to(11_000);
+    antiEntropy.manualRequest();
+    await time.to(20_000);
+    expect(state.requestTimes).toEqual([1_000]);
+    antiEntropy.acknowledge();
+    await time.to(21_500);
+    expect(state.requestTimes).toEqual([1_000, 21_500]);
+  });
+
+  test('an acknowledgment that cannot be sent is not retried, and none is scheduled once closed', async () => {
+    const { time, state, host, antiEntropy } = setup();
+    antiEntropy.start();
+    await time.to(1_000);
+    state.outcome = 'rate-limited';
+    antiEntropy.acknowledge();
+    await time.to(3_000);
+    expect(state.requestTimes).toEqual([1_000, 3_000]);
+    await time.to(15_000);
+    state.outcome = 'not-ready';
+    antiEntropy.acknowledge();
+    await time.to(30_000);
+    expect(state.requestTimes).toEqual([1_000, 3_000, 16_500]);
+    host.request = async () => {
+      state.requestTimes.push(time.now);
+      throw new Error('offline');
+    };
+    antiEntropy.acknowledge();
+    await time.to(45_000);
+    expect(state.requestTimes).toEqual([1_000, 3_000, 16_500, 31_500]);
+    antiEntropy.close();
+    antiEntropy.acknowledge();
+    await time.to(1_000_000);
+    expect(state.requestTimes).toHaveLength(4);
+    expect(time.timers).toBe(0);
+  });
+
   test('requests that are not ready or fail keep the schedule without counting', async () => {
     const { time, state, events, antiEntropy } = setup();
     state.outcome = 'not-ready';
@@ -629,6 +726,50 @@ describe('anti-entropy evidence and abuse bounds', () => {
     expect(state.loads).toEqual([]);
   });
 
+  test('only a current connected sole writer can trigger an uncorroborated load without local evidence', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({
+          connected: fc.boolean(),
+          writer: fc.boolean(),
+          advertisedVersion: fc.integer({ min: 1, max: 2 }),
+          stillFreshAtMs: fc.integer({ min: 2_000, max: 30_000 }),
+        }),
+        async ({ connected, writer, advertisedVersion, stillFreshAtMs }) => {
+          const { time, host, state, antiEntropy } = setup();
+          host.canLoadFromSoleWriter = (ad) =>
+            ad.writerVersion === 2 &&
+            ad.issuedAtMs === START + 1_000 &&
+            time.now <= stillFreshAtMs;
+          state.connected = new Set(
+            connected ? ['unrelated', 'w'] : ['unrelated'],
+          );
+          state.load = async () => {
+            state.known.add('head');
+            return true;
+          };
+          antiEntropy.start();
+          await time.to(1_000);
+          antiEntropy.advertisement('m', 'w', 'head', writer, {
+            writerVersion: advertisedVersion,
+            issuedAtMs: START + 1_000,
+          });
+          await time.to(30_000);
+          expect(state.loads).toEqual(
+            connected &&
+              writer &&
+              advertisedVersion === 2 &&
+              stillFreshAtMs >= 21_000
+              ? [{ peer: 'w', at: 21_000 }]
+              : [],
+          );
+          antiEntropy.close();
+        },
+      ),
+      { seed: 1946, numRuns: 100 },
+    );
+  });
+
   test('a head only one member advertises is asked for, then abandoned with a growing penalty, never loaded', async () => {
     const { time, state, events, antiEntropy } = setup();
     state.connected = new Set(['w']);
@@ -656,6 +797,31 @@ describe('anti-entropy evidence and abuse bounds', () => {
     await time.to(secondStrike + 600_000);
     expect(antiEntropy.admitAdvertisement('m', 'fake-3')).toBe(true);
     expect(state.loads).toEqual([]);
+  });
+
+  test('a sole writer can renew an unusable same-head advertisement through the existing cooldown', async () => {
+    const { time, host, state, antiEntropy } = setup({ loadAfterMs: 65_000 });
+    host.canLoadFromSoleWriter = (ad) =>
+      START + time.now - ad.issuedAtMs <= 60_000;
+    state.connected.add('initial');
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'initial', 'head', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    state.connected.delete('initial');
+    expect(antiEntropy.admitAdvertisement('m', 'head')).toBe(false);
+    await time.to(62_000);
+    state.connected.add('reconnected');
+    expect(antiEntropy.admitAdvertisement('m', 'head')).toBe(true);
+    antiEntropy.advertisement('m', 'reconnected', 'head', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 62_000,
+    });
+    await time.to(80_000);
+    expect(state.loads).toEqual([{ at: 71_000, peer: 'reconnected' }]);
+    antiEntropy.close();
   });
 
   test('a corroborated load that leaves the head unknown penalizes its advertisers and keeps the backoff', async () => {

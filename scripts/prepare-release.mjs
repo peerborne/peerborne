@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertStrictSemver, packages } from './release-packages.mjs';
+import { assertProvenanceRepository, assertStrictSemver, packages } from './release-packages.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -60,6 +60,7 @@ for (const entry of packages) {
   if (packedManifest.name !== entry.name || packedManifest.version !== version || packedManifest.license !== 'MIT') {
     throw new Error(`${filename} has unexpected package metadata`);
   }
+  assertProvenanceRepository(packedManifest);
   if (JSON.stringify(packedManifest).includes('workspace:')) throw new Error(`${filename} leaks a workspace protocol`);
 
   const bytes = await readFile(path);

@@ -181,3 +181,34 @@ test('the application authentication domain is bound to the ciphertext', async (
     new otherDomain.Store(identity, 'owner').load('/notes/fixture'),
   ).rejects.toThrow(/could not be authenticated/);
 });
+
+test('a pending removal survives reconstruction until an explicit checkpoint commit accepts it', async () => {
+  const identity = await getNoteIdentity(await getOrCreateIdentity());
+  const store = new NoteStore(identity, 'owner');
+  const path = '/notes/removal';
+  const old = { payload: Uint8Array.of(1), signature: Uint8Array.of(2) };
+  const updated = { payload: Uint8Array.of(3), signature: Uint8Array.of(4) };
+  const initial = await store.save(path, true, old, 0);
+  const pending = await store.save(path, true, old, initial, {
+    removalPending: true,
+  });
+
+  const reopened = new NoteStore(identity, 'owner');
+  await expect(reopened.load(path)).resolves.toMatchObject({
+    checkpoint: old,
+    revision: pending,
+    removalPending: true,
+  });
+  await expect(reopened.save(path, true, old, pending)).rejects.toThrow();
+  await expect(
+    reopened.save(path, true, updated, initial, { removalPending: false }),
+  ).rejects.toThrow();
+  const accepted = await reopened.save(path, true, updated, pending, {
+    removalPending: false,
+  });
+  await expect(store.load(path)).resolves.toEqual({
+    checkpoint: updated,
+    isVault: true,
+    revision: accepted,
+  });
+});
