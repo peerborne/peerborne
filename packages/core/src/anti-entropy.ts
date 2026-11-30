@@ -225,6 +225,12 @@ export interface SoleWriterAdvertisement {
   readonly peer: string;
   readonly writerVersion: number;
   readonly issuedAtMs: number;
+  /**
+   * The witness is this replica's own writer key, signed on another of its
+   * devices. Its load trusts only that key, from that peer, however many
+   * other writers exist.
+   */
+  readonly ownKey?: boolean;
 }
 
 export interface AntiEntropyClock {
@@ -401,9 +407,20 @@ interface Advertisement {
 
 interface LoadNoticeRecord {
   readonly peer: string;
+  /** When the member's notice was first recorded while this gap is open. */
   readonly at: number;
   readonly held: () => boolean;
   readonly soleWriter?: SoleWriterAdvertisement;
+  /** Signed by this replica's own key, which is never penalized. */
+  readonly own: boolean;
+}
+
+function holds(notice: LoadNoticeRecord): boolean {
+  try {
+    return notice.held();
+  } catch {
+    return false;
+  }
 }
 
 /** Settle with `work`, or reject once `signal` aborts, whichever is first. */
@@ -685,26 +702,30 @@ export class AntiEntropy {
   /**
    * A verified load notice from writer `member`, published by `peer`, shows
    * that this replica lacks some of that writer's state until `held()` is
-   * true. It replaces the member's earlier notice.
+   * true. It replaces the member's earlier notice but keeps when that one
+   * was first recorded, so a notice that stays unresolved expires. `own`
+   * marks a notice signed by this replica's own key, which expires and
+   * fails to load without a penalty.
    */
   loadNotice(
     member: string,
     peer: string,
     held: () => boolean,
-    soleWriter?: Pick<SoleWriterAdvertisement, 'writerVersion' | 'issuedAtMs'>,
+    soleWriter?: Pick<
+      SoleWriterAdvertisement,
+      'writerVersion' | 'issuedAtMs' | 'ownKey'
+    >,
+    own = false,
   ): void {
-    if (this.closed || held()) return;
-    remember(
-      this.noticed,
-      member,
-      {
-        peer,
-        at: this.clock.now(),
-        held,
-        soleWriter: soleWriter ? { ...soleWriter, member, peer } : undefined,
-      },
-      MAX_ADVERTISERS,
-    );
+    const notice: LoadNoticeRecord = {
+      peer,
+      at: this.noticed.get(member)?.at ?? this.clock.now(),
+      held,
+      soleWriter: soleWriter ? { ...soleWriter, member, peer } : undefined,
+      own,
+    };
+    if (this.closed || holds(notice)) return;
+    remember(this.noticed, member, notice, MAX_ADVERTISERS);
     this.gap('load-notice', member);
   }
 
@@ -819,9 +840,10 @@ export class AntiEntropy {
       if (this.host.isKnown(head)) this.advertised.delete(member);
       else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
     }
-    for (const [member, { held, at }] of this.noticed) {
-      if (held()) this.noticed.delete(member);
-      else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
+    for (const [member, notice] of this.noticed) {
+      if (holds(notice)) this.noticed.delete(member);
+      else if (now - notice.at >= this.advertisementTtl())
+        this.dropNotice(member, notice, now);
     }
     for (const cid of this.missing)
       if (this.host.isKnown(cid)) this.missing.delete(cid);
@@ -1080,7 +1102,7 @@ export class AntiEntropy {
     if (this.closed) return;
     const at = this.clock.now();
     this.loads++;
-    const penalized = this.penalizeUnresolved(at);
+    const penalized = this.penalizeUnresolved(at, peer);
     const unresolved = this.abandonMissing(at) || penalized;
     const open = this.refreshGap();
     if (open || unresolved || outcome !== 'loaded')
@@ -1103,22 +1125,37 @@ export class AntiEntropy {
   }
 
   /**
-   * Members whose advertised head, or writers whose noticed state, a load
-   * did not reveal are penalized.
+   * Members whose advertised head a load did not reveal are penalized, and
+   * so is the writer whose noticed state a load from its own `peer` did not
+   * reveal. Other writers' notices stay open until they expire.
    */
-  private penalizeUnresolved(now: number): boolean {
+  private penalizeUnresolved(now: number, peer: string | undefined): boolean {
     let penalized = false;
     for (const [member, { head }] of this.advertised)
       if (!this.host.isKnown(head)) {
         this.penalize(member, now);
         penalized = true;
       }
-    for (const [member, { held }] of this.noticed)
-      if (!held()) {
-        this.penalize(member, now);
+    for (const [member, notice] of this.noticed)
+      if (notice.peer === peer && !holds(notice)) {
+        this.dropNotice(member, notice, now);
         penalized = true;
       }
     return penalized;
+  }
+
+  /** Close an unresolved notice, penalizing its writer unless it is our own key. */
+  private dropNotice(
+    member: string,
+    notice: LoadNoticeRecord,
+    now: number,
+  ): void {
+    if (!notice.own) {
+      this.penalize(member, now);
+      return;
+    }
+    this.noticed.delete(member);
+    this.gapAbandoned = true;
   }
 
   /**

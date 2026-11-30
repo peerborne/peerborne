@@ -8,6 +8,7 @@ import {
   linkLoads,
   project,
   publishedMessage,
+  signingIdentity,
   syntheticText,
 } from '../../../verification/fixtures.mjs';
 
@@ -125,11 +126,31 @@ async function device(adapter, index, identity, path, blockstore) {
 
 async function adopt(target, source) {
   target.document._writers.merge(source.document._writers.current());
+  target.document._readers.merge(source.document._readers.current());
   target.document._keychain.merge(source.document._keychain.history());
   await target.document._keychain.keys();
 }
 
-async function scenario(t, adapter, name) {
+/** The load notices `fixture` publishes, as their decoded fields. */
+function watchNotices(fixture) {
+  const sent = [];
+  const pubsub = fixture.helia.libp2p.services.pubsub;
+  const publish = pubsub.publish;
+  pubsub.publish = async (topic, bytes) => {
+    const raw = await fixture.document._decryptGossipFrame(bytes);
+    const text = raw === undefined ? '' : new TextDecoder().decode(raw);
+    if (text.startsWith('\u0000peerborne/load-notice/1\u0000'))
+      sent.push(JSON.parse(text.slice(text.indexOf('['))));
+    return publish(topic, bytes);
+  };
+  return sent;
+}
+
+/**
+ * Founder device F with a second founder device F2, and with `editor`, a
+ * collaborator writer device E.
+ */
+async function scenario(t, adapter, name, { editor = false } = {}) {
   const path = `/snapshot-only-${adapter}-${name}`;
   const fixtures = [];
   t.after(() =>
@@ -138,13 +159,24 @@ async function scenario(t, adapter, name) {
   const f = await device(adapter, 1, undefined, path);
   fixtures.push(f);
   await f.document.create();
+  const editorIdentity = editor ? await signingIdentity() : undefined;
+  if (editorIdentity) {
+    await f.document._readers.add(editorIdentity.publicKey);
+    await f.document._writers.add(editorIdentity.publicKey);
+  }
   await set(f, adapter, 'e_F_init', 1);
-  const f2 = await device(adapter, 2, f.identity, path);
-  fixtures.push(f2);
-  await adopt(f2, f);
-  assert.equal(await f2.document.sync(await publishedMessage(f)), true);
-  await f2.document.open();
-  return { f, f2, path, fixtures, net: network() };
+  const devices = [[2, f.identity]];
+  if (editorIdentity) devices.push([5, editorIdentity]);
+  const joined = [];
+  for (const [index, identity] of devices) {
+    const fixture = await device(adapter, index, identity, path);
+    fixtures.push(fixture);
+    await adopt(fixture, f);
+    assert.equal(await fixture.document.sync(await publishedMessage(f)), true);
+    await fixture.document.open();
+    joined.push(fixture);
+  }
+  return { f, f2: joined[0], e: joined[1], path, fixtures, net: network() };
 }
 
 /**
@@ -153,15 +185,27 @@ async function scenario(t, adapter, name) {
  * and depend on nothing it made before, and makes edits whose snapshot no
  * catch-up reply can carry. Compaction prunes the first edit from its tree.
  * F2 then makes edits that reach F, over a link both ways unless `oneWay`.
+ * `fragmented` also gives F2 a text with more separate deletions than a
+ * notice can describe, and `editor` adds a collaborator writer device E.
  */
-async function snapshotOnlyTail(t, adapter, { oneWay = false } = {}) {
+async function snapshotOnlyTail(
+  t,
+  adapter,
+  { oneWay = false, fragmented = false, editor = false } = {},
+) {
   const {
     f,
     f2: original,
+    e,
     path,
     fixtures,
     net,
-  } = await scenario(t, adapter, 'restart');
+  } = await scenario(
+    t,
+    adapter,
+    `restart${fragmented ? '-fragmented' : ''}${editor ? '-editor' : ''}`,
+    { editor },
+  );
   await set(original, adapter, 'e_F2_small', 1);
   const checkpoint = await original.document.exportPlaintextCheckpoint();
   await original.close();
@@ -170,6 +214,15 @@ async function snapshotOnlyTail(t, adapter, { oneWay = false } = {}) {
   fixtures.push(f2);
   await f2.document.restorePlaintextCheckpoint(checkpoint);
   await f2.document.open();
+  if (fragmented) {
+    await f2.document.change((doc) =>
+      doc.getText('text').insert(0, 'ab'.repeat(20_000)),
+    );
+    await f2.document.change((doc) => {
+      const text = doc.getText('text');
+      for (let index = 0; index < 20_000; index++) text.delete(index + 1, 1);
+    });
+  }
   for (let index = 1; index <= 4; index++)
     await set(
       f2,
@@ -178,12 +231,17 @@ async function snapshotOnlyTail(t, adapter, { oneWay = false } = {}) {
       syntheticText(LARGE[adapter], 10 + index),
     );
   assert.notEqual(f2.document._latestSnapshot, undefined);
+  const notices = watchNotices(f2);
 
   linkLoads(f, f2);
   if (oneWay) net.send(f2, f);
   else net.link(f, f2);
+  if (e) {
+    linkLoads(e, f2);
+    net.link(e, f2);
+  }
   await set(f2, adapter, 'e_F2_tail', 2);
-  return { f, f2, net, path, fixtures };
+  return { f, f2, e, net, path, fixtures, notices };
 }
 
 for (const adapter of ['yjs', 'automerge', 'loro']) {
@@ -204,6 +262,49 @@ for (const adapter of ['yjs', 'automerge', 'loro']) {
     }
   });
 }
+
+for (const adapter of ['yjs', 'automerge'])
+  test(`${adapter}: beside a collaborator, a founder device loads from its other device the edits only that device's snapshot carries`, async (t) => {
+    const { f, f2, e } = await snapshotOnlyTail(t, adapter, { editor: true });
+    assert.equal((await f.document._writers.users()).length, 2);
+    await until('F and the collaborator hold the missing edit', () =>
+      [f, e].every((fixture) => has(fixture, adapter, 'e_F2_small')),
+    );
+    await until('F records its load from F2', () =>
+      f.events.some((event) => loaded(event) && event.peer === peerOf(f2)),
+    );
+    await until('the collaborator records its load from F2', () =>
+      e.events.some((event) => loaded(event) && event.peer === peerOf(f2)),
+    );
+    await until('F closes its gap', () => !f.document.antiEntropyStatus.gap);
+  });
+
+test('yjs: a writer whose deletions are too many to describe still makes a lagging device load', async (t) => {
+  const adapter = 'yjs';
+  const { f, f2, notices } = await snapshotOnlyTail(t, adapter, {
+    fragmented: true,
+  });
+  await until('F holds the edit only the snapshot carries', () =>
+    has(f, adapter, 'e_F2_small'),
+  );
+  assert.ok(notices.length > 0);
+  assert.ok(notices.every((fields) => fields[9] === ''));
+  assert.ok(
+    f2.document._crdtProvider.encodeVersion(f2.document._document).byteLength >
+      16 * 1024,
+  );
+  assert.equal(
+    f.document.document.getText('text').toString(),
+    f2.document.document.getText('text').toString(),
+  );
+  await until('F closes its gap', () => !f.document.antiEntropyStatus.gap);
+  const loads = f.document.antiEntropyStatus.loads;
+  f.document._lastSyncRequestAt = 0;
+  await f.document.requestSync();
+  await delay(2_000);
+  assert.equal(f.document.antiEntropyStatus.gap, false);
+  assert.equal(f.document.antiEntropyStatus.loads, loads);
+});
 
 test('yjs: a third device that loaded from the lagging device loads the missing edit from the writer', async (t) => {
   const adapter = 'yjs';
@@ -241,38 +342,40 @@ test('yjs: a third device that loaded from the lagging device loads the missing 
   assert.ok(f3.events.some(noticed));
 });
 
-test("yjs: a device that already holds a writer's state answers its load notice without loading", async (t) => {
+test("yjs: a device that already holds a writer's state answers its load notices without loading or listing their snapshot", async (t) => {
   const adapter = 'yjs';
   const { f, f2, net } = await scenario(t, adapter, 'covered');
+  const notices = watchNotices(f2);
   linkLoads(f, f2);
   net.link(f, f2);
-  let notices = 0;
-  const pubsub = f2.helia.libp2p.services.pubsub;
-  const publish = pubsub.publish;
-  pubsub.publish = async (topic, bytes) => {
-    const raw = await f2.document._decryptGossipFrame(bytes);
-    if (
-      raw !== undefined &&
-      new TextDecoder().decode(raw.subarray(0, 32)).includes('load-notice')
-    )
-      notices++;
-    return publish(topic, bytes);
-  };
   for (let index = 1; index <= 4; index++)
     await set(f2, adapter, `e_F2_b${index}`, syntheticText(LARGE.yjs, index));
   await until('F holds every edit', () => has(f, adapter, 'e_F2_b4'));
   assert.notEqual(f2.document._latestSnapshot, undefined);
-  await until('F2 sends a load notice', () => notices > 0);
-  await until('F lists the noticed snapshot as known', async () =>
+  await until(
+    'F remembers a covered notice',
+    () => f.document._coveredLoadNotices.size > 0,
+  );
+  assert.equal(
     f.document._knownSyncSnapshots.has(
       await snapshotHint(f2.document._latestSnapshot),
     ),
+    false,
   );
-  const sent = notices;
+  const verify = f.document._loadNoticeRole;
+  let verifications = 0;
+  f.document._loadNoticeRole = (...args) => {
+    verifications++;
+    return verify.apply(f.document, args);
+  };
+  // F2 answers one requester at most once every 2 s.
+  await delay(2_100);
+  const sent = notices.length;
   f.document._lastSyncRequestAt = 0;
   await f.document.requestSync();
-  await delay(500);
-  assert.equal(notices, sent);
+  await until('F2 answers with another notice', () => notices.length > sent);
+  await delay(200);
+  assert.equal(verifications, 0);
   assert.equal(f.document.antiEntropyStatus.gap, false);
   assert.equal(f.document.antiEntropyStatus.loads, 0);
   assert.ok(!f.events.some((event) => event.type === 'gap'));

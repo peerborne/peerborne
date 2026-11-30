@@ -133,6 +133,7 @@ import { Libp2p } from 'libp2p';
 import type { CreateInvitationOptions, Peerborne } from './peerborne.js';
 import { randomHex, shuffleArray } from './internal/random.js';
 import { bytesToHex } from './internal/hex.js';
+import { sha256 } from './internal/digest.js';
 import { snapshotEnumerableOwnDataObject } from './internal/data-snapshot.js';
 import { readUint8Iterable } from './internal/stream-read.js';
 import {
@@ -1049,7 +1050,10 @@ const settledSnapshotIds = new WeakMap<object, string>();
 // A replica accepts a load notice only for one of its own recent requests.
 const MAX_SENT_SYNC_REQUESTS = 8;
 const MAX_LOAD_NOTICES_SEEN = 128;
+const MAX_COVERED_LOAD_NOTICES = 64;
 const LOAD_NOTICE_INTERVAL_MS = 2_000;
+const MAX_LOAD_NOTICES_PER_INTERVAL = 4;
+const MAX_LOAD_NOTICE_REQUESTERS = 64;
 
 /** Bound ordinary encrypted snapshot/document responses before decoding. */
 export const MAX_DOCUMENT_LOAD_RESPONSE_SIZE = 10 * 1024 * 1024;
@@ -8326,15 +8330,19 @@ export class PeerborneDocument<
         'Initial load',
       )(this._userPublicKey);
       throwIfLoadAborted(signal);
+      // A witness of this replica's own key, from another of its devices,
+      // trusts only that key, so other writers cannot vote against it.
       if (
         session.bootstrap ||
         !session.authorities.some(
           ({ authorityId }) => authorityId === soleWriter.member,
         ) ||
-        session.authorities.some(
-          ({ authorityId }) =>
-            authorityId !== soleWriter.member && authorityId !== local,
-        ) ||
+        (soleWriter.ownKey === true
+          ? soleWriter.member !== local
+          : session.authorities.some(
+              ({ authorityId }) =>
+                authorityId !== soleWriter.member && authorityId !== local,
+            )) ||
         !this._canLoadFromSoleWriter(soleWriter)
       )
         return false;
@@ -8602,7 +8610,8 @@ export class PeerborneDocument<
   private readonly _knownSyncSnapshots = new Set<string>();
   private readonly _sentSyncRequests = new Map<string, number>();
   private _loadNoticesSeen = new Map<string, number>();
-  private _lastLoadNoticeAt = 0;
+  private readonly _coveredLoadNotices = new Set<string>();
+  private readonly _loadNoticesSent = new Map<string, number>();
 
   /** Automatic catch-up state for this document. */
   public get antiEntropyStatus(): AntiEntropyStatus {
@@ -8778,7 +8787,7 @@ export class PeerborneDocument<
       issuedAtMs: now,
       knownSnapshots: [...new Set([
         ...(this._latestSnapshot ? [await syncSnapshotHint(this._latestSnapshot.signature)] : []),
-        ...this._knownSyncSnapshots,
+        ...[...this._knownSyncSnapshots].reverse(),
       ])].slice(0, 32),
       knownTips: [
         ...new Set([
@@ -9118,7 +9127,8 @@ export class PeerborneDocument<
    * Answer `request`, whose reply would not fit a GossipSub frame because of
    * `snapshot`, with a signed load notice. It names the snapshot and this
    * writer's state version, so the requester loads only when it lacks some
-   * of that state. One notice answers one request, at most one every 2 s.
+   * of that state. One notice answers one request, each requester gets at
+   * most one every 2 s, and all requesters together at most four.
    */
   private async _publishLoadNotice(
     request: SyncRequest,
@@ -9131,7 +9141,7 @@ export class PeerborneDocument<
       responderPeer === undefined ||
       responderPeer === request.requesterPeer ||
       now === undefined ||
-      now - this._lastLoadNoticeAt < LOAD_NOTICE_INTERVAL_MS ||
+      !this._loadNoticeAllowed(request.requesterPeer, now) ||
       !this._syncRequestCanBeAdmitted(request, now)
     )
       return;
@@ -9147,7 +9157,7 @@ export class PeerborneDocument<
     } catch {
       version = '';
     }
-    const notice: Omit<LoadNotice, 'signature'> = {
+    const unsigned: Omit<LoadNotice, 'signature' | 'version'> = {
       documentId: this.documentPath,
       responder: await requireSerializePublicKey(
         this._authProvider,
@@ -9160,19 +9170,34 @@ export class PeerborneDocument<
       issuedAtMs: now,
       snapshotHint: await syncSnapshotHint(snapshot.signature),
       snapshotId: await this._snapshotId(snapshot),
-      version,
     };
-    const signature = this._serializeSignature(
-      await this._authProvider.sign(
-        loadNoticeSigningPayload(notice),
-        this._userKey,
-      ),
-    );
+    // Keys and signatures share the notice's bytes with the version, so a
+    // notice that does not fit with it is sent without it.
+    const encode = async (described: string): Promise<Uint8Array> => {
+      const notice = { ...unsigned, version: described };
+      const signature = this._serializeSignature(
+        await this._authProvider.sign(
+          loadNoticeSigningPayload(notice),
+          this._userKey,
+        ),
+      );
+      return encodeLoadNotice({ ...notice, signature });
+    };
+    let bytes: Uint8Array | undefined;
+    for (const described of new Set([version, ''])) {
+      try {
+        bytes = await encode(described);
+        break;
+      } catch {
+        bytes = undefined;
+      }
+    }
     now = this._observeSyncRequestClock();
     if (
+      bytes === undefined ||
       !isCurrent() ||
       now === undefined ||
-      now - this._lastLoadNoticeAt < LOAD_NOTICE_INTERVAL_MS ||
+      !this._loadNoticeAllowed(request.requesterPeer, now) ||
       !this._syncRequestCanBeAdmitted(request, now)
     )
       return;
@@ -9182,28 +9207,42 @@ export class PeerborneDocument<
       request.issuedAtMs,
       128,
     );
-    this._lastLoadNoticeAt = now;
-    await this._publishSyncBytes(
-      encodeLoadNotice({ ...notice, signature }),
-      () => {
-        const dispatch = this._observeSyncRequestClock();
-        return (
-          isCurrent() &&
-          dispatch !== undefined &&
-          isSyncRequestFresh(request, dispatch)
-        );
-      },
-    );
+    this._loadNoticesSent.delete(request.requesterPeer);
+    this._loadNoticesSent.set(request.requesterPeer, now);
+    if (this._loadNoticesSent.size > MAX_LOAD_NOTICE_REQUESTERS)
+      this._loadNoticesSent.delete(this._loadNoticesSent.keys().next().value!);
+    await this._publishSyncBytes(bytes, () => {
+      const dispatch = this._observeSyncRequestClock();
+      return (
+        isCurrent() &&
+        dispatch !== undefined &&
+        isSyncRequestFresh(request, dispatch)
+      );
+    });
+  }
+
+  /**
+   * Whether a load notice may answer `requesterPeer` now: at most one per
+   * requester every 2 s, and at most four to all requesters together.
+   */
+  private _loadNoticeAllowed(requesterPeer: string, now: number): boolean {
+    const last = this._loadNoticesSent.get(requesterPeer);
+    if (last !== undefined && now - last < LOAD_NOTICE_INTERVAL_MS)
+      return false;
+    let recent = 0;
+    for (const at of this._loadNoticesSent.values())
+      if (now - at < LOAD_NOTICE_INTERVAL_MS) recent++;
+    return recent < MAX_LOAD_NOTICES_PER_INTERVAL;
   }
 
   /**
    * The notice's signer, if it is a current writer whose signature verifies:
-   * `'sole-writer'` when no other writer could corroborate it for this
-   * replica.
+   * `'own-key'` when it is this replica's own key, signed by another of its
+   * devices, and `'sole-writer'` when no other writer could corroborate it.
    */
   private async _loadNoticeRole(
     notice: LoadNotice,
-  ): Promise<'sole-writer' | 'writer' | undefined> {
+  ): Promise<'own-key' | 'sole-writer' | 'writer' | undefined> {
     const writers = await this._writers.users();
     const serialize = requireSerializePublicKey(
       this._authProvider,
@@ -9219,6 +9258,8 @@ export class PeerborneDocument<
         )) !== true
       )
         return;
+      if (notice.responder === (await serialize(this._userPublicKey)))
+        return 'own-key';
       return (await this._isSoleWriter(writers, index))
         ? 'sole-writer'
         : 'writer';
@@ -9272,10 +9313,11 @@ export class PeerborneDocument<
   /**
    * Feed a writer's load notice that answers this replica's own request to
    * automatic catch-up. `sender` is the GossipSub publisher of the frame,
-   * which must be the notice's signed `responderPeer`. When this replica
-   * already holds the writer's noticed state, it lists the noticed snapshot
-   * as known so the writer stops answering with it; otherwise the notice
-   * opens a gap that a load from that writer repairs.
+   * which must be the notice's signed `responderPeer`. A notice whose state
+   * this replica holds is remembered, so that writer's next notice for the
+   * same state is answered without verifying it again; it changes nothing
+   * else, since the snapshot it names is not bound to the writer that signed
+   * it. Any other notice opens a gap that a load from that writer repairs.
    */
   private async _handleLoadNotice(
     notice: LoadNotice,
@@ -9290,7 +9332,18 @@ export class PeerborneDocument<
         antiEntropy === undefined ||
         !isCurrent() ||
         now === undefined ||
-        !(await this._loadNoticeAnswersOwnRequest(notice, now)) ||
+        !(await this._loadNoticeAnswersOwnRequest(notice, now))
+      )
+        return;
+      const covered = JSON.stringify([
+        notice.responder,
+        notice.snapshotHint,
+        notice.version === ''
+          ? notice.snapshotId
+          : bytesToHex(await sha256(Base64.toUint8Array(notice.version))),
+      ]);
+      if (
+        this._coveredLoadNotices.has(covered) ||
         !antiEntropy.admitLoadNotice(notice.responder)
       )
         return;
@@ -9319,15 +9372,24 @@ export class PeerborneDocument<
       const held =
         version === undefined
           ? () => this._holdsSnapshotState(notice.snapshotId)
-          : () =>
-              this._crdtProvider.coversVersion?.(this._document, version) ===
-              true;
+          : () => {
+              try {
+                return (
+                  this._crdtProvider.coversVersion?.(
+                    this._document,
+                    version,
+                  ) === true
+                );
+              } catch {
+                return false;
+              }
+            };
       if (held()) {
-        this._knownSyncSnapshots.delete(notice.snapshotHint);
-        this._knownSyncSnapshots.add(notice.snapshotHint);
-        if (this._knownSyncSnapshots.size > 32)
-          this._knownSyncSnapshots.delete(
-            this._knownSyncSnapshots.values().next().value!,
+        this._coveredLoadNotices.delete(covered);
+        this._coveredLoadNotices.add(covered);
+        if (this._coveredLoadNotices.size > MAX_COVERED_LOAD_NOTICES)
+          this._coveredLoadNotices.delete(
+            this._coveredLoadNotices.values().next().value!,
           );
         return;
       }
@@ -9335,9 +9397,15 @@ export class PeerborneDocument<
         notice.responder,
         notice.responderPeer,
         held,
-        role === 'sole-writer' && writerVersion === this._writerKeysVersion
-          ? { writerVersion, issuedAtMs: notice.issuedAtMs }
+        (role === 'sole-writer' || role === 'own-key') &&
+          writerVersion === this._writerKeysVersion
+          ? {
+              writerVersion,
+              issuedAtMs: notice.issuedAtMs,
+              ...(role === 'own-key' ? { ownKey: true } : {}),
+            }
           : undefined,
+        role === 'own-key',
       );
     });
   }

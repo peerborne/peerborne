@@ -14,7 +14,11 @@ import {
   MAX_LOAD_NOTICE_BYTES,
   MAX_LOAD_NOTICE_VERSION_BYTES,
 } from './load-notice.ts';
-import { syncRequestSigningPayload, syncSnapshotHint } from './sync-request.ts';
+import {
+  decodeSyncRequest,
+  syncRequestSigningPayload,
+  syncSnapshotHint,
+} from './sync-request.ts';
 import { AntiEntropy, AntiEntropyBudget } from './anti-entropy.ts';
 import { MAX_GOSSIP_SYNC_MESSAGE_BYTES } from './gossip-frame.ts';
 
@@ -23,14 +27,15 @@ for (const method of ['log', 'info', 'debug', 'warn'])
 
 const auth = new SubtleCrypto();
 const serializer = new JSONSerializer();
-const [writer, otherWriter, reader] = await Promise.all(
-  Array.from({ length: 3 }, () =>
-    crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, [
-      'sign',
-      'verify',
-    ]),
-  ),
-);
+const [writer, otherWriter, collaborator, reader, ...moreReaders] =
+  await Promise.all(
+    Array.from({ length: 8 }, () =>
+      crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, [
+        'sign',
+        'verify',
+      ]),
+    ),
+  );
 const encryptionKey = await crypto.subtle.generateKey(
   { name: 'AES-GCM', length: 256 },
   false,
@@ -41,6 +46,7 @@ const root = 'bafkreigh2akiscaildc5uxiaeu4we7ubxqnv6tyc3bv7heor3weuztdf5y';
 const otherRoot = 'bafkqaaa';
 const localPeer = '12D3KooWThisNode';
 const writerPeer = '12D3KooWWriterNode';
+const laptopPeer = '12D3KooWLaptopNode';
 const readerPeer = '12D3KooWReaderNode';
 const ownRequestId = '12'.repeat(16);
 const snapshotId = 'cd'.repeat(32);
@@ -56,7 +62,11 @@ const quietClock = {
   random: () => 0.5,
 };
 
-function harness(identity = writer, writers = [writer]) {
+function harness(
+  identity = writer,
+  writers = [writer],
+  readers = [reader, ...moreReaders],
+) {
   const published = [];
   const work = { signatures: 0, verifications: 0 };
   const provider = Object.create(auth);
@@ -113,7 +123,8 @@ function harness(identity = writer, writers = [writer]) {
     _knownSyncSnapshots: new Set(),
     _sentSyncRequests: new Map([[ownRequestId, Date.now()]]),
     _loadNoticesSeen: new Map(),
-    _lastLoadNoticeAt: 0,
+    _coveredLoadNotices: new Set(),
+    _loadNoticesSent: new Map(),
     _lastSyncResponseAt: 0,
     _syncRequestsSeen: new Map(),
     _syncRequestClock: 0,
@@ -132,8 +143,8 @@ function harness(identity = writer, writers = [writer]) {
       check: async (key) => writers.some(({ publicKey }) => publicKey === key),
     },
     _readers: {
-      users: async () => [reader.publicKey],
-      check: async (key) => key === reader.publicKey,
+      users: async () => readers.map(({ publicKey }) => publicKey),
+      check: async (key) => readers.some(({ publicKey }) => publicKey === key),
     },
     _keychain: { current: async () => [keyId, encryptionKey] },
     swarm: {
@@ -155,6 +166,10 @@ function harness(identity = writer, writers = [writer]) {
   return { document, published, work, antiEntropy, held };
 }
 
+// A writer replica beside one other writer, `writer`, unless `writers` says otherwise.
+const requester = (writers = [writer, collaborator]) =>
+  harness(collaborator, writers);
+
 async function plaintext(bytes) {
   return auth.decrypt(
     bytes.subarray(keyId.length + auth.nonceBytes),
@@ -168,7 +183,7 @@ async function request(identity = reader, overrides = {}) {
   const unsigned = {
     documentId: '/resume',
     requester: await serialized(identity),
-    requesterPeer: identity === reader ? readerPeer : writerPeer,
+    requesterPeer: readerPeer,
     requestId: '34'.repeat(16),
     issuedAtMs: Date.now(),
     knownTips: [otherRoot],
@@ -187,8 +202,13 @@ async function notice(signer = writer, overrides = {}) {
   const unsigned = {
     documentId: '/resume',
     responder: await serialized(signer),
-    responderPeer: signer === reader ? readerPeer : writerPeer,
-    requester: await serialized(writer),
+    responderPeer:
+      signer === reader
+        ? readerPeer
+        : signer === collaborator
+          ? laptopPeer
+          : writerPeer,
+    requester: await serialized(collaborator),
     requesterPeer: localPeer,
     requestId: ownRequestId,
     issuedAtMs: Date.now(),
@@ -208,12 +228,17 @@ async function notice(signer = writer, overrides = {}) {
 const deliver = (document, candidate, sender = candidate.responderPeer) =>
   document._handleLoadNotice(candidate, undefined, sender);
 
+const ask = (document, asked) =>
+  document._handleSyncRequest(asked, undefined, asked.requesterPeer);
+
+const snapshotSignature = new Uint8Array([6]);
+
 // A writer whose catch-up reply needs a snapshot too large for a frame.
 function oversizedResponder() {
   const responder = harness();
   responder.document._latestSnapshot = {
     state: { body: 's'.repeat(MAX_GOSSIP_SYNC_MESSAGE_BYTES) },
-    signature: new Uint8Array([6]),
+    signature: snapshotSignature,
     lastChangeNodeCID: root,
     compactedCount: 1,
     timestamp: 1,
@@ -222,19 +247,25 @@ function oversizedResponder() {
   return responder;
 }
 
+async function notices(published) {
+  const decoded = [];
+  for (const bytes of published) {
+    const raw = await plaintext(bytes);
+    if (isLoadNotice(raw)) decoded.push(decodeLoadNotice(raw));
+  }
+  return decoded;
+}
+
 test('a writer answers a request its reply cannot carry with one signed load notice', async () => {
   const { document, published, work } = oversizedResponder();
   const asked = await request();
-  await document._handleSyncRequest(asked, undefined, readerPeer);
+  await ask(document, asked);
   assert.equal(published.length, 1);
   const raw = await plaintext(published[0]);
   assert.equal(isLoadNotice(raw), true);
   const decoded = decodeLoadNotice(raw);
   assert.deepEqual(
-    {
-      ...decoded,
-      signature: undefined,
-    },
+    { ...decoded, signature: undefined },
     {
       documentId: '/resume',
       responder: await serialized(writer),
@@ -243,7 +274,7 @@ test('a writer answers a request its reply cannot carry with one signed load not
       requesterPeer: readerPeer,
       requestId: asked.requestId,
       issuedAtMs: decoded.issuedAtMs,
-      snapshotHint: await syncSnapshotHint(new Uint8Array([6])),
+      snapshotHint: await syncSnapshotHint(snapshotSignature),
       snapshotId,
       version: Base64.fromUint8Array(version),
       signature: undefined,
@@ -260,33 +291,50 @@ test('a writer answers a request its reply cannot carry with one signed load not
   assert.equal(work.signatures, 1);
   assert.equal(document._lastSyncResponseAt, 0);
 
-  // The same request is never noticed twice, and notices are spaced.
-  document._lastLoadNoticeAt = 0;
-  await document._handleSyncRequest(asked, undefined, readerPeer);
+  // The same request is never answered twice.
+  document._loadNoticesSent.clear();
+  await ask(document, asked);
   assert.equal(published.length, 1);
-  await document._handleSyncRequest(
-    await request(reader, { requestId: '35'.repeat(16) }),
-    undefined,
-    readerPeer,
+});
+
+test('one requester cannot starve others of notices, and all requesters share a cap', async () => {
+  const { document, published } = oversizedResponder();
+  await ask(document, await request());
+  await ask(document, await request(reader, { requestId: '35'.repeat(16) }));
+  assert.equal(published.length, 1);
+  const peers = ['A', 'B', 'C', 'D'].map((name) => `12D3KooWReader${name}`);
+  for (const [index, peer] of peers.entries())
+    await ask(
+      document,
+      await request(moreReaders[index], {
+        requesterPeer: peer,
+        requestId: (40 + index).toString(16).repeat(16),
+      }),
+    );
+  const answered = await notices(published);
+  assert.deepEqual(
+    answered.map(({ requesterPeer }) => requesterPeer),
+    [readerPeer, ...peers.slice(0, 3)],
   );
-  assert.equal(published.length, 2);
-  await document._handleSyncRequest(
-    await request(reader, { requestId: '36'.repeat(16) }),
-    undefined,
-    readerPeer,
+  for (const at of document._loadNoticesSent.keys())
+    document._loadNoticesSent.set(at, Date.now() - 2_000);
+  await ask(
+    document,
+    await request(moreReaders[3], {
+      requesterPeer: peers[3],
+      requestId: '4a'.repeat(16),
+    }),
   );
-  assert.equal(published.length, 2);
-  assert.equal(work.signatures, 2);
+  assert.equal((await notices(published)).at(-1).requesterPeer, peers[3]);
 });
 
 test('no notice answers a requester that knows the snapshot, or a version too large to send', async () => {
   const { document, published } = oversizedResponder();
-  await document._handleSyncRequest(
+  await ask(
+    document,
     await request(reader, {
-      knownSnapshots: [await syncSnapshotHint(new Uint8Array([6]))],
+      knownSnapshots: [await syncSnapshotHint(snapshotSignature)],
     }),
-    undefined,
-    readerPeer,
   );
   assert.equal(published.length, 1);
   assert.equal(isLoadNotice(await plaintext(published[0])), false);
@@ -294,39 +342,154 @@ test('no notice answers a requester that knows the snapshot, or a version too la
   const large = oversizedResponder();
   large.document._crdtProvider.encodeVersion = () =>
     new Uint8Array(MAX_LOAD_NOTICE_VERSION_BYTES + 1);
-  await large.document._handleSyncRequest(
-    await request(),
-    undefined,
-    readerPeer,
-  );
-  assert.equal(
-    decodeLoadNotice(await plaintext(large.published[0])).version,
-    '',
-  );
+  await ask(large.document, await request());
+  assert.equal((await notices(large.published))[0].version, '');
+});
+
+test('a notice whose keys and signature leave no room for the version is sent without it', async () => {
+  const { document, published, work } = oversizedResponder();
+  const provider = document._authProvider;
+  provider.serializePublicKey = async (key) =>
+    key === writer.publicKey ? 'w'.repeat(4_000) : auth.serializePublicKey(key);
+  provider.sign = async () => {
+    work.signatures++;
+    return new Uint8Array(6_000).fill(1);
+  };
+  document._crdtProvider.encodeVersion = () =>
+    new Uint8Array(MAX_LOAD_NOTICE_VERSION_BYTES).fill(2);
+  await ask(document, await request());
+  const [sent] = await notices(published);
+  assert.equal(sent.version, '');
+  assert.equal(sent.responder, 'w'.repeat(4_000));
+  assert.equal(work.signatures, 2);
+
+  // A notice that cannot be signed is not sent, and its request stays open.
+  const unsigned = oversizedResponder();
+  unsigned.document._authProvider.sign = async () => {
+    throw new Error('signer unavailable');
+  };
+  await ask(unsigned.document, await request());
+  assert.equal(unsigned.published.length, 0);
+  assert.equal(unsigned.document._syncRequestsSeen.size, 0);
+  assert.equal(unsigned.document._loadNoticesSent.size, 0);
 });
 
 test("a current writer's notice for this replica's request opens a sole-writer gap", async () => {
-  const { document, antiEntropy } = harness();
+  const { document, antiEntropy } = requester();
   await deliver(document, await notice());
   assert.equal(antiEntropy.status().gap, true);
   const recorded = antiEntropy.noticed.get(await serialized(writer));
   assert.equal(recorded.peer, writerPeer);
   assert.equal(recorded.soleWriter.member, await serialized(writer));
   assert.equal(recorded.soleWriter.writerVersion, 1);
+  assert.equal(recorded.soleWriter.ownKey, undefined);
+  assert.equal(recorded.own, false);
   assert.equal(recorded.held(), false);
 });
 
-test('a notice whose state this replica holds lists its snapshot instead of opening a gap', async () => {
-  const { document, antiEntropy, held } = harness();
-  held.version = true;
-  await deliver(document, await notice());
-  assert.equal(antiEntropy.status().gap, false);
-  assert.deepEqual([...document._knownSyncSnapshots], ['ab'.repeat(32)]);
+test("a notice signed by this replica's own key on another device is a witness beside any other writers", async () => {
+  const writers = [writer, collaborator, otherWriter];
+  const { document, antiEntropy } = requester(writers);
+  await deliver(document, await notice(collaborator));
+  const own = await serialized(collaborator);
+  const recorded = antiEntropy.noticed.get(own);
+  assert.equal(recorded.own, true);
+  assert.deepEqual(recorded.soleWriter, {
+    member: own,
+    peer: laptopPeer,
+    writerVersion: 1,
+    issuedAtMs: recorded.soleWriter.issuedAtMs,
+    ownKey: true,
+  });
 
-  const identity = harness();
+  // An unresolved own-key notice closes without a penalty.
+  assert.equal(antiEntropy.penalizeUnresolved(Date.now(), laptopPeer), true);
+  assert.equal(antiEntropy.noticed.has(own), false);
+  assert.equal(antiEntropy.penalties.has(own), false);
+
+  const authorities = await Promise.all(writers.map(serialized));
+  const attempt = async (witness) => {
+    const probed = [];
+    const address = { toString: () => `/p2p/${witness.peer}` };
+    Object.assign(document, {
+      _shuffledPeers: async (onlyPeer) => {
+        assert.equal(onlyPeer, witness.peer);
+        return [address];
+      },
+      _captureLoadSession: async () => ({
+        authorities: authorities.map((authorityId) => ({ authorityId })),
+        bootstrap: false,
+      }),
+      _addressLoadSession: (_session, responder) => {
+        probed.push(responder);
+        throw new Error('probe reached');
+      },
+    });
+    const result = await document
+      ._loadAuthenticated(witness.peer, undefined, witness, true)
+      .then(
+        (loaded) => loaded,
+        (error) => error.name,
+      );
+    return { result, probed };
+  };
+  const witness = {
+    member: own,
+    peer: laptopPeer,
+    writerVersion: 1,
+    issuedAtMs: Date.now(),
+    ownKey: true,
+  };
+  assert.deepEqual(await attempt(witness), {
+    result: 'LoadQuorumFailedError',
+    probed: [laptopPeer],
+  });
+  for (const refused of [
+    { ...witness, ownKey: undefined },
+    { ...witness, member: await serialized(writer), peer: writerPeer },
+    { ...witness, writerVersion: 2 },
+  ])
+    assert.deepEqual(await attempt(refused), { result: false, probed: [] });
+});
+
+test("a covered notice changes no requested snapshot, even when another writer's snapshot is named", async () => {
+  const { document, antiEntropy, held, work, published } = harness(reader, [
+    writer,
+    otherWriter,
+  ]);
+  held.version = true;
+  const theirs = await syncSnapshotHint(snapshotSignature);
+  const forged = await notice(otherWriter, {
+    requester: await serialized(reader),
+    snapshotHint: theirs,
+  });
+  await deliver(document, forged);
+  assert.equal(antiEntropy.status().gap, false);
+  assert.deepEqual([...document._knownSyncSnapshots], []);
+  await document.requestSync();
+  assert.deepEqual(
+    decodeSyncRequest(await plaintext(published.at(-1))).knownSnapshots,
+    [],
+  );
+
+  // The same writer's next notice for the same state needs no verification.
+  const verified = work.verifications;
+  document._sentSyncRequests.set('59'.repeat(16), Date.now());
+  await deliver(
+    document,
+    await notice(otherWriter, {
+      requester: await serialized(reader),
+      requestId: '59'.repeat(16),
+      snapshotHint: theirs,
+    }),
+  );
+  assert.equal(work.verifications, verified);
+
+  const identity = requester();
   identity.document._includedSnapshots = [snapshotId];
   await deliver(identity.document, await notice(writer, { version: '' }));
   assert.equal(identity.antiEntropy.status().gap, false);
+  assert.deepEqual([...identity.document._knownSyncSnapshots], []);
 });
 
 test('forged, misdirected, stale and non-writer notices open no gap', async () => {
@@ -352,16 +515,16 @@ test('forged, misdirected, stale and non-writer notices open no gap', async () =
     ['future', await notice(writer, { issuedAtMs: Date.now() + 31_000 })],
   ];
   for (const [label, candidate] of cases) {
-    const { document, antiEntropy } = harness();
+    const { document, antiEntropy } = requester();
     await deliver(document, candidate);
     assert.equal(antiEntropy.status().gap, false, label);
   }
-  const relayed = harness();
+  const relayed = requester();
   await deliver(relayed.document, valid, readerPeer);
   assert.equal(relayed.antiEntropy.status().gap, false);
   assert.equal(relayed.work.verifications, 0);
 
-  const expired = harness();
+  const expired = requester();
   expired.document._sentSyncRequests.set(ownRequestId, Date.now() - 61_000);
   await deliver(expired.document, valid);
   assert.equal(expired.antiEntropy.status().gap, false);
@@ -391,20 +554,24 @@ test('a notice from one of two writers is not a sole-writer notice, and two writ
   );
 });
 
-test('a replayed notice is counted once and a flood is bounded before verification', async () => {
-  const { document, antiEntropy, work } = harness();
+test('the replay ledger counts a notice once even after its writer cooldown ends', async () => {
+  const { document, antiEntropy, work } = requester();
   const valid = await notice();
   await deliver(document, valid);
-  const verified = work.verifications;
-  assert.equal(verified, 1);
+  assert.equal(work.verifications, 1);
+  assert.equal(antiEntropy.noticed.size, 1);
   antiEntropy.noticed.clear();
-  for (let index = 0; index < 20; index++) await deliver(document, valid);
+  antiEntropy.peerSignals.clear();
+  antiEntropy.advertisementTokens = 4;
+  await deliver(document, valid);
   assert.equal(antiEntropy.noticed.size, 0);
-  assert.equal(work.verifications, verified);
+  assert.equal(work.verifications, 1);
+});
 
+test('a notice flood is bounded before verification', async () => {
   // Notices that claim the writer but carry another key's signature each
   // spend one verification from a budget of four, refilled every 2 s.
-  const flood = harness();
+  const flood = requester();
   const ids = Array.from({ length: 40 }, (_, index) =>
     index.toString(16).padStart(32, '0'),
   );
@@ -424,8 +591,8 @@ test('a replayed notice is counted once and a flood is bounded before verificati
   assert.equal(flood.antiEntropy.status().gap, false);
 });
 
-test('a notice gap is not retracted by a request naming a held head, and a load that leaves it open penalizes the writer', async () => {
-  const { document, antiEntropy } = harness();
+test('a notice gap is not retracted by a held head, and only a load from its writer that leaves it open penalizes that writer', async () => {
+  const { document, antiEntropy } = requester();
   await deliver(document, await notice());
   const member = await serialized(writer);
   antiEntropy.advertised.set(member, {
@@ -437,15 +604,18 @@ test('a notice gap is not retracted by a request naming a held head, and a load 
   antiEntropy.retractAdvertisement(member);
   assert.equal(antiEntropy.noticed.has(member), true);
   assert.equal(antiEntropy.status().gap, true);
-  assert.equal(antiEntropy.penalizeUnresolved(Date.now()), true);
+  assert.equal(antiEntropy.penalizeUnresolved(Date.now(), readerPeer), false);
+  assert.equal(antiEntropy.noticed.has(member), true);
+  assert.equal(antiEntropy.penalizeUnresolved(Date.now(), writerPeer), true);
   assert.equal(antiEntropy.noticed.has(member), false);
+  assert.equal(antiEntropy.penalties.has(member), true);
   document._sentSyncRequests.set('58'.repeat(16), Date.now());
   await deliver(document, await notice(writer, { requestId: '58'.repeat(16) }));
   assert.equal(antiEntropy.noticed.has(member), false);
 });
 
-test('the topic validator accepts a current writer notice and rejects forged or relayed ones', async () => {
-  const { document } = harness();
+test('the topic validator accepts a current writer notice and rejects forged, relayed and flooded ones', async () => {
+  const { document, work } = harness();
   const pubsub = document.swarm.heliaNode.libp2p.services.pubsub;
   const validators = new Map();
   Object.assign(pubsub, {
@@ -502,16 +672,42 @@ test('the topic validator accepts a current writer notice and rejects forged or 
     TopicValidatorResult.Reject,
   );
   assert.equal(
-    await validate(undefined, await message(await notice(reader))),
-    TopicValidatorResult.Reject,
-  );
-  assert.equal(
     await validate(
       undefined,
       await message(await notice(writer, { issuedAtMs: Date.now() - 61_000 })),
     ),
     TopicValidatorResult.Ignore,
   );
+
+  // A notice that names no current writer costs no verification; one that
+  // names a writer but fails its signature costs one, and is rejected so
+  // GossipSub penalizes the peer that sent it.
+  const before = work.verifications;
+  for (let index = 0; index < 20; index++)
+    assert.equal(
+      await validate(
+        undefined,
+        await message(
+          await notice(reader, {
+            requestId: index.toString(16).padStart(32, '0'),
+          }),
+        ),
+      ),
+      TopicValidatorResult.Reject,
+    );
+  assert.equal(work.verifications, before);
+  for (let index = 0; index < 5; index++)
+    assert.equal(
+      await validate(undefined, {
+        ...(await message(valid)),
+        data: await frame({
+          ...valid,
+          signature: (await notice(otherWriter)).signature,
+        }),
+      }),
+      TopicValidatorResult.Reject,
+    );
+  assert.equal(work.verifications, before + 5);
 });
 
 test('the codec rejects malformed notices and binds every field to its own domain', async () => {

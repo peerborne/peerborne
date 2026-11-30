@@ -4307,7 +4307,7 @@ describe('YjsProvider versions', () => {
     ).toBe(false);
   });
 
-  test('a malformed version is not covered', () => {
+  test('a malformed version is not covered, and an empty one always is', () => {
     const provider = new YjsProvider();
     const document = provider.newDocument();
     for (const version of [
@@ -4319,5 +4319,6 @@ describe('YjsProvider versions', () => {
     expect(
       provider.coversVersion(document, provider.encodeVersion(document)),
     ).toBe(true);
+    expect(provider.coversVersion(document, new Uint8Array([0, 0]))).toBe(true);
   });
 });

@@ -1097,3 +1097,76 @@ describe('anti-entropy load notices', () => {
     expect(antiEntropy.admitLoadNotice('m')).toBe(true);
   });
 });
+
+describe('anti-entropy load notices that stay unresolved', () => {
+  test('repeated notices keep the first time, so an unresolved notice expires and is reported', async () => {
+    const { time, state, events, antiEntropy } = setup();
+    state.connected = new Set(['w']);
+    antiEntropy.start();
+    await time.to(1_000);
+    for (let at = 1_000; at < 200_000; at += 30_000) {
+      await time.to(at);
+      if (antiEntropy.admitLoadNotice('m'))
+        antiEntropy.loadNotice('m', 'w', () => false);
+    }
+    const abandoned = events.find((event) => event.type === 'abandoned');
+    expect(abandoned).toBeDefined();
+    expect(abandoned!.at - START).toBeGreaterThanOrEqual(136_000);
+    expect(abandoned!.at - START).toBeLessThan(170_000);
+    expect(state.loads).toEqual([]);
+  });
+
+  test("this replica's own key is never penalized for an unresolved notice", async () => {
+    const { time, host, state, events, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['laptop']);
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.loadNotice(
+      'me',
+      'laptop',
+      () => false,
+      { writerVersion: 1, issuedAtMs: START + 1_000, ownKey: true },
+      true,
+    );
+    await time.to(21_000);
+    expect(state.loads).toEqual([{ peer: 'laptop', at: 21_000 }]);
+    expect(events.some((event) => event.type === 'abandoned')).toBe(true);
+    await time.to(52_000);
+    expect(antiEntropy.admitLoadNotice('me')).toBe(true);
+  });
+
+  test('a corroborated load does not penalize the other writer whose notice it leaves open', async () => {
+    const { time, state, antiEntropy } = setup();
+    state.connected = new Set(['w1', 'w2']);
+    let second = false;
+    state.load = async () => {
+      second = true;
+      return true;
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.loadNotice('m1', 'w1', () => false);
+    await time.to(1_500);
+    antiEntropy.loadNotice('m2', 'w2', () => second);
+    await time.to(21_000);
+    expect(state.loads).toEqual([{ peer: 'w2', at: 21_000 }]);
+    expect(antiEntropy.status().gap).toBe(true);
+    await time.to(32_000);
+    expect(antiEntropy.admitLoadNotice('m1')).toBe(true);
+  });
+
+  test('a notice whose check throws counts as not held', async () => {
+    const { time, events, antiEntropy } = setup();
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.loadNotice('m', 'w', () => {
+      throw new Error('provider failed');
+    });
+    expect(antiEntropy.status().gap).toBe(true);
+    antiEntropy.remoteStateApplied();
+    await time.to(10_000);
+    expect(antiEntropy.status().gap).toBe(true);
+    expect(events.some((event) => event.type === 'gap')).toBe(true);
+  });
+});
