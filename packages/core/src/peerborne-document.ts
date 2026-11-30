@@ -60,13 +60,17 @@ import {
   assertCheckpointStorageKey,
   captureDocumentCheckpoint,
   captureEncryptedDocumentCheckpoint,
-  checkpointDecode,
-  checkpointEncode,
+  checkpointChanges,
+  checkpointChangesByteLength,
   decodeCheckpointState,
   digestDocumentCheckpointPayload,
   encodeCheckpointState,
+  isSnapshotBoundary,
   openSealedDocumentCheckpoint,
+  restoreCheckpointChanges,
   sealDocumentCheckpoint,
+  type CheckpointChanges,
+  type CheckpointDocumentForm,
   type DocumentCheckpoint,
 } from './document-checkpoint.js';
 import { canCommitBeeKEMPathUpdate, checkpointCommitmentPermitsRestore } from './policy/beekem-transition.js';
@@ -9036,6 +9040,7 @@ export class PeerborneDocument<
   private _foundingPublication = false;
   private _preOpenAuthorityPathReserved = false;
   private _localCheckpointReady = false;
+  private _checkpointOutput: Promise<unknown> = Promise.resolve();
   private _lastSyncRequestAt = 0;
   private _lastSyncResponseAt = 0;
   private _antiEntropy?: AntiEntropy;
@@ -9740,27 +9745,42 @@ export class PeerborneDocument<
     storageKey: CryptoKey,
   ): Promise<Uint8Array> {
     assertCheckpointStorageKey(storageKey, 'encrypt');
-    const checkpoint = await this.exportPlaintextCheckpoint();
-    try {
-      return await sealDocumentCheckpoint(
-        checkpoint,
-        this.documentPath,
-        storageKey,
-      );
-    } finally {
-      checkpoint.payload.fill(0);
-    }
+    return this._exportCheckpoint(async (checkpoint) => {
+      try {
+        return await sealDocumentCheckpoint(
+          checkpoint,
+          this.documentPath,
+          storageKey,
+        );
+      } finally {
+        checkpoint.payload.fill(0);
+      }
+    });
   }
 
   /**
    * Capture a bounded, self-signed local checkpoint as plaintext. The payload
-   * is unencrypted JSON holding this document's state and its raw document
+   * is unencrypted binary holding this document's state and its raw document
    * keys. Never store it unencrypted and never transmit it; use
    * `exportEncryptedCheckpoint()` unless the application encrypts it at once
-   * with its own authenticated storage format.
+   * with its own authenticated storage format. A state larger than
+   * `MAX_DOCUMENT_CHECKPOINT_BYTES` rejects with
+   * `DocumentCheckpointLimitError`. Local changes wait only while the state
+   * is captured, not while the checkpoint is signed, and exports resolve in
+   * the order they captured the state.
    */
   public async exportPlaintextCheckpoint(): Promise<DocumentCheckpoint> {
-    return this._runStateMutation(async () => {
+    return this._exportCheckpoint(async (checkpoint) => checkpoint);
+  }
+
+  /**
+   * Capture the state under the state queue, then sign it and pass it to
+   * `finish` after every earlier export has finished.
+   */
+  private async _exportCheckpoint<T>(
+    finish: (checkpoint: DocumentCheckpoint) => Promise<T>,
+  ): Promise<T> {
+    const exported = await this._runStateMutation(async () => {
       if (this._inTransaction || this._hashes.size === 0)
         throw new Error('No committed document state to checkpoint');
       const message: CRDTSyncMessage<ChangesType> = {
@@ -9772,9 +9792,6 @@ export class PeerborneDocument<
               changeId: this._lastSyncMessage.changeId,
               changes: this._lastSyncMessage.changes,
             }),
-        ...(this._latestSnapshot === undefined
-          ? {}
-          : { snapshot: this._latestSnapshot }),
       };
       assertCheckpointChangeHistory(this.documentPath, message, this._hashes);
       if (this._beekemInitialized && !this._kemKeyPair)
@@ -9783,52 +9800,49 @@ export class PeerborneDocument<
         this._beekemInitialized && this._beekem
           ? await this._beekem.exportLocalState(this._kemKeyPair!.publicKey)
           : null;
+      const changes = (value: ChangesType) =>
+        checkpointChanges(value, this._changesSerializer);
+      const snapshot = this._latestSnapshot;
+      const snapshotState =
+        snapshot === undefined ? undefined : changes(snapshot.state);
+      const [documentForm, document] = this._checkpointDocument(snapshot);
       const payload = encodeCheckpointState({
-        format: 'peerborne/local-document-checkpoint/4',
         documentPath: this.documentPath,
         owner: await requireSerializePublicKey(
           this._authProvider,
           'Local checkpoint',
         )(this._userPublicKey),
-        document: checkpointEncode(
-          this._changesSerializer.serializeChanges(
-            this._crdtProvider.getHistory(this._document),
-          ),
+        documentForm,
+        document,
+        readers: changes(this._readers.current()),
+        writers: changes(this._writers.current()),
+        keychain: changes(this._keychain.history()),
+        actors: encodeCRDTActorManifest(this._actorBindings.registrations()),
+        writerActors: encodeCRDTActorManifest(
+          this._aclActorBindings?.[crdtWriterChangeNode].registrations() ?? [],
         ),
-        readers: checkpointEncode(
-          this._changesSerializer.serializeChanges(this._readers.current()),
+        readerActors: encodeCRDTActorManifest(
+          this._aclActorBindings?.[crdtReaderChangeNode].registrations() ?? [],
         ),
-        writers: checkpointEncode(
-          this._changesSerializer.serializeChanges(this._writers.current()),
-        ),
-        keychain: checkpointEncode(
-          this._changesSerializer.serializeChanges(this._keychain.history()),
-        ),
-        actors: checkpointEncode(
-          encodeCRDTActorManifest(this._actorBindings.registrations()),
-        ),
-        writerActors: checkpointEncode(
-          encodeCRDTActorManifest(
-            this._aclActorBindings?.[crdtWriterChangeNode].registrations() ??
-              [],
-          ),
-        ),
-        readerActors: checkpointEncode(
-          encodeCRDTActorManifest(
-            this._aclActorBindings?.[crdtReaderChangeNode].registrations() ??
-              [],
-          ),
-        ),
-        message: checkpointEncode(
-          this._syncMessageSerializer.serializeSyncMessage(message),
-        ),
+        message: this._syncMessageSerializer.serializeSyncMessage(message),
+        snapshot:
+          snapshot === undefined
+            ? null
+            : {
+                state: snapshotState!,
+                lastChangeNodeCID: snapshot.lastChangeNodeCID,
+                compactedCount: snapshot.compactedCount,
+                includes: [...(snapshot.includes ?? [])],
+                signature: snapshot.signature,
+                timestamp: snapshot.timestamp,
+              },
         hashes: [...this._hashes],
         ancestors: [...this._referencedAncestors],
         recentTips: this._recentTips.map(({ cid, kind }) => [cid, kind]),
         ownBlocks: [...this._ownBlocks],
         gcCandidates: [...this._gcCandidates],
         snapshotCovered:
-          this._latestSnapshot === undefined
+          snapshot === undefined
             ? []
             : [...(this._snapshotCovered ?? [])].filter((cid) =>
                 this._hashes.has(cid),
@@ -9836,50 +9850,89 @@ export class PeerborneDocument<
         documentChangeCount: this._documentChangeCount,
         changesSinceSnapshot: this._changesSinceSnapshot,
         historyVisibility: this._historyVisibility,
-        invitationEpoch:
-          this._invitationEpoch === undefined
-            ? null
-            : checkpointEncode(this._invitationEpoch),
+        invitationEpoch: this._invitationEpoch ?? null,
         beekem:
           beekem === null
             ? null
             : {
                 generation: beekem.generation,
-                leafPublicKey: checkpointEncode(beekem.leafPublicKey),
-                sealedLeafPrivateKey:
-                  beekem.sealedLeafPrivateKey === null
-                    ? null
-                    : checkpointEncode(beekem.sealedLeafPrivateKey),
+                leafPublicKey: beekem.leafPublicKey,
+                sealedLeafPrivateKey: beekem.sealedLeafPrivateKey,
                 welcome:
                   beekem.welcome === null
                     ? null
                     : serializeBeeKEMLocalRecovery(beekem.welcome),
-                digest:
-                  beekem.lastAppliedUpdateDigest === null
-                    ? null
-                    : checkpointEncode(beekem.lastAppliedUpdateDigest),
-                parentTreeHash:
-                  beekem.lastAppliedParentTreeHash === null
-                    ? null
-                    : checkpointEncode(beekem.lastAppliedParentTreeHash),
+                digest: beekem.lastAppliedUpdateDigest,
+                parentTreeHash: beekem.lastAppliedParentTreeHash,
               },
         readerLeaves: [...this._readerLeafIndices],
-        readerKemKeys: [...this._readerKemPublicKeys].map(
-          ([authority, key]) => [authority, checkpointEncode(key)],
-        ),
+        readerKemKeys: [...this._readerKemPublicKeys],
         welcomes: [...this._beekemWelcomeByLeaf].map(([leaf, welcome]) => [
           leaf,
           serializeBeeKEMWelcomeV2ForWire(welcome),
         ]),
       });
-      const signature = copyUnsharedUint8Array(
-        await this._authProvider.sign(new Uint8Array(payload), this._userKey),
-        1,
-        8192,
-        'Checkpoint signature',
-      );
-      return { payload, signature };
+      const result = this._checkpointOutput.then(async () => {
+        try {
+          const signature = copyUnsharedUint8Array(
+            await this._authProvider.sign(
+              new Uint8Array(payload),
+              this._userKey,
+            ),
+            1,
+            8192,
+            'Checkpoint signature',
+          );
+          return await finish({ payload, signature });
+        } catch (error) {
+          payload.fill(0);
+          throw error;
+        }
+      });
+      this._checkpointOutput = result.catch(() => undefined);
+      return { result };
     });
+    return exported.result;
+  }
+
+  /**
+   * The document state in its most compact form: the changes after the latest
+   * snapshot, which the checkpoint stores anyway, unless they outgrow the
+   * full state.
+   */
+  private _checkpointDocument(
+    snapshot: CRDTSnapshotNode<ChangesType> | undefined,
+  ): [CheckpointDocumentForm, CheckpointChanges] {
+    const provider = this._crdtProvider;
+    const changes = (value: ChangesType) =>
+      checkpointChanges(value, this._changesSerializer);
+    const full = (): [CheckpointDocumentForm, CheckpointChanges] =>
+      provider.compactSnapshots &&
+      provider.getSnapshot &&
+      provider.applySnapshot
+        ? ['snapshot', changes(provider.getSnapshot(this._document))]
+        : ['history', changes(provider.getHistory(this._document))];
+    if (snapshot === undefined || !provider.getChangesSinceSnapshot)
+      return full();
+    const base = this._bareSnapshotState(snapshot.state);
+    let since: ChangesType | undefined;
+    try {
+      since = provider.getChangesSinceSnapshot(this._document, base);
+    } catch {
+      return full();
+    }
+    if (since === undefined) return full();
+    const sinceSnapshot = changes(since);
+    if (
+      checkpointChangesByteLength(sinceSnapshot) <=
+      checkpointChangesByteLength(changes(base))
+    )
+      return ['since-snapshot', sinceSnapshot];
+    const fallback = full();
+    return checkpointChangesByteLength(fallback[1]) <
+      checkpointChangesByteLength(sinceSnapshot)
+      ? fallback
+      : ['since-snapshot', sinceSnapshot];
   }
 
   /**
@@ -9988,8 +10041,8 @@ export class PeerborneDocument<
           'Local checkpoint belongs to another document or identity',
         );
       }
-      const decodeChanges = (encoded: string) =>
-        this._changesSerializer.deserializeChanges(checkpointDecode(encoded));
+      const decodeChanges = (changes: CheckpointChanges) =>
+        restoreCheckpointChanges(changes, this._changesSerializer);
       const readers = this._aclProvider.initialize();
       const writers = this._aclProvider.initialize();
       readers.merge(decodeChanges(state.readers));
@@ -10007,11 +10060,10 @@ export class PeerborneDocument<
       preparedKeychain.commit();
       if ((await keychain.keys()).length === 0)
         throw new Error('Checkpoint has no document keys');
-      const history = decodeChanges(state.document);
       const actorBindings = new CRDTActorBindings();
       const binding = this._actorBinding();
       const registrations = decodeCRDTActorManifest(
-        checkpointDecode(state.actors),
+        new Uint8Array(state.actors),
       );
       if (binding !== undefined) {
         actorBindings.record(
@@ -10034,20 +10086,49 @@ export class PeerborneDocument<
           state.readerActors,
         ),
       };
-      const document = this._crdtProvider.remoteChange(
-        this._crdtProvider.newDocument(),
-        history,
-      );
       const message = snapshotSyncMessageForContext<ChangesType>(
         this._syncMessageSerializer.deserializeSyncMessage(
-          checkpointDecode(state.message),
+          new Uint8Array(state.message),
         ),
         'ordinary-sync-v1',
       );
+      if (message.snapshot !== undefined)
+        throw new Error('Invalid checkpoint change root');
       const hashes = new Set(state.hashes);
       assertCheckpointChangeHistory(this.documentPath, message, hashes);
-      const { snapshot, ...retainedMessage } = message;
+      const snapshot: CRDTSnapshotNode<ChangesType> | undefined =
+        state.snapshot === null
+          ? undefined
+          : {
+              state: decodeChanges(state.snapshot.state),
+              lastChangeNodeCID: state.snapshot.lastChangeNodeCID,
+              compactedCount: state.snapshot.compactedCount,
+              ...(state.snapshot.includes.length > 0
+                ? { includes: state.snapshot.includes }
+                : {}),
+              signature: state.snapshot.signature,
+              timestamp: state.snapshot.timestamp,
+            };
       if (snapshot !== undefined) await this._snapshotId(snapshot);
+      const provider = this._crdtProvider;
+      const fromState = (value: ChangesType) =>
+        provider.applySnapshot
+          ? provider.applySnapshot(provider.newDocument(), value)
+          : provider.remoteChange(provider.newDocument(), value);
+      const stored = decodeChanges(state.document);
+      if (state.documentForm === 'snapshot' && !provider.applySnapshot)
+        throw new Error(
+          'Checkpoint state needs a provider that applies snapshots',
+        );
+      const document =
+        state.documentForm === 'history'
+          ? provider.remoteChange(provider.newDocument(), stored)
+          : state.documentForm === 'snapshot'
+            ? provider.applySnapshot!(provider.newDocument(), stored)
+            : provider.remoteChange(
+                fromState(this._bareSnapshotState(snapshot!.state)),
+                stored,
+              );
       const beekem = state.beekem === null ? null : new BeeKEM();
       if (beekem !== null && state.beekem !== null) {
         if (!this._kemKeyPair)
@@ -10057,33 +10138,19 @@ export class PeerborneDocument<
         await beekem.restoreLocalState(
           {
             generation: state.beekem.generation,
-            leafPublicKey: checkpointDecode(state.beekem.leafPublicKey),
-            sealedLeafPrivateKey:
-              state.beekem.sealedLeafPrivateKey === null
-                ? null
-                : checkpointDecode(state.beekem.sealedLeafPrivateKey),
+            leafPublicKey: state.beekem.leafPublicKey,
+            sealedLeafPrivateKey: state.beekem.sealedLeafPrivateKey,
             welcome:
               state.beekem.welcome === null
                 ? null
                 : deserializeBeeKEMLocalRecovery(state.beekem.welcome),
-            lastAppliedUpdateDigest:
-              state.beekem.digest === null
-                ? null
-                : checkpointDecode(state.beekem.digest),
-            lastAppliedParentTreeHash:
-              state.beekem.parentTreeHash === null
-                ? null
-                : checkpointDecode(state.beekem.parentTreeHash),
+            lastAppliedUpdateDigest: state.beekem.digest,
+            lastAppliedParentTreeHash: state.beekem.parentTreeHash,
           },
           this._kemKeyPair,
         );
       }
-      const readerKemKeys = new Map(
-        state.readerKemKeys.map(([authority, key]) => [
-          authority,
-          checkpointDecode(key),
-        ]),
-      );
+      const readerKemKeys = new Map(state.readerKemKeys);
       const welcomes = new Map(
         state.welcomes.map(([leaf, welcome]) => [
           leaf,
@@ -10096,10 +10163,7 @@ export class PeerborneDocument<
         kind: kind as CRDTChangeNodeKind,
       }));
       const readerLeaves = new Map(state.readerLeaves);
-      const invitationEpoch =
-        state.invitationEpoch === null
-          ? undefined
-          : checkpointDecode(state.invitationEpoch);
+      const invitationEpoch = state.invitationEpoch ?? undefined;
       const restoredFounder =
         state.invitationEpoch === null &&
         (await writers.check(this._userPublicKey)) === true &&
@@ -10126,7 +10190,7 @@ export class PeerborneDocument<
           ? undefined
           : new Set(state.snapshotCovered);
       this._keychain = keychain;
-      this._lastSyncMessage = retainedMessage;
+      this._lastSyncMessage = message;
       this._hashes = hashes;
       this._referencedAncestors = ancestors;
       this._recentTips = recentTips;
@@ -12159,6 +12223,8 @@ export class PeerborneDocument<
     ): Promise<void> => {
       let incomingId: string;
       try {
+        if (!isSnapshotBoundary(incoming.lastChangeNodeCID))
+          throw new TypeError('Invalid snapshot boundary');
         incomingId = await this._snapshotId(incoming);
       } catch {
         console.warn(
@@ -13523,9 +13589,9 @@ export class PeerborneDocument<
   private async _restoreACLActorBindings(
     kind: HeldACLKind,
     acl: ACL<ChangesType, PublicKey>,
-    encoded: string,
+    encoded: Uint8Array,
   ): Promise<CRDTActorBindings> {
-    const registrations = decodeCRDTActorManifest(checkpointDecode(encoded));
+    const registrations = decodeCRDTActorManifest(new Uint8Array(encoded));
     const bindings = new CRDTActorBindings();
     if (registrations.length === 0) return bindings;
     const binding = this._aclActorBinding(acl);

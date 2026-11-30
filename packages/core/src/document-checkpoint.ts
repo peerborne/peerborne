@@ -5,14 +5,16 @@ import { snapshotEnumerableOwnDataObject } from './internal/data-snapshot.js';
 import { copyUnsharedUint8Array } from './internal/bytes.js';
 import type { SerializedBeeKEMWelcomeV2 } from './beekem-welcome-wire.js';
 import { snapshotBoundedChangeTree } from './change-tree-walk.js';
+import type { ChangesSerializer } from './changes-serializer.js';
 import type { CRDTSyncMessage } from './crdt-sync-message.js';
 import {
   MAX_RECENT_TIPS,
   validateRemoteSyncTreeAliases,
 } from './merkle-cross-links.js';
 import { canRetainGcCandidate } from './policy/retention.js';
+import { MAX_SNAPSHOT_INCLUDES } from './snapshot-signature-payload.js';
 
-export const MAX_DOCUMENT_CHECKPOINT_BYTES = 16 * 1024 * 1024;
+export const MAX_DOCUMENT_CHECKPOINT_BYTES = 64 * 1024 * 1024;
 const MAX_CHECKPOINT_CIDS = 100_000;
 const MAX_CHECKPOINT_SIGNATURE_BYTES = 8192;
 const ENCRYPTED_CHECKPOINT_FORMAT = 'peerborne/encrypted-document-checkpoint/1';
@@ -29,7 +31,7 @@ const MAX_ENCRYPTED_CHECKPOINT_BYTES =
 
 /**
  * A plaintext checkpoint from `exportPlaintextCheckpoint()`. The payload is
- * unencrypted JSON holding the document's state and its raw document keys.
+ * unencrypted binary holding the document's state and its raw document keys.
  * Never store it unencrypted and never send it over a network. Prefer
  * `exportEncryptedCheckpoint()`.
  */
@@ -208,19 +210,108 @@ export async function documentCheckpointCommitment(
   return digestDocumentCheckpointPayload(payload);
 }
 
+/**
+ * A checkpoint export would exceed `MAX_DOCUMENT_CHECKPOINT_BYTES`. Nothing is
+ * exported, so an application that saves only after a successful export keeps
+ * its previous checkpoint.
+ */
+export class DocumentCheckpointLimitError extends RangeError {
+  constructor(
+    readonly byteLength: number,
+    readonly limit: number,
+  ) {
+    super(
+      `Document checkpoint of ${byteLength} bytes exceeds the ${limit}-byte limit`,
+    );
+    this.name = 'DocumentCheckpointLimitError';
+  }
+}
+
+/**
+ * @internal CRDT changes as a checkpoint stores them: a byte string or a list
+ * of them as they are, and any other value as its serializer's bytes.
+ */
+export type CheckpointChanges =
+  | { readonly kind: 'serialized'; readonly bytes: Uint8Array }
+  | { readonly kind: 'bytes'; readonly bytes: Uint8Array }
+  | { readonly kind: 'list'; readonly items: readonly Uint8Array[] };
+
+const CHECKPOINT_CHANGES_KINDS = ['serialized', 'bytes', 'list'] as const;
+/** Bounds the objects decoding one list allocates; longer lists are serialized. */
+const MAX_CHECKPOINT_LIST_ITEMS = 65_536;
+
+/** @internal */
+export function checkpointChanges<ChangesType>(
+  changes: ChangesType,
+  serializer: ChangesSerializer<ChangesType>,
+): CheckpointChanges {
+  if (changes instanceof Uint8Array) return { kind: 'bytes', bytes: changes };
+  if (
+    Array.isArray(changes) &&
+    changes.length <= MAX_CHECKPOINT_LIST_ITEMS &&
+    changes.every((item) => item instanceof Uint8Array)
+  )
+    return { kind: 'list', items: changes };
+  return { kind: 'serialized', bytes: serializer.serializeChanges(changes) };
+}
+
+/** @internal Rebuild changes that own their bytes from a checkpoint section. */
+export function restoreCheckpointChanges<ChangesType>(
+  changes: CheckpointChanges,
+  serializer: ChangesSerializer<ChangesType>,
+): ChangesType {
+  switch (changes.kind) {
+    case 'bytes':
+      return new Uint8Array(changes.bytes) as ChangesType;
+    case 'list':
+      return changes.items.map((item) => new Uint8Array(item)) as ChangesType;
+    default:
+      return serializer.deserializeChanges(new Uint8Array(changes.bytes));
+  }
+}
+
+/** @internal */
+export function checkpointChangesByteLength(
+  changes: CheckpointChanges,
+): number {
+  return changes.kind === 'list'
+    ? changes.items.reduce((sum, item) => sum + item.length, 0)
+    : changes.bytes.length;
+}
+
+/**
+ * @internal How a checkpoint stores the document: `history` restores with
+ * `remoteChange()`, `snapshot` with `applySnapshot()`, and `since-snapshot`
+ * holds only the changes after the latest snapshot, which `remoteChange()`
+ * applies to that snapshot's state.
+ */
+export type CheckpointDocumentForm = 'history' | 'snapshot' | 'since-snapshot';
+
+/** @internal The latest snapshot, whose state a checkpoint stores once. */
+export interface DocumentCheckpointSnapshot {
+  state: CheckpointChanges;
+  lastChangeNodeCID: string;
+  compactedCount: number;
+  includes: string[];
+  signature: Uint8Array;
+  timestamp: number;
+}
+
 /** @internal Current local checkpoint format; independent of network message formats. */
 export interface DocumentCheckpointState {
-  format: 'peerborne/local-document-checkpoint/4';
   documentPath: string;
   owner: string;
-  document: string;
-  readers: string;
-  writers: string;
-  keychain: string;
-  actors: string;
-  writerActors: string;
-  readerActors: string;
-  message: string;
+  documentForm: CheckpointDocumentForm;
+  document: CheckpointChanges;
+  readers: CheckpointChanges;
+  writers: CheckpointChanges;
+  keychain: CheckpointChanges;
+  actors: Uint8Array;
+  writerActors: Uint8Array;
+  readerActors: Uint8Array;
+  /** The retained change tree, as an ordinary sync message without a snapshot. */
+  message: Uint8Array;
+  snapshot: DocumentCheckpointSnapshot | null;
   hashes: string[];
   ancestors: string[];
   recentTips: [string, string][];
@@ -231,17 +322,17 @@ export interface DocumentCheckpointState {
   documentChangeCount: number;
   changesSinceSnapshot: number;
   historyVisibility: 'full_history' | 'current_only' | 'since_invited';
-  invitationEpoch: string | null;
+  invitationEpoch: Uint8Array | null;
   beekem: {
     generation: number;
-    leafPublicKey: string;
-    sealedLeafPrivateKey: string | null;
+    leafPublicKey: Uint8Array;
+    sealedLeafPrivateKey: Uint8Array | null;
     welcome: SerializedBeeKEMWelcomeV2 | null;
-    digest: string | null;
-    parentTreeHash: string | null;
+    digest: Uint8Array | null;
+    parentTreeHash: Uint8Array | null;
   } | null;
   readerLeaves: [string, number][];
-  readerKemKeys: [string, string][];
+  readerKemKeys: [string, Uint8Array][];
   welcomes: [number, SerializedBeeKEMWelcomeV2][];
 }
 
@@ -274,13 +365,203 @@ export function checkpointDecode(value: unknown): Uint8Array {
   return bytes;
 }
 
-/** Encode only a state that `decodeCheckpointState` accepts, so a stored checkpoint always restores. */
+/*
+ * Payload layout, with big-endian 32-bit lengths:
+ *   magic     UTF-8 `peerborne/local-document-checkpoint/5`
+ *   header    length and UTF-8 JSON of the fields that are not sections
+ *   sections  each a length and its bytes, in CHECKPOINT_SECTIONS order
+ * A changes section starts with its kind's index in CHECKPOINT_CHANGES_KINDS;
+ * a list then holds a count and each item's length and bytes.
+ */
+const CHECKPOINT_FORMAT = 'peerborne/local-document-checkpoint/5';
+const CHECKPOINT_MAGIC = Uint8Array.from(CHECKPOINT_FORMAT, (value) =>
+  value.charCodeAt(0),
+);
+const CHECKPOINT_SECTIONS = [
+  'document',
+  'readers',
+  'writers',
+  'keychain',
+  'actors',
+  'writerActors',
+  'readerActors',
+  'message',
+  'snapshotState',
+] as const;
+const CHECKPOINT_HEADER_FIELDS = [
+  'documentPath',
+  'owner',
+  'documentForm',
+  'snapshot',
+  'hashes',
+  'ancestors',
+  'recentTips',
+  'ownBlocks',
+  'gcCandidates',
+  'snapshotCovered',
+  'documentChangeCount',
+  'changesSinceSnapshot',
+  'historyVisibility',
+  'invitationEpoch',
+  'beekem',
+  'readerLeaves',
+  'readerKemKeys',
+  'welcomes',
+] as const;
+const CHECKPOINT_DOCUMENT_FORMS: readonly string[] = [
+  'history',
+  'snapshot',
+  'since-snapshot',
+];
+
+function invalidCheckpoint(): never {
+  throw new TypeError('Invalid document checkpoint');
+}
+
+function u32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value);
+  return bytes;
+}
+
+function changesParts(changes: CheckpointChanges): Uint8Array[] {
+  const kind = Uint8Array.of(CHECKPOINT_CHANGES_KINDS.indexOf(changes.kind));
+  if (changes.kind !== 'list') return [kind, changes.bytes];
+  const parts = [kind, u32(changes.items.length)];
+  for (const item of changes.items) parts.push(u32(item.length), item);
+  return parts;
+}
+
+const optionalEncode = (bytes: Uint8Array | null) =>
+  bytes === null ? null : checkpointEncode(bytes);
+
+/**
+ * @internal Whether `value` can bound a snapshot: empty, or a canonical CID.
+ * A replica refuses any other snapshot, so its checkpoints can store it.
+ */
+export function isSnapshotBoundary(value: unknown): value is string {
+  if (value === '') return true;
+  if (typeof value !== 'string' || value.length > 1024) return false;
+  try {
+    return CID.parse(value).toString() === value;
+  } catch {
+    return false;
+  }
+}
+
+function assertWithinLimit(byteLength: number): void {
+  if (byteLength > MAX_DOCUMENT_CHECKPOINT_BYTES)
+    throw new DocumentCheckpointLimitError(
+      byteLength,
+      MAX_DOCUMENT_CHECKPOINT_BYTES,
+    );
+}
+
+/**
+ * Encode only a state that `decodeCheckpointState` accepts, so a stored
+ * checkpoint always restores. A state over the size limit throws
+ * `DocumentCheckpointLimitError` before any field is encoded or the payload
+ * is allocated.
+ */
 export function encodeCheckpointState(
   state: DocumentCheckpointState,
 ): Uint8Array {
-  const encoded = new TextEncoder().encode(JSON.stringify(state));
-  if (encoded.length > MAX_DOCUMENT_CHECKPOINT_BYTES)
-    throw new RangeError('Document checkpoint exceeds its size limit');
+  const { snapshot, beekem } = state;
+  let rawBytes = CHECKPOINT_MAGIC.length;
+  for (const changes of [
+    state.document,
+    state.readers,
+    state.writers,
+    state.keychain,
+    ...(snapshot === null ? [] : [snapshot.state]),
+  ])
+    rawBytes += checkpointChangesByteLength(changes);
+  for (const bytes of [
+    state.actors,
+    state.writerActors,
+    state.readerActors,
+    state.message,
+    snapshot?.signature,
+    state.invitationEpoch,
+    beekem?.leafPublicKey,
+    beekem?.sealedLeafPrivateKey,
+    beekem?.digest,
+    beekem?.parentTreeHash,
+    ...state.readerKemKeys.map(([, key]) => key),
+  ])
+    rawBytes += bytes?.length ?? 0;
+  assertWithinLimit(rawBytes);
+  const header = new TextEncoder().encode(
+    JSON.stringify({
+      documentPath: state.documentPath,
+      owner: state.owner,
+      documentForm: state.documentForm,
+      snapshot:
+        snapshot === null
+          ? null
+          : {
+              lastChangeNodeCID: snapshot.lastChangeNodeCID,
+              compactedCount: snapshot.compactedCount,
+              includes: snapshot.includes,
+              signature: checkpointEncode(snapshot.signature),
+              timestamp: snapshot.timestamp,
+            },
+      hashes: state.hashes,
+      ancestors: state.ancestors,
+      recentTips: state.recentTips,
+      ownBlocks: state.ownBlocks,
+      gcCandidates: state.gcCandidates,
+      snapshotCovered: state.snapshotCovered,
+      documentChangeCount: state.documentChangeCount,
+      changesSinceSnapshot: state.changesSinceSnapshot,
+      historyVisibility: state.historyVisibility,
+      invitationEpoch: optionalEncode(state.invitationEpoch),
+      beekem:
+        beekem === null
+          ? null
+          : {
+              generation: beekem.generation,
+              leafPublicKey: checkpointEncode(beekem.leafPublicKey),
+              sealedLeafPrivateKey: optionalEncode(beekem.sealedLeafPrivateKey),
+              welcome: beekem.welcome,
+              digest: optionalEncode(beekem.digest),
+              parentTreeHash: optionalEncode(beekem.parentTreeHash),
+            },
+      readerLeaves: state.readerLeaves,
+      readerKemKeys: state.readerKemKeys.map(([authority, key]) => [
+        authority,
+        checkpointEncode(key),
+      ]),
+      welcomes: state.welcomes,
+    }),
+  );
+  const sections: Uint8Array[][] = [
+    changesParts(state.document),
+    changesParts(state.readers),
+    changesParts(state.writers),
+    changesParts(state.keychain),
+    [state.actors],
+    [state.writerActors],
+    [state.readerActors],
+    [state.message],
+    snapshot === null ? [] : changesParts(snapshot.state),
+  ];
+  const parts: Uint8Array[] = [CHECKPOINT_MAGIC, u32(header.length), header];
+  for (const section of sections) {
+    let length = 0;
+    for (const part of section) length += part.length;
+    parts.push(u32(length));
+    for (const part of section) parts.push(part);
+  }
+  let byteLength = 0;
+  for (const part of parts) byteLength += part.length;
+  assertWithinLimit(byteLength);
+  const encoded = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const part of parts) {
+    encoded.set(part, offset);
+    offset += part.length;
+  }
   decodeCheckpointState(encoded);
   return encoded;
 }
@@ -308,52 +589,103 @@ export function assertCheckpointChangeHistory<ChangesType>(
   validateRemoteSyncTreeAliases(message.changeId, tree.root);
 }
 
+class CheckpointReader {
+  private offset = 0;
+  private readonly view: DataView;
+  constructor(private readonly bytes: Uint8Array) {
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  get done(): boolean {
+    return this.offset === this.bytes.length;
+  }
+  u32(): number {
+    if (this.bytes.length - this.offset < 4) invalidCheckpoint();
+    const value = this.view.getUint32(this.offset);
+    this.offset += 4;
+    return value;
+  }
+  take(length: number): Uint8Array {
+    if (length > this.bytes.length - this.offset) invalidCheckpoint();
+    const bytes = this.bytes.subarray(this.offset, this.offset + length);
+    this.offset += length;
+    return bytes;
+  }
+}
+
+function readChanges(section: Uint8Array): CheckpointChanges {
+  const kind = CHECKPOINT_CHANGES_KINDS[section[0] ?? -1];
+  if (kind === undefined) invalidCheckpoint();
+  if (kind !== 'list') return { kind, bytes: section.subarray(1) };
+  const reader = new CheckpointReader(section.subarray(1));
+  const count = reader.u32();
+  if (count > MAX_CHECKPOINT_LIST_ITEMS || count > (section.length - 5) / 4)
+    invalidCheckpoint();
+  const items: Uint8Array[] = [];
+  for (let index = 0; index < count; index++)
+    items.push(reader.take(reader.u32()));
+  if (!reader.done) invalidCheckpoint();
+  return { kind, items };
+}
+
+const optionalDecode = (value: unknown) =>
+  value === null ? null : checkpointDecode(value);
+
+/**
+ * Decode a checkpoint payload into views of its bytes. A caller copies what
+ * it keeps, since restoration erases the payload afterwards.
+ */
 export function decodeCheckpointState(
   bytes: Uint8Array,
 ): DocumentCheckpointState {
-  const state = JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-  );
-  const fields = [
-    'format',
-    'documentPath',
-    'owner',
-    'document',
-    'readers',
-    'writers',
-    'keychain',
-    'actors',
-    'writerActors',
-    'readerActors',
-    'message',
-    'hashes',
-    'ancestors',
-    'recentTips',
-    'ownBlocks',
-    'gcCandidates',
-    'snapshotCovered',
-    'documentChangeCount',
-    'changesSinceSnapshot',
-    'historyVisibility',
-    'invitationEpoch',
-    'beekem',
-    'readerLeaves',
-    'readerKemKeys',
-    'welcomes',
+  if (bytes.length > MAX_DOCUMENT_CHECKPOINT_BYTES) invalidCheckpoint();
+  const reader = new CheckpointReader(bytes);
+  const magic = reader.take(CHECKPOINT_MAGIC.length);
+  if (magic.some((byte, index) => byte !== CHECKPOINT_MAGIC[index]))
+    invalidCheckpoint();
+  const header = reader.take(reader.u32());
+  const [
+    document,
+    readers,
+    writers,
+    keychain,
+    actors,
+    writerActors,
+    readerActors,
+    message,
+    snapshotState,
+  ] = CHECKPOINT_SECTIONS.map(() => reader.take(reader.u32())) as [
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
+    Uint8Array,
   ];
+  if (!reader.done || message.length === 0) invalidCheckpoint();
+  let state;
+  try {
+    state = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(header),
+    );
+  } catch {
+    invalidCheckpoint();
+  }
   if (
     state === null ||
     typeof state !== 'object' ||
     Array.isArray(state) ||
-    Object.keys(state).length !== fields.length ||
-    fields.some((field) => !Object.hasOwn(state, field)) ||
-    state.format !== 'peerborne/local-document-checkpoint/4' ||
+    Object.keys(state).length !== CHECKPOINT_HEADER_FIELDS.length ||
+    CHECKPOINT_HEADER_FIELDS.some((field) => !Object.hasOwn(state, field)) ||
     typeof state.documentPath !== 'string' ||
     state.documentPath.length === 0 ||
     state.documentPath.length > 4096 ||
     typeof state.owner !== 'string' ||
     state.owner.length === 0 ||
     state.owner.length > 1024 ||
+    !CHECKPOINT_DOCUMENT_FORMS.includes(state.documentForm) ||
     !['full_history', 'current_only', 'since_invited'].includes(
       state.historyVisibility,
     ) ||
@@ -363,19 +695,8 @@ export function decodeCheckpointState(
     state.changesSinceSnapshot < 0 ||
     state.changesSinceSnapshot > state.documentChangeCount
   ) {
-    throw new TypeError('Invalid document checkpoint');
+    invalidCheckpoint();
   }
-  for (const name of [
-    'document',
-    'readers',
-    'writers',
-    'keychain',
-    'actors',
-    'writerActors',
-    'readerActors',
-    'message',
-  ])
-    checkpointDecode(state[name]);
   const cid = (value: unknown): void => {
     if (
       typeof value !== 'string' ||
@@ -443,10 +764,45 @@ export function decodeCheckpointState(
       throw new TypeError('Invalid checkpoint snapshot coverage');
     snapshotCovered.add(covered);
   }
-  if (
-    state.invitationEpoch !== null &&
-    checkpointDecode(state.invitationEpoch).length !== 32
-  )
+  let snapshot: DocumentCheckpointSnapshot | null = null;
+  const node = state.snapshot;
+  if (node === null) {
+    if (snapshotState.length !== 0 || state.documentForm === 'since-snapshot')
+      throw new TypeError('Invalid checkpoint snapshot');
+  } else {
+    if (
+      typeof node !== 'object' ||
+      Array.isArray(node) ||
+      Object.keys(node).sort().join() !==
+        'compactedCount,includes,lastChangeNodeCID,signature,timestamp' ||
+      typeof node.lastChangeNodeCID !== 'string' ||
+      !Number.isSafeInteger(node.timestamp) ||
+      node.timestamp < 0 ||
+      !Number.isSafeInteger(node.compactedCount) ||
+      node.compactedCount < 0 ||
+      node.compactedCount > 0xffff_ffff ||
+      !Array.isArray(node.includes) ||
+      node.includes.length > MAX_SNAPSHOT_INCLUDES ||
+      new Set(node.includes).size !== node.includes.length ||
+      node.includes.some(
+        (id: unknown) => typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id),
+      ) ||
+      snapshotState.length === 0
+    )
+      throw new TypeError('Invalid checkpoint snapshot');
+    if (!isSnapshotBoundary(node.lastChangeNodeCID))
+      throw new TypeError('Invalid checkpoint CID');
+    snapshot = {
+      state: readChanges(snapshotState),
+      lastChangeNodeCID: node.lastChangeNodeCID,
+      compactedCount: node.compactedCount,
+      includes: node.includes,
+      signature: checkpointDecode(node.signature),
+      timestamp: node.timestamp,
+    };
+  }
+  const invitationEpoch = optionalDecode(state.invitationEpoch);
+  if (invitationEpoch !== null && invitationEpoch.length !== 32)
     throw new TypeError('Invalid checkpoint epoch');
   for (const name of ['readerLeaves', 'readerKemKeys', 'welcomes']) {
     array(state[name]);
@@ -469,10 +825,16 @@ export function decodeCheckpointState(
         (!Number.isSafeInteger(entry[1]) || entry[1] < 0)
       )
         throw new TypeError('Invalid checkpoint leaf');
-      if (name === 'readerKemKeys' && checkpointDecode(entry[1]).length !== 65)
-        throw new TypeError('Invalid checkpoint KEM key');
     }
   }
+  const readerKemKeys = state.readerKemKeys.map(
+    ([authority, encoded]: [string, unknown]) => {
+      const key = checkpointDecode(encoded);
+      if (key.length !== 65) throw new TypeError('Invalid checkpoint KEM key');
+      return [authority, key];
+    },
+  );
+  let beekem: DocumentCheckpointState['beekem'] = null;
   if (state.beekem !== null) {
     if (
       typeof state.beekem !== 'object' ||
@@ -487,23 +849,58 @@ export function decodeCheckpointState(
       state.beekem.generation > 0xffff_ffff
     )
       throw new TypeError('Invalid checkpoint BeeKEM generation');
-    if (checkpointDecode(state.beekem.leafPublicKey).length !== 65)
+    const leafPublicKey = checkpointDecode(state.beekem.leafPublicKey);
+    if (leafPublicKey.length !== 65)
       throw new TypeError('Invalid checkpoint leaf key');
-    if (state.beekem.sealedLeafPrivateKey !== null) {
-      const sealed = checkpointDecode(state.beekem.sealedLeafPrivateKey);
-      if (sealed.length === 0 || sealed.length > 8192)
-        throw new TypeError('Invalid checkpoint sealed leaf key');
-    }
+    const sealedLeafPrivateKey = optionalDecode(
+      state.beekem.sealedLeafPrivateKey,
+    );
     if (
-      state.beekem.digest !== null &&
-      checkpointDecode(state.beekem.digest).length !== 32
+      sealedLeafPrivateKey !== null &&
+      (sealedLeafPrivateKey.length === 0 || sealedLeafPrivateKey.length > 8192)
     )
+      throw new TypeError('Invalid checkpoint sealed leaf key');
+    const digest = optionalDecode(state.beekem.digest);
+    if (digest !== null && digest.length !== 32)
       throw new TypeError('Invalid checkpoint replay digest');
-    if (
-      state.beekem.parentTreeHash !== null &&
-      checkpointDecode(state.beekem.parentTreeHash).length !== 32
-    )
+    const parentTreeHash = optionalDecode(state.beekem.parentTreeHash);
+    if (parentTreeHash !== null && parentTreeHash.length !== 32)
       throw new TypeError('Invalid checkpoint BeeKEM predecessor');
+    beekem = {
+      generation: state.beekem.generation,
+      leafPublicKey,
+      sealedLeafPrivateKey,
+      welcome: state.beekem.welcome,
+      digest,
+      parentTreeHash,
+    };
   }
-  return state as DocumentCheckpointState;
+  return {
+    documentPath: state.documentPath,
+    owner: state.owner,
+    documentForm: state.documentForm,
+    document: readChanges(document),
+    readers: readChanges(readers),
+    writers: readChanges(writers),
+    keychain: readChanges(keychain),
+    actors,
+    writerActors,
+    readerActors,
+    message,
+    snapshot,
+    hashes: state.hashes,
+    ancestors: state.ancestors,
+    recentTips: state.recentTips,
+    ownBlocks: state.ownBlocks,
+    gcCandidates: state.gcCandidates,
+    snapshotCovered: state.snapshotCovered,
+    documentChangeCount: state.documentChangeCount,
+    changesSinceSnapshot: state.changesSinceSnapshot,
+    historyVisibility: state.historyVisibility,
+    invitationEpoch,
+    beekem,
+    readerLeaves: state.readerLeaves,
+    readerKemKeys,
+    welcomes: state.welcomes,
+  };
 }

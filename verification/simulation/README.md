@@ -56,7 +56,7 @@ Documented limitations are reported as `known=` and do not fail a run:
 | `K1-frame-limit-retire`       | An edit over the 1.75 MiB frame limit is rejected or retires the instance.                 |
 | `L-bootstrap-size`            | An invitation bootstrap over 1 MiB is refused.                                             |
 | `K5-bootstrap-writers`        | An invitation is refused unless the writers are the founder and recipient.                 |
-| `L-checkpoint-size`           | A checkpoint over 16 MiB cannot be exported.                                               |
+| `L-checkpoint-size`           | A checkpoint over 64 MiB cannot be exported.                                               |
 | `L-demotion-race`             | Edits made concurrently with the author's demotion stay on its replica.                    |
 | `L-large-catch-up-needs-load` | A sync reply over the frame limit is not sent, and loads are not configured.               |
 | `L-load-response-size`        | Replicas missing edits failed their last load because its response exceeded 10 MiB.        |

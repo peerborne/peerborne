@@ -12,6 +12,7 @@ import {
   applyChanges,
   getMissingDeps,
   getChangesMetaSince,
+  getChangesSince,
   getHeads,
   hasHeads,
   Change as BinaryChange,
@@ -223,6 +224,28 @@ function documentChunkActors(chunk: Uint8Array): string[] | undefined {
   });
 }
 
+/** The heads a single saved document chunk records after its actor table. */
+function documentChunkHeads(chunk: unknown): string[] | undefined {
+  if (automergeChunkType(chunk) !== AUTOMERGE_DOCUMENT_CHUNK) return undefined;
+  return readAutomergeChunk(chunk as Uint8Array, ({ uleb, skip, hex }) => {
+    const actors = uleb();
+    if (actors === undefined) return undefined;
+    for (let index = 0; index < actors; index++) {
+      const size = uleb();
+      if (size === undefined || !skip(size)) return undefined;
+    }
+    const count = uleb();
+    if (count === undefined) return undefined;
+    const heads: string[] = [];
+    for (let index = 0; index < count; index++) {
+      const head = hex(AUTOMERGE_HASH_BYTES);
+      if (head === undefined) return undefined;
+      heads.push(head);
+    }
+    return heads;
+  });
+}
+
 function loadedDocumentActors(document: Doc<unknown>): Set<string> {
   return new Set(getChangesMetaSince(document, []).map(({ actor }) => actor));
 }
@@ -314,6 +337,8 @@ export class AutomergeProvider<T = any>
 
   readonly actorBinding: CRDTActorBinding<Doc<T>, BinaryChange[]> =
     automergeActorBinding<T>();
+
+  readonly compactSnapshots = true;
 
   createDocumentSession(
     initial: Doc<T>,
@@ -561,13 +586,34 @@ export class AutomergeProvider<T = any>
     // compatible with applyChanges(), so applySnapshot() must be used.
     return [save(document) as unknown as BinaryChange];
   }
+  getChangesSinceSnapshot(
+    document: Doc<T>,
+    snapshot: BinaryChange[],
+  ): BinaryChange[] | undefined {
+    const heads =
+      Array.isArray(snapshot) && snapshot.length === 1
+        ? documentChunkHeads(snapshot[0])
+        : undefined;
+    if (heads === undefined || !hasHeads(document, heads)) return undefined;
+    // Applying a change costs several times what loading it from a save
+    // does, so restore from a full save unless few changes follow.
+    const changes = getChangesSince(document, heads);
+    let bytes = 0;
+    for (const change of changes) bytes += change.length;
+    return bytes <= snapshot[0]!.length / 8 ? changes : undefined;
+  }
   applySnapshot(document: Doc<T>, snapshot: BinaryChange[]): Doc<T> {
     // snapshot is [save(doc)] -- a single-element array containing a save buffer.
     // Load it into a new document and merge with the current one to preserve
-    // any concurrent changes not included in the snapshot.
+    // any concurrent changes not included in the snapshot. An empty document
+    // with nothing queued takes the loaded one under its own actor instead.
     // Actor binding reads the snapshot's actors from its chunk header, so
     // merge only a document whose changes have exactly those actors.
-    const loaded = load<T>(snapshot[0] as unknown as Uint8Array);
+    const empty = getHeads(document).length === 0;
+    const loaded = load<T>(
+      snapshot[0] as unknown as Uint8Array,
+      empty ? { actor: getActorId(document) } : undefined,
+    );
     const declared = automergeStateActors(snapshot);
     const actual = loadedDocumentActors(loaded);
     if (
@@ -579,6 +625,7 @@ export class AutomergeProvider<T = any>
         'Automerge snapshot changes do not match its actor table',
       );
     }
+    if (empty && getMissingDeps(document, []).length === 0) return loaded;
     return merge(document, loaded);
   }
   hasPendingChanges(document: Doc<T>): boolean {

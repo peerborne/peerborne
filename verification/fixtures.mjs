@@ -315,6 +315,50 @@ export function project(fixture) {
     : JSON.parse(JSON.stringify(fixture.document.document));
 }
 
+const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/5'.length;
+const CHECKPOINT_SECTIONS = 9;
+
+/** Split a checkpoint payload into its magic, parsed header and sections. */
+export function checkpointLayout(payload) {
+  const view = new DataView(payload.buffer, payload.byteOffset);
+  let offset = CHECKPOINT_MAGIC_BYTES;
+  const take = () => {
+    const length = view.getUint32(offset);
+    const bytes = payload.slice(offset + 4, offset + 4 + length);
+    offset += 4 + length;
+    return bytes;
+  };
+  const header = JSON.parse(new TextDecoder().decode(take()));
+  const sections = Array.from({ length: CHECKPOINT_SECTIONS }, take);
+  return {
+    magic: payload.slice(0, CHECKPOINT_MAGIC_BYTES),
+    header,
+    sections,
+  };
+}
+
+/** Reassemble a payload from `checkpointLayout` parts, without validating it. */
+export function assembleCheckpoint({ magic, header, sections }) {
+  const parts = [magic];
+  for (const section of [
+    new TextEncoder().encode(JSON.stringify(header)),
+    ...sections,
+  ]) {
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, section.length);
+    parts.push(length, section);
+  }
+  const payload = new Uint8Array(
+    parts.reduce((sum, part) => sum + part.length, 0),
+  );
+  let offset = 0;
+  for (const part of parts) {
+    payload.set(part, offset);
+    offset += part.length;
+  }
+  return payload;
+}
+
 export async function receiveEncrypted(fixture, bytes) {
   const raw = await fixture.document._decryptGossipFrame(bytes);
   if (raw === undefined) return false;

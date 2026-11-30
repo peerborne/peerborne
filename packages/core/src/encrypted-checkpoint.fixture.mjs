@@ -52,7 +52,7 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
     const plaintext = await writer.document.exportPlaintextCheckpoint();
     for (const marker of [
       'peerborne/local-document-checkpoint',
-      '"keychain"',
+      `"documentPath":"${path}"`,
     ]) {
       assert.equal(contains(plaintext.payload, marker), true);
       assert.equal(contains(sealed, marker), false);

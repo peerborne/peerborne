@@ -147,8 +147,8 @@ local recovery for the identity that exported it, not a backup or sharing
 format.
 
 `exportPlaintextCheckpoint()` returns the same checkpoint unencrypted: its
-payload is JSON that holds the document's state and its document keys in
-base64. Use it only when the application encrypts it at once with its own
+payload is a binary record that holds the document's state and its document
+keys. Use it only when the application encrypts it at once with its own
 authenticated format. The Peerborne Note, password-manager and wiki examples
 do this in [`browser-checkpoint-store.ts`](https://github.com/Peerborne/peerborne/blob/main/examples/shared/browser-checkpoint-store.ts),
 which also binds a per-document revision so a stale save fails. Never store
@@ -197,6 +197,37 @@ keeps neither a concurrent branch's delivered history nor its frame, as after
 its own restore, returns the branch only in its next change. Exporting a
 checkpoint after each change remains the only way to keep a change on the
 device that made it.
+
+#### Checkpoint size
+
+A checkpoint stores the document's state once, in the CRDT's own binary
+encoding, beside the latest snapshot it keeps to serve loads. When only a few
+changes follow that snapshot, it stores the snapshot and those changes.
+Otherwise it stores the full state as well: Automerge's `save()`, or the Yjs
+or Loro update, which for Loro is about half the size of its snapshot.
+Applying many edits to a restored snapshot takes several times longer than
+restoring the full state, so Automerge uses the snapshot only when the
+changes after it are at most an eighth of its size, and Yjs at most a
+thirty-second. The checkpoint also holds the retained change tree, up to
+about 1.75 MiB, and the ACLs, document keys and membership state.
+
+A checkpoint is limited to `MAX_DOCUMENT_CHECKPOINT_BYTES`, 64 MiB. With a
+recent snapshot, a checkpoint measured about 1.02 times the full-state
+snapshot for Automerge, Yjs and Loro documents of 50 to 60 MiB, so a document
+whose full-state snapshot is up to about 62 MiB checkpoints. When more than a
+few changes follow the latest snapshot, the checkpoint holds the snapshot and
+the full state, and the limit is about half that. An export over the limit
+rejects with `DocumentCheckpointLimitError`, whose `byteLength` and `limit`
+an application can show, and exports nothing. An application that saves only
+after a successful export, as Peerborne Note does, keeps its previous
+checkpoint and reports the failed save. Documents this large exceed the
+[10 MiB load response](../limitations/#networking-and-availability) first.
+
+Exporting holds the document's state queue only while it captures the state,
+so a local change waits for that capture and not for the signature. Exports
+are signed and sealed one at a time and finish in the order they captured the
+state. Restoring an Automerge checkpoint loads a saved state instead of
+applying every change.
 
 ### Several tabs of one origin
 
@@ -338,7 +369,9 @@ merged state, which lists both. Two writers that each compacted while
 disconnected therefore exchange their snapshots through catch-up replies or
 loads, and each ends up holding a snapshot that covers both pruned histories.
 A reader cannot snapshot, so it keeps the snapshot with the higher compacted
-count and still applies the other's state.
+count and still applies the other's state. A replica refuses a snapshot whose
+boundary is neither empty nor a canonical change CID, so a writer cannot send
+a snapshot that the replica's checkpoints could not store.
 
 Each document also remembers the CIDs of the changes it has seen, so it does
 not apply one twice. Writers and readers bound that memory with or without
