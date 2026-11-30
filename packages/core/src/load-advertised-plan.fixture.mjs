@@ -21,6 +21,8 @@ for (const method of ['log', 'info', 'debug', 'warn', 'error'])
 
 // The default load probe timeout and shared-protocol handler deadline.
 const DEADLINE_MS = 5_000;
+const BURST_FRAMES = 10;
+const FRAME_MS = 600;
 const ADVERTISED_RESPONSE_TTL_MS = 30_000;
 const MAX_ADVERTISED_RESPONSES = 16;
 const MAX_ADVERTISED_RESPONSE_BYTES = 32 * 1024 * 1024;
@@ -76,7 +78,25 @@ async function soleWriter(t, adapter, compaction = {}) {
   device.document._keychain.merge(writer.document._keychain.history());
   await device.document._keychain.keys();
   linkLoads(device, writer);
+  fetchesFrom(device, collaborator);
   return { path, writer, collaborator, device, frames };
+}
+
+/**
+ * Let `loader` read a block it lacks from `holder`, as Bitswap would from a
+ * connected peer, without making `holder` a load responder. A writer's
+ * served tree can name a collaborator's change that only its author stores.
+ */
+function fetchesFrom(loader, holder) {
+  const blockstore = loader.document.swarm.heliaNode.blockstore;
+  const get = blockstore.get.bind(blockstore);
+  blockstore.get = async function* (cid, options) {
+    if (!(await blockstore.has(cid)) && (await holder.blockstore.has(cid))) {
+      yield* holder.blockstore.get(cid, options);
+      return;
+    }
+    yield* get(cid, options);
+  };
 }
 
 /** Count the load protocols `fixture` serves and how long each takes. */
@@ -157,44 +177,51 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
     });
   }
 
-  test(`${adapter}: a writer whose state queue is held behind a burst of frames serves a load within the deadline`, async (t) => {
+  test(`${adapter}: a writer applying a burst of frames serves a load ahead of the frames still queued, within the deadline`, async (t) => {
     const { writer, collaborator, device } = await soleWriter(t, adapter);
     const burst = [];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < BURST_FRAMES; i++) {
       await set(collaborator, adapter, `burst${i}`, i);
       burst.push(collaborator.stats.lastFrame);
     }
-    const advertised = contents(writer);
-    let release;
-    const held = writer.document._mutationQueue.run(
-      () => new Promise((resolve) => (release = resolve)),
-    );
+    // Each frame holds the state queue for a fixed time, so the burst takes
+    // longer to drain than the load deadline.
+    let applied = 0;
+    const syncUnlocked = writer.document._syncUnlocked.bind(writer.document);
+    writer.document._syncUnlocked = async (...args) => {
+      await delay(FRAME_MS);
+      try {
+        return await syncUnlocked(...args);
+      } finally {
+        applied++;
+      }
+    };
     const draining = Promise.all(
       burst.map((frame) => receiveEncrypted(writer, frame)),
     );
     const { calls, durations } = served(writer);
 
-    const loading = device.document.open().catch((error) => error);
-    const loaded = await Promise.race([
-      loading,
-      delay(DEADLINE_MS).then(() => 'deadline'),
-    ]);
-    release();
-    await held;
+    const loaded = await device.document.open().catch((error) => error);
+    const appliedWhenLoaded = applied;
     await draining;
-    await loading;
 
     assert.equal(loaded, true);
+    assert.ok(
+      appliedWhenLoaded < BURST_FRAMES / 2,
+      `the load waited for ${appliedWhenLoaded} of ${BURST_FRAMES} frames`,
+    );
     assert.equal(calls.handleSecurityAdvertiseRequestData, 1);
     assert.equal(calls.handleLoadRequestData, 1);
     assert.ok(
       Math.max(...durations) < DEADLINE_MS,
       `a response took ${Math.round(Math.max(...durations))} ms`,
     );
-    assert.deepEqual(contents(device), advertised);
     for (const frame of burst) await receiveEncrypted(device, frame);
     assert.deepEqual(contents(device), contents(writer));
-    assert.equal(contents(writer).burst9, 9);
+    assert.equal(
+      contents(writer)[`burst${BURST_FRAMES - 1}`],
+      BURST_FRAMES - 1,
+    );
     assert.equal(pending(device), false);
   });
 }

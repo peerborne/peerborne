@@ -445,7 +445,8 @@ available. Distinct compromised authorities can still collude; independent
 trust configuration is essential.
 
 A responder serves a loader the response it advertised to it. When it answers
-a security advertisement, it captures its tree and snapshot at one instant,
+a security advertisement, it captures its tree and snapshot as soon as the
+state transition it is applying finishes, ahead of the frames still queued,
 signs the full load response for that request, and keeps it for 30 s. A
 snapshot-load or doc-load that repeats the same signed request, with the same
 challenge and signature, receives exactly that response, so edits the
@@ -456,9 +457,9 @@ since the capture gets a freshly captured response instead. A document keeps
 at most 16 such responses and 32 MiB of them, evicting the oldest first, and
 block GC keeps every block they name. Before sending any load response or
 advertisement, the responder rechecks the requester against its current
-reader and writer ACLs without waiting for the frames it is still applying,
-and sends nothing if the requester lost access or a retained response's ACLs
-changed while it was being sent.
+reader and writer ACLs without waiting for queued frames, and sends nothing
+if the requester lost access or a retained response's ACLs changed while it
+was being sent.
 
 When the trusted writer set captured for a load has exactly one authority, no
 second authority can agree, so the default quorum could never pass for a

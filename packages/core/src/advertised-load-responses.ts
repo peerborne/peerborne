@@ -34,6 +34,7 @@ export class AdvertisedLoadResponses {
   private _bytes = 0;
   private _reservations = 0;
   private _generation = 0;
+  private _timer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly _now: () => number = () => performance.now(),
@@ -108,6 +109,7 @@ export class AdvertisedLoadResponses {
     });
     this._bytes += bytes;
     this._generation++;
+    this._scheduleExpiry();
   }
 
   /**
@@ -133,6 +135,25 @@ export class AdvertisedLoadResponses {
     this._entries.clear();
     this._bytes = 0;
     this._generation++;
+    if (this._timer !== undefined) clearTimeout(this._timer);
+    this._timer = undefined;
+  }
+
+  /** Release expired responses even when no later request arrives. */
+  private _scheduleExpiry(): void {
+    if (this._timer !== undefined) return;
+    const [oldest] = this._entries.values();
+    if (oldest === undefined) return;
+    const timer = setTimeout(
+      () => {
+        this._timer = undefined;
+        this._expire();
+        this._scheduleExpiry();
+      },
+      Math.max(0, oldest.expiresAt - this._now()),
+    );
+    (timer as { unref?: () => void }).unref?.();
+    this._timer = timer;
   }
 
   private _expire(): void {

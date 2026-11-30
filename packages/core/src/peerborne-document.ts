@@ -2245,10 +2245,18 @@ export class PeerborneDocument<
     );
   }
 
-  /** Serialize a public state transition and recheck bootstrap integrity. */
-  private _runStateMutation<T>(operation: () => Promise<T>): Promise<T> {
+  /**
+   * Serialize a public state transition and recheck bootstrap integrity.
+   * With `next`, it runs as soon as the running transition finishes, ahead
+   * of those still waiting.
+   */
+  private _runStateMutation<T>(
+    operation: () => Promise<T>,
+    next = false,
+  ): Promise<T> {
     if (this._coordinated) return Promise.reject(new Error('Legacy document operations are unavailable in coordinated mode'));
-    return this._mutationQueue.run(() => {
+    const queue = this._mutationQueue;
+    return (next ? queue.runNext.bind(queue) : queue.run.bind(queue))(() => {
       const guard = this._beekemForkGuard;
       if (guard && !guard.acceptsWork) {
         return guard.acquire().then(() => {
@@ -4472,10 +4480,9 @@ export class PeerborneDocument<
   }
 
   /**
-   * Capture the state a load response serves. The tree and snapshot are read
-   * together, without the state queue, and checked as captured; only state
-   * that names changes it cannot serve takes the queue, to cover them with a
-   * snapshot first.
+   * Capture the state a load response serves between two state transitions,
+   * ahead of those still queued, covering with a snapshot first any change
+   * the captured tree cannot serve.
    */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
@@ -4483,23 +4490,22 @@ export class PeerborneDocument<
   ): Promise<CRDTSyncMessage<ChangesType>> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    let state = this._captureLoadResponseState();
-    if ((await this._unservableChanges(true, state)) > 0) {
-      const covered = await this._runStateMutation(async () => {
-        await this._coverUnservableChangesUnlocked(true);
-        const current = this._captureLoadResponseState();
-        return {
-          state: current,
-          unservable: await this._unservableChanges(complete, current),
-        };
-      });
-      if (covered.unservable > 0) {
-        console.warn(
-          `[${this.documentPath}] Declining a load: this replica cannot serve ${covered.unservable} of the changes its tree names`,
-        );
-        throw new Error('Load response names changes it cannot serve');
-      }
-      state = covered.state;
+    const { state, unservable } = await this._runStateMutation(async () => {
+      const captured = this._captureLoadResponseState();
+      if ((await this._unservableChanges(true, captured)) === 0)
+        return { state: captured, unservable: 0 };
+      await this._coverUnservableChangesUnlocked(true);
+      const covered = this._captureLoadResponseState();
+      return {
+        state: covered,
+        unservable: await this._unservableChanges(complete, covered),
+      };
+    }, true);
+    if (unservable > 0) {
+      console.warn(
+        `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
+      );
+      throw new Error('Load response names changes it cannot serve');
     }
     const message = this._createSyncMessage(context, state.message);
     delete message.signature;
@@ -6762,10 +6768,11 @@ export class PeerborneDocument<
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       // The doc-load or snapshot-load that follows this advertisement serves
-      // the plan captured here, under the authorization revision read with it.
+      // the plan captured here, if no ACL changed while it was captured.
       const revision = this._loadResponseRevision();
       const responses = this._advertisedLoadResponses();
       const release = responses.reserve();
+      let assembled: Uint8Array;
       try {
         const responsePlan = await this._createLoadResponsePlan(message, 'load-response-v4');
         const hash = await loadAdvertisementHash(
@@ -6803,9 +6810,9 @@ export class PeerborneDocument<
         if (!nonce) {
           throw new Error(`Failed to encrypt security-advertise response! Nonce cannot be empty`);
         }
-        const assembled = concatBytes([documentKeyID, nonce, data]);
+        assembled = concatBytes([documentKeyID, nonce, data]);
 
-        if (revision !== undefined) {
+        if (revision !== undefined && revision === this._loadResponseRevision()) {
           responsePlan.signature =
             await this._signAsWriterUnconditional(responsePlan);
           const plaintext =
@@ -6826,18 +6833,18 @@ export class PeerborneDocument<
             );
           }
         }
-        console.log('Sending encrypted shared security-advertise response');
-
-        await this._sendAuthorizedLoadResponse(
-          message,
-          stream,
-          [assembled] as Iterable<Uint8Array>,
-          bootstrapRevision,
-          admission,
-        );
       } finally {
         release();
       }
+      console.log('Sending encrypted shared security-advertise response');
+
+      await this._sendAuthorizedLoadResponse(
+        message,
+        stream,
+        [assembled] as Iterable<Uint8Array>,
+        bootstrapRevision,
+        admission,
+      );
     } catch {
       console.error('Shared security-advertise request handling failed');
       // Ensure the stream is closed so the requester doesn't hang.

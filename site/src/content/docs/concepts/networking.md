@@ -429,11 +429,12 @@ and installs only the changes above the served snapshot's boundary, which the
 agreed digest binds, and fails unless it applies or already holds that
 snapshot.
 
-A responder answers a load without waiting behind the frames it is still
-applying. It serves the response it captured when it advertised its state,
-and rechecks the requester's access just before sending, so neither edits
-nor a burst of incoming frames between the advertisement and the load make
-the load fail or exceed the 5 s handler deadline; see
+A responder captures the state it serves a load as soon as the frame it is
+applying finishes, ahead of the frames queued behind it, serves the response
+it captured when it advertised that state, and rechecks the requester's
+access just before sending without waiting for the queue. Neither edits nor
+a burst of incoming frames between the advertisement and the load make the
+load fail or wait for the whole burst; see
 [initial-load quorum](../security/#initial-load-quorum).
 
 A load response carries the snapshot and the retained tree in one encrypted

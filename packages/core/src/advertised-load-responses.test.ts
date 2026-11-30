@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
   ADVERTISED_LOAD_RESPONSE_TTL_MS,
   AdvertisedLoadResponses,
@@ -122,6 +122,30 @@ describe('advertised load responses', () => {
 
     expect(responses.size).toBe(1);
     expect(responses.byteLength).toBe(32);
+  });
+
+  test('release expired responses without a later request', () => {
+    jest.useFakeTimers();
+    try {
+      let now = 0;
+      const responses = new AdvertisedLoadResponses(() => now);
+      const elapse = (ms: number) => {
+        now += ms;
+        jest.advanceTimersByTime(ms);
+      };
+      responses.put(challenge(1), 'requester', response(16));
+      elapse(10_000);
+      responses.put(challenge(2), 'requester', response(8));
+      elapse(ADVERTISED_LOAD_RESPONSE_TTL_MS - 10_000);
+      expect(responses.size).toBe(1);
+      expect(responses.byteLength).toBe(8);
+      elapse(10_000);
+      expect(responses.size).toBe(0);
+      expect(responses.byteLength).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('report a response in preparation and move their generation', () => {
