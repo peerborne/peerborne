@@ -4,12 +4,7 @@
     "burst-1123b-churn.json": "Documented large catch-up limitation: loads are not configured",
     "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
     "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
-    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured",
-    "burst-1123d-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
-    "burst-editor-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
-    "burst-editor-loads-b.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
-    "burst-editor-loads-nocompaction.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
-    "burst-editor-loads-noquorum.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout"
+    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured"
   },
   "suites": {
     "pr": {

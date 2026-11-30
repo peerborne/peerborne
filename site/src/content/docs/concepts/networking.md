@@ -166,13 +166,10 @@ half:
   then fails, for example because it cannot be signed, retires the instance,
   because the snapshot already holds the edit.
 
-A `requestSync()` reply whose snapshot does not fit GossipSub leaves the
-snapshot out when the requester lacks the responder's tree, so a requester
-missing that tree's history sees the gap and loads the snapshot. A reply that
-still does not fit, or that would carry only the snapshot, is not sent and
-does not use up the request or the response rate limit. The responder logs a
-warning, and the requester loads the document instead; see
-[large catch-up](#large-catch-up).
+A `requestSync()` reply that does not fit GossipSub, usually because of its
+snapshot, is not sent and does not use up the request or the response rate
+limit. The responder logs a warning, and the requester loads the document
+instead; see [large catch-up](#large-catch-up).
 
 ### IP colocation scoring
 
@@ -391,10 +388,8 @@ topic, so one request repairs every replica that is behind in the same way.
 ### Large catch-up
 
 A reply carries the responder's retained tree and, when the requester lacks
-it, the snapshot. A snapshot that does not fit a GossipSub frame is left out,
-so changes in the tree that depend on its history stay pending and open a
-gap. If the tree alone does not fit, no reply arrives and a detected gap
-stays open; a writer's own request still names its head.
+it, the snapshot. If that does not fit a GossipSub frame, no reply arrives
+and a detected gap stays open; a writer's own request still names its head.
 Once the gap outlives the first request by 15 s (`loadAfterMs`), a head that
 two members advertise can trigger an authenticated V4 load. So can local
 evidence (pending CRDT state or an unfetched change) or a fresh signed

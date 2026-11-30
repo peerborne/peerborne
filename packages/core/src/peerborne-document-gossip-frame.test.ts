@@ -558,74 +558,35 @@ test('a document change that fails after its compaction retires the instance', a
   expect(document._closeDocument).toHaveBeenCalledTimes(1);
 });
 
-const syncRequest = (knownTips: string[] = []) => ({
-  documentId: '/gossip-frame',
-  requester: 'reader',
-  requesterPeer: '12D3KooWReader',
-  requestId: '00'.repeat(16),
-  issuedAtMs: Date.now(),
-  knownSnapshots: [],
-  knownTips,
-  signature: 'AQ==',
-});
-
-const largeSnapshot = () => ({
-  state: 's'.repeat(MAX_GOSSIP_SYNC_MESSAGE_BYTES),
-  lastChangeNodeCID: 'cid-0',
-  compactedCount: 1,
-  signature: new Uint8Array([7]),
-  timestamp: 1,
-});
-
-test('a sync reply leaves out a snapshot too large for GossipSub', async () => {
-  const { document, published } = writerDocument('a');
-  document._lastSyncMessage = {
-    documentId: '/gossip-frame',
-    signatureContext: 'ordinary-sync-v1',
-    changeId: 'cid-1',
-    changes: { kind: crdtDocumentChangeNode, change: { small: true } },
-  };
-  document._latestSnapshot = largeSnapshot();
-  await document._handleSyncRequest(syncRequest(), () => true, '12D3KooWReader');
-  expect(published).toHaveLength(1);
-  const reply = decode(published[0]!);
-  expect(reply.changeId).toBe('cid-1');
-  expect(reply.snapshot).toBeUndefined();
-});
-
-test('a sync reply that only carries a snapshot too large for GossipSub is not sent', async () => {
-  const { document, published } = writerDocument('a');
-  document._lastSyncMessage = {
-    documentId: '/gossip-frame',
-    signatureContext: 'ordinary-sync-v1',
-    changeId: 'cid-1',
-    changes: { kind: crdtDocumentChangeNode, change: { small: true } },
-  };
-  document._latestSnapshot = largeSnapshot();
-  await document._handleSyncRequest(
-    syncRequest(['cid-1']),
-    () => true,
-    '12D3KooWReader',
-  );
-  expect(published).toHaveLength(0);
-  expect(warn).toHaveBeenCalledWith(
-    'Sync response for /gossip-frame exceeds the GossipSub frame limit; the requester must load the document',
-  );
-});
-
 test('a sync reply too large for GossipSub is reported instead of published', async () => {
   const { document, published } = writerDocument('a');
   document._lastSyncMessage = {
     documentId: '/gossip-frame',
     signatureContext: 'ordinary-sync-v1',
     changeId: 'cid-1',
-    changes: {
-      kind: crdtDocumentChangeNode,
-      change: { text: 't'.repeat(MAX_GOSSIP_SYNC_MESSAGE_BYTES) },
-    },
+    changes: { kind: crdtDocumentChangeNode, change: { small: true } },
   };
-  document._latestSnapshot = largeSnapshot();
-  await document._handleSyncRequest(syncRequest(), () => true, '12D3KooWReader');
+  document._latestSnapshot = {
+    state: 's'.repeat(MAX_GOSSIP_SYNC_MESSAGE_BYTES),
+    lastChangeNodeCID: 'cid-0',
+    compactedCount: 1,
+    signature: new Uint8Array([7]),
+    timestamp: 1,
+  };
+  await document._handleSyncRequest(
+    {
+      documentId: '/gossip-frame',
+      requester: 'reader',
+      requesterPeer: '12D3KooWReader',
+      requestId: '00'.repeat(16),
+      issuedAtMs: Date.now(),
+      knownSnapshots: [],
+      knownTips: [],
+      signature: 'AQ==',
+    },
+    () => true,
+    '12D3KooWReader',
+  );
   expect(published).toHaveLength(0);
   expect(warn).toHaveBeenCalledWith(
     'Sync response for /gossip-frame exceeds the GossipSub frame limit; the requester must load the document',
