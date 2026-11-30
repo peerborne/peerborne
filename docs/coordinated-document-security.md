@@ -140,12 +140,15 @@ the same bounds and cannot accept it, so a restricted author treats it as
 denied under any grants. An unrestricted author re-signs it unchecked.
 
 - A denied frame that was already published is skipped. Peers have it, or the
-  author's later frames are held until a catch-up. A frame handed to a peer in
-  this session counts as published even while it waits in the outbox.
-- A denied frame still in the outbox and not handed to any peer since the
-  document opened is treated as having reached no one. It and every later
-  frame, which depends on it natively, are dropped, counted and reported to
-  `onPublicationsDropped`.
+  author's later frames are held until a catch-up. A frame in the outbox
+  counts as published once it was handed to a peer since the document opened,
+  or once a member's request shows it holds the frame.
+- A denied frame still in the outbox otherwise is treated as having reached
+  no one. It and every later frame, which depends on it natively, are
+  dropped, counted and reported to `onPublicationsDropped`. Handing a frame to
+  a peer is not persisted, so after a restart a frame that only a relay took
+  before the restart counts as reaching no one until a member's request shows
+  it.
 - A reader or removed member keeps its replica readable.
 - An author that can still write in that case has `diverged`. Its replica holds
   content the group cannot accept. Before the role update resolves, the
@@ -296,6 +299,11 @@ written before it joined. Set the security option `authorizeCatchUp(memberId)`
 on the controller to decide which authenticated members get one; any answer but
 `true`, or a failure, refuses. Without it, every current member does. The
 application-relayed path is its own decision point and does not consult it.
+Re-signing does not consult it either. When an epoch change adds a member,
+every author re-signs into the new context the frames no member has shown it
+holds, and the added member receives them as live frames. For the controller
+these are usually its edits from the last few seconds, before members
+acknowledged them.
 
 The encoded snapshot a checkpoint carries is bounded to 512 KiB. When the
 controller's snapshot is larger, or `authorizeCatchUp` refuses, it answers with
@@ -602,9 +610,11 @@ the topic when frames stay held after a redelivery request. Requests and
 resends are visible on the topic as traffic.
 
 A verified request is also delivery evidence. Its PeerId, which GossipSub
-signs as the sender and the member's signature names, proves that peer serves
-a member for an hour. Its heads show which of the responder's frames the
-member holds.
+signs as the sender and the member's signature names, proves that the peer
+serves that member. The proof counts for an hour, and only while the group
+context and authority head the request was bound to are current and the
+member is still in the roster, so a removed member's node never counts. Its
+heads show which of the responder's frames the member holds.
 
 The WAL holds at most 128 accepted entries and 128 MiB. It periodically replaces
 older entries with a native CRDT snapshot and complete replay receipts. Local
@@ -733,7 +743,7 @@ scenario keeps the reference stores and anchors in the same process.
 A core test runs three members over Node TCP with noise, yamux and
 StrictSign GossipSub, each connected only to a relay that subscribes to every
 coordinated topic, as the relay server does. While the controller and the
-other writer are offline, a writer's 80 or 160 edits, or 140 edits across a
+other writer are offline, a writer's 80 edits, or 140 edits across a
 restart past a journal checkpoint, reach only the relay. The returning members
 receive all of them without a further edit, and the writer's outbox empties
 once a member's request shows its heads. The test uses the core test CRDT, not

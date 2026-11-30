@@ -421,10 +421,17 @@ export async function runNetworkDocumentChecks() {
     const catchUpStarted = performance.now();
     await returning.doc.requestSecurityCatchUp();
     await until('a signed survivor request over GossipSub', receivedRequest);
-    await until(
-      'a signed controller checkpoint over GossipSub',
-      receivedCheckpoint,
-    );
+    // The controller answers a member at most once every 10 s, and the
+    // survivor, the same member, may have received its join checkpoint
+    // moments ago, so ask again until an answer arrives.
+    let asked = performance.now();
+    await until('a signed controller checkpoint over GossipSub', () => {
+      if (performance.now() - asked > 3_000) {
+        asked = performance.now();
+        void returning.doc.requestSecurityCatchUp().catch(() => {});
+      }
+      return receivedCheckpoint();
+    });
     await until(
       'the skipped edit after authenticated catch-up',
       () => returning.doc.document.missed === 3,

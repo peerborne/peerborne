@@ -322,7 +322,10 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
   /**
    * The topic peers a member's publications report reaching. Without an
    * entry an online member's publications list none, as from a transport
-   * that does not report them, so handing one over counts as delivery.
+   * that does not report them, so handing one over counts as delivery. Tests
+   * deliver publications by hand, so a handoff stands for delivery to the
+   * members they pick. An entry, such as a relay's PeerId, makes delivery
+   * wait for a member's proof, as GossipSub's recipient lists do.
    */
   const recipients = new Map<number, string[]>();
   const pubsubs = members.map((_, index) => {

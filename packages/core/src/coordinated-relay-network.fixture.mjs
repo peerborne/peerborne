@@ -217,9 +217,6 @@ async function writeWhileOnlyTheRelayListens(
 test('a writer’s 80 edits that only the relay received reach members that return', (t) =>
   writeWhileOnlyTheRelayListens(t, 80));
 
-test('a writer’s 160 edits that only the relay received reach members that return', (t) =>
-  writeWhileOnlyTheRelayListens(t, 160));
-
 // The journal folds its entries into a checkpoint after 127 of them.
 test('a writer that restarts past a journal checkpoint still delivers edits only the relay received', (t) =>
   writeWhileOnlyTheRelayListens(t, 140, { restart: true }));

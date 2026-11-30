@@ -1830,6 +1830,7 @@ export class PeerborneDocument<
   private readonly _redeliveryPeers = new Map<string, number>();
   private _securityDisconnectHandler?: EventHandler<CustomEvent<unknown>>;
   private _redeliveryProgressTimer?: ReturnType<typeof setTimeout>;
+  private _redeliveryProgressMark = 0;
   private _catchUpTimer?: ReturnType<typeof setTimeout>;
   private _catchUpDue = 0;
   private _catchUpSentAt = -Infinity;
@@ -9983,8 +9984,13 @@ export class PeerborneDocument<
   /** Ask the controller for a checkpoint when no held frame applies after a redelivery request. */
   private _awaitRedeliveryProgress(mark: number): void {
     if (!this._subscribed || this._gcClosed) return;
-    if (this._redeliveryProgressTimer !== undefined)
+    // Later requests, such as acknowledgments, keep the armed deadline unless
+    // a held frame or the gap before one made progress since it was armed.
+    if (this._redeliveryProgressTimer !== undefined) {
+      if (this._redeliveryProgressMark === mark) return;
       clearTimeout(this._redeliveryProgressTimer);
+    }
+    this._redeliveryProgressMark = mark;
     this._redeliveryProgressTimer = setTimeout(() => {
       this._redeliveryProgressTimer = undefined;
       const engine = this._coordinated;

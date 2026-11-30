@@ -102,7 +102,7 @@ import {
   MAX_DOCUMENT_SECURITY_FRAME_BYTES,
   splitDocumentPublication,
 } from './document-security-wire.js';
-import { MemberPeers } from './delivery-evidence.js';
+import { MAX_MEMBER_PEERS, MEMBER_PEER_TTL_MS } from './delivery-evidence.js';
 
 export interface DocumentMemberAuthority {
   readonly memberId: Uint8Array;
@@ -804,7 +804,17 @@ export class CoordinatedDocument<
   private readonly delivered = new Set<string>();
   // This author's frames, through this sequence, that a member's signed request shows it holds.
   private confirmed?: { context: GroupSecurityDocumentContext; sequence: number };
-  private readonly memberPeers = new MemberPeers();
+  // PeerIds a member's verified request named, with the member and the
+  // context and authority head the request was bound to.
+  private readonly memberPeers = new Map<
+    string,
+    {
+      readonly member: string;
+      readonly context: GroupSecurityDocumentContext;
+      readonly authorityHead: Uint8Array;
+      readonly seenAt: number;
+    }
+  >();
   private ownOrder = 0;
   private retained?: {
     readonly context: GroupSecurityDocumentContext;
@@ -2271,7 +2281,12 @@ export class CoordinatedDocument<
         documentContextsMatch(context, this.options.coordinator.documentContext);
       if (!current())
         throw new Error('Document redelivery request is no longer current');
-      const delivered = this.noteDeliveryEvidence(from, context, body.receipts);
+      const delivered = this.noteDeliveryEvidence(
+        from,
+        requesterId,
+        { context, authorityHead: lease.headId },
+        body.receipts,
+      );
       const chosen = this.chooseRedelivery({ binding, lease }, requesterId, body);
       const aad = documentContentAAD(this.documentId, context, lease.headId);
       const own: Uint8Array[] = [];
@@ -2480,7 +2495,14 @@ export class CoordinatedDocument<
     material: GroupDocumentEncryptionMaterial,
     aad: Uint8Array,
   ): Promise<Uint8Array | undefined> {
-    if (!equalBytes(frame.authorityHead, authorityHead)) return undefined;
+    if (
+      !documentContextsMatch(
+        frame.context,
+        this.options.coordinator.documentContext,
+      ) ||
+      !equalBytes(frame.authorityHead, authorityHead)
+    )
+      return undefined;
     try {
       const unsigned = encodeDocumentContent({
         documentId: this.documentId,
@@ -4707,10 +4729,22 @@ export class CoordinatedDocument<
    */
   private noteDeliveryEvidence(
     peer: string,
-    context: GroupSecurityDocumentContext,
+    member: string,
+    {
+      context,
+      authorityHead,
+    }: { context: GroupSecurityDocumentContext; authorityHead: Uint8Array },
     receipts: readonly DocumentReplayReceipt[],
   ): boolean {
-    this.memberPeers.note(peer);
+    this.memberPeers.delete(peer);
+    this.memberPeers.set(peer, {
+      member,
+      context,
+      authorityHead,
+      seenAt: Date.now(),
+    });
+    if (this.memberPeers.size > MAX_MEMBER_PEERS)
+      this.memberPeers.delete(this.memberPeers.keys().next().value!);
     const local = this.options.coordinator.localMemberId;
     const receipt = receipts.find((value) => equalBytes(value.memberId, local));
     const own = this.own;
@@ -4790,7 +4824,9 @@ export class CoordinatedDocument<
             {
               ...frame,
               unsent:
-                queuedFrame && !this.dispatched.has(bytesToHex(frame.nonce!)),
+                queuedFrame &&
+                !this.dispatched.has(bytesToHex(frame.nonce!)) &&
+                !this.delivered.has(bytesToHex(frame.nonce!)),
             },
           ]
         : [];
@@ -5111,31 +5147,6 @@ export class CoordinatedDocument<
     );
   }
 
-  publicationSent(frame: Uint8Array): Promise<void> {
-    try {
-      const length = unsharedUint8ArrayByteLength(
-        frame,
-        1,
-        MAX_DOCUMENT_SECURITY_FRAME_BYTES,
-        'published document frame',
-      );
-      return this.enqueue(length, () => {
-        const owned = copyUnsharedUint8Array(
-          frame,
-          length,
-          length,
-          'published document frame',
-        );
-        return async () => {
-          this.assertActivated();
-          await this.removePublication(owned);
-        };
-      }, true, true);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-
   /**
    * Record that GossipSub handed `sent`, the frames of `row` not handed to a
    * peer before, to `recipients`. They are not sent again in this session.
@@ -5171,7 +5182,7 @@ export class CoordinatedDocument<
           this.assertActivated();
           const member =
             peers === undefined ||
-            this.memberPeers.includesAny(peers) ||
+            this.reachesMember(peers) ||
             !this.hasOtherMembers();
           for (const id of ids) {
             if (!this.unsent.has(id)) continue;
@@ -5216,6 +5227,31 @@ export class CoordinatedDocument<
     return parts.every((frame) =>
       this.delivered.has(bytesToHex(documentFrameNonce(frame))),
     );
+  }
+
+  /**
+   * Whether a recipient proved within the last hour, under the current group
+   * context and authority, that it serves a member still in the roster.
+   */
+  private reachesMember(peers: readonly string[]): boolean {
+    const context = this.options.coordinator.documentContext;
+    let lease: AuthorityLease;
+    try {
+      lease = this.authority(context);
+    } catch {
+      return false;
+    }
+    const now = Date.now();
+    return peers.some((peer) => {
+      const proof = this.memberPeers.get(peer);
+      return (
+        proof !== undefined &&
+        now - proof.seenAt < MEMBER_PEER_TTL_MS &&
+        documentContextsMatch(proof.context, context) &&
+        equalBytes(proof.authorityHead, lease.headId) &&
+        lease.members.has(proof.member)
+      );
+    });
   }
 
   private hasOtherMembers(): boolean {
