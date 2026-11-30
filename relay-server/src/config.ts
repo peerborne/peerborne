@@ -370,7 +370,7 @@ export function relayPubsubOptions(config: RelayConfig): Partial<GossipsubOpts> 
     floodPublish: true,
     maxTopicBytesPerPeer: config.gossipsubMaxTopicBytesPerPeer,
     // Members the relay refuses to mesh with receive frames only by IWANT.
-    Dhi: config.maxConnections,
+    Dhi: Math.max(config.maxConnections, 12),
   }
   if (config.trustedProxyIps === '*') {
     return { ...options, scoreParams: { IPColocationFactorWeight: 0 } }
