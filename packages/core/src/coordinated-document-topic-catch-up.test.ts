@@ -373,7 +373,7 @@ describe('automatic topic catch-up', () => {
       expect(view).toEqual(['first', 'fourth', 'second', 'third']);
   }, 60_000);
 
-  test('a member that missed more frames than peers retain converges after redelivery finds none', async () => {
+  test('a member that missed more frames than reachable peers retain converges after redelivery finds none', async () => {
     const result = await missedWindowCatchUpScenario(adapter);
     expect(result.traffic.redeliveries).toContain(2);
     expect(result.traffic.requests).toContain(2);
@@ -387,7 +387,7 @@ describe('automatic topic catch-up', () => {
     for (const view of result.views) expect(view).toEqual(result.views[2]);
   }, 90_000);
 
-  test('a member holding the start of a writer’s history gets the missed content but keeps its receipt', async () => {
+  test('a member holding the start of a writer’s history gets content its unreachable writer sent from a checkpoint but keeps its receipt', async () => {
     const { g } = await group();
     const has = (values: readonly string[]) =>
       values.every((value) => adapter.read(g.doc(2).document).includes(value));
@@ -414,8 +414,16 @@ describe('automatic topic catch-up', () => {
             await g.deliver(publication, [0]);
       }
       await g.doc(1).change(adapter.edit('tail'));
+      // Member 1 becomes unreachable, and member 0 retains fewer of its
+      // frames than member 2 missed.
+      for (const publication of g.take())
+        if (
+          publication.sender === 1 &&
+          !isDocumentRedeliveryFrame(publication.data)
+        )
+          await g.deliver(publication, [0, 2]);
       expect(
-        await floodUntil(g, [0, 1, 2], () => has([...missed, 'tail'])),
+        await floodUntil(g, [0, 2], () => has([...missed, 'tail'])),
       ).toBe(true);
       expect(engine(g.doc(2)).hasHeldFrames()).toBe(true);
     } finally {

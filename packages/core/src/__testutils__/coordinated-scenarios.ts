@@ -278,9 +278,10 @@ export async function joinCatchUpScenario<Document, Changes, Change>(
 }
 
 /**
- * Member 2 misses more of member 1's frames than any peer retains. A later
- * frame of member 1 waits at member 2, redelivery finds nothing to resend,
- * and member 2 resumes from a checkpoint carried on the topic.
+ * Member 2 misses more of member 1's frames than member 0 retains. Member 1
+ * then becomes unreachable after one later frame, which waits at member 2.
+ * Redelivery finds nothing to resend, and member 2 resumes from a checkpoint
+ * carried on the topic.
  */
 export async function missedWindowCatchUpScenario<Document, Changes, Change>(
   adapter: ScenarioAdapter<Document, Changes, Change>,
@@ -321,10 +322,16 @@ export async function missedWindowCatchUpScenario<Document, Changes, Change>(
     const behind = !has(2, labels.slice(0, 1));
     await g.doc(1).change(adapter.edit('late'));
     labels.push('late');
+    for (const publication of g.take())
+      if (
+        publication.sender === 1 &&
+        !isDocumentRedeliveryFrame(publication.data)
+      )
+        await g.deliver(publication, [0, 2]);
     const traffic = count();
     const recovered = await floodUntil(
       g,
-      [0, 1, 2],
+      [0, 2],
       () => has(2, labels),
       30_000,
       traffic.seen,

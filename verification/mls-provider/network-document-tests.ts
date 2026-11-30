@@ -35,7 +35,10 @@ import {
   isDocumentCatchUpCheckpointFrame,
   isDocumentCatchUpRequestFrame,
 } from '../../packages/core/src/document-catch-up-wire.js';
-import { decodeEncryptedDocumentContent } from '../../packages/core/src/document-security-wire.js';
+import {
+  decodeEncryptedDocumentContent,
+  splitDocumentPublication,
+} from '../../packages/core/src/document-security-wire.js';
 import { collect, setupCoordinatedDocument } from './coordinated-fixture.js';
 
 const path = '/native-real-gossipsub-coordinated-document';
@@ -323,9 +326,12 @@ export async function runNetworkDocumentChecks() {
     );
     await source.doc.applySecurityAuthorityUpdate(currentRoles);
 
+    // The controller's frames that no member has acknowledged yet are
+    // re-signed into the new epoch and may share this publication.
     const receivedAtRevoked = observe(revoked, topic, source, (data) => {
       try {
-        decodeEncryptedDocumentContent(data);
+        for (const frame of splitDocumentPublication(data))
+          decodeEncryptedDocumentContent(frame);
         return true;
       } catch {
         return false;
@@ -415,10 +421,17 @@ export async function runNetworkDocumentChecks() {
     const catchUpStarted = performance.now();
     await returning.doc.requestSecurityCatchUp();
     await until('a signed survivor request over GossipSub', receivedRequest);
-    await until(
-      'a signed controller checkpoint over GossipSub',
-      receivedCheckpoint,
-    );
+    // The controller answers a member at most once every 10 s, and the
+    // survivor, the same member, may have received its join checkpoint
+    // moments ago, so ask again until an answer arrives.
+    let asked = performance.now();
+    await until('a signed controller checkpoint over GossipSub', () => {
+      if (performance.now() - asked > 3_000) {
+        asked = performance.now();
+        void returning.doc.requestSecurityCatchUp().catch(() => {});
+      }
+      return receivedCheckpoint();
+    });
     await until(
       'the skipped edit after authenticated catch-up',
       () => returning.doc.document.missed === 3,

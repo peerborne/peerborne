@@ -5,13 +5,16 @@ const MAX_REPORTED_OUTPUT = 32 * 1024;
 /**
  * Run a `node --test` fixture and reject with the tail of its output, which
  * names the failing scenario and assertion, when it fails or times out.
+ * `nodeOptions`, such as `['--import', 'tsx']`, precede the test flags.
  */
 export function runNodeTestFixture(
   fixture: string,
   timeout: number,
   testNamePattern?: string,
+  nodeOptions: readonly string[] = [],
 ): Promise<void> {
   const args = [
+    ...nodeOptions,
     '--test',
     ...(testNamePattern === undefined
       ? []
