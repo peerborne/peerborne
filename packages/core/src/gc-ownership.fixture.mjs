@@ -4,6 +4,8 @@ import { unixfs } from '@helia/unixfs';
 import { MemoryBlockstore } from 'blockstore-core/memory';
 import { CID } from 'multiformats/cid';
 import {
+  assembleCheckpoint,
+  checkpointLayout,
   documentFixture,
   publishedMessage,
   receiveEncrypted,
@@ -183,7 +185,8 @@ test('a restored checkpoint keeps the ownership check on waiting candidates', as
     assert.equal(run.pruned.has(cid), true);
 
     const checkpoint = await run.victim.document.exportPlaintextCheckpoint();
-    const state = JSON.parse(new TextDecoder().decode(checkpoint.payload));
+    const layout = checkpointLayout(checkpoint.payload);
+    const state = layout.header;
     assert.ok(state.gcCandidates.length > 0);
     assert.equal(state.ownBlocks.includes(cid), false);
     assert.equal(state.gcCandidates.includes(cid), false);
@@ -192,9 +195,10 @@ test('a restored checkpoint keeps the ownership check on waiting candidates', as
     await run.victim.close();
     victimOpen = false;
 
-    const payload = new TextEncoder().encode(
-      JSON.stringify({ ...state, gcCandidates: [...state.gcCandidates, cid] }),
-    );
+    const payload = assembleCheckpoint({
+      ...layout,
+      header: { ...state, gcCandidates: [...state.gcCandidates, cid] },
+    });
     forged = await documentFixture({
       index: 1,
       identity: node.identity,

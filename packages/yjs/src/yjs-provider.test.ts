@@ -138,6 +138,36 @@ describe('YjsProvider', () => {
     expect(history.length).toBeGreaterThan(0);
   });
 
+  test('getChangesSinceSnapshot returns what a document added after a snapshot it holds', () => {
+    const provider = new YjsProvider();
+    const doc = provider.newDocument();
+    provider.localChange(doc, 'base', (d) => {
+      d.getText('t').insert(0, 'hello world '.repeat(100));
+    });
+    const snapshot = provider.getSnapshot(doc);
+    provider.localChange(doc, 'later', (d) => {
+      d.getText('t').delete(0, 6);
+      d.getMap('m').set('later', true);
+    });
+    const since = provider.getChangesSinceSnapshot(doc, snapshot)!;
+    expect(since.length).toBeLessThan(snapshot.length);
+    const restored = provider.remoteChange(
+      provider.remoteChange(provider.newDocument(), snapshot),
+      since,
+    );
+    expect(restored.getText('t').toString()).toBe(doc.getText('t').toString());
+    expect(restored.getMap('m').get('later')).toBe(true);
+    expect(encodeStateVector(restored)).toEqual(encodeStateVector(doc));
+
+    const other = provider.newDocument();
+    provider.localChange(other, 'other', (d) => {
+      d.getText('t').insert(0, 'unrelated');
+    });
+    expect(
+      provider.getChangesSinceSnapshot(doc, provider.getSnapshot(other)),
+    ).toBe(undefined);
+  });
+
   test('round-trip: localChange on doc1, remoteChange on doc2 syncs data', () => {
     const provider = new YjsProvider();
     const doc1 = provider.newDocument();

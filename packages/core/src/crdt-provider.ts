@@ -164,6 +164,32 @@ export interface CRDTProvider<DocType, ChangesType, ChangeFnType> {
   applySnapshot?(document: DocType, snapshot: ChangesType): DocType;
 
   /**
+   * Whether `getSnapshot()` encodes a document more compactly than
+   * `getHistory()`, as Automerge's `save()` does. A local checkpoint then
+   * stores the document's full state with `getSnapshot()` and restores it
+   * with `applySnapshot()`.
+   */
+  readonly compactSnapshots?: boolean;
+
+  /**
+   * Encode the changes `document` holds beyond `snapshot`, a state from
+   * `getSnapshot()` without an actor manifest, so that `remoteChange()`
+   * applies them to a new document that `snapshot` was applied to. Return
+   * `undefined` when `document` does not hold every change in `snapshot`, or
+   * when applying the changes would take longer than restoring the full
+   * state. A local checkpoint stores a document that its latest snapshot
+   * covers in part as that snapshot and these changes, so it holds the state
+   * once.
+   *
+   * @param document CRDT document to encode.
+   * @param snapshot State that `getSnapshot()` returned for an earlier state.
+   */
+  getChangesSinceSnapshot?(
+    document: DocType,
+    snapshot: ChangesType,
+  ): ChangesType | undefined;
+
+  /**
    * Report whether `document` holds remote changes that wait for missing
    * causal dependencies, such as Automerge's queued changes or Yjs pending
    * structs and deletions. Automatic catch-up asks peers for missed updates

@@ -637,6 +637,21 @@ export class LoroProvider implements CRDTProvider<
     return document.export({ mode: 'snapshot' });
   }
 
+  getChangesSinceSnapshot(
+    document: LoroDoc,
+    snapshot: Uint8Array,
+  ): Uint8Array | undefined {
+    const meta = decodeImportBlobMeta(snapshot, false);
+    if (meta.mode !== 'snapshot') return undefined;
+    const version = document.oplogVersion().toJSON();
+    for (const [peer, counter] of meta.partialEndVersionVector.toJSON())
+      if ((version.get(peer) ?? 0) < counter) return undefined;
+    return document.export({
+      mode: 'update',
+      from: meta.partialEndVersionVector,
+    });
+  }
+
   /**
    * Applies only the operation history of a full snapshot, as a validated
    * update. The snapshot's encoded state is never loaded into `document`.

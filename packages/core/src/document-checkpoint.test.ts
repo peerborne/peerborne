@@ -2,15 +2,20 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { crdtDocumentChangeNode } from './crdt-change-node.js';
+import type { ChangesSerializer } from './changes-serializer.js';
 import {
   assertCheckpointChangeHistory,
+  checkpointChanges,
   checkpointDecode,
-  checkpointEncode,
   decodeCheckpointState,
   documentCheckpointCommitment,
+  DocumentCheckpointLimitError,
   encodeCheckpointState,
+  MAX_DOCUMENT_CHECKPOINT_BYTES,
   openSealedDocumentCheckpoint,
+  restoreCheckpointChanges,
   sealDocumentCheckpoint,
+  type DocumentCheckpointSnapshot,
   type DocumentCheckpointState,
 } from './document-checkpoint.js';
 
@@ -28,23 +33,30 @@ const LIMIT = 100_000;
 const GC_CANDIDATE_LIMIT = 32_768;
 const cids = (count: number, prefix = 'cid-') =>
   Array.from({ length: count }, (_, index) => `${prefix}${index}`);
+const MAGIC = new TextEncoder().encode('peerborne/local-document-checkpoint/5');
+const one = () => new Uint8Array([1]);
+const serializer: ChangesSerializer<unknown> = {
+  serializeChanges: (changes) =>
+    new TextEncoder().encode(JSON.stringify(changes)),
+  deserializeChanges: (bytes) => JSON.parse(new TextDecoder().decode(bytes)),
+};
 
 function state(
   overrides: Partial<DocumentCheckpointState> = {},
 ): DocumentCheckpointState {
-  const bytes = checkpointEncode(new Uint8Array([1]));
   return {
-    format: 'peerborne/local-document-checkpoint/4',
     documentPath: '/checkpoint',
     owner: 'owner',
-    document: bytes,
-    readers: bytes,
-    writers: bytes,
-    keychain: bytes,
-    actors: bytes,
-    writerActors: bytes,
-    readerActors: bytes,
-    message: bytes,
+    documentForm: 'history',
+    document: { kind: 'bytes', bytes: one() },
+    readers: { kind: 'bytes', bytes: one() },
+    writers: { kind: 'bytes', bytes: one() },
+    keychain: { kind: 'bytes', bytes: one() },
+    actors: one(),
+    writerActors: one(),
+    readerActors: one(),
+    message: one(),
+    snapshot: null,
     hashes: ['cid-root'],
     ancestors: [],
     recentTips: [['cid-root', 'document']],
@@ -63,6 +75,91 @@ function state(
   };
 }
 
+const snapshot = (
+  overrides: Partial<DocumentCheckpointSnapshot> = {},
+): DocumentCheckpointSnapshot => ({
+  state: { kind: 'list', items: [new Uint8Array([2, 3]), new Uint8Array(0)] },
+  lastChangeNodeCID: 'cid-root',
+  compactedCount: 4,
+  includes: ['ab'.repeat(32)],
+  signature: new Uint8Array([9, 9]),
+  timestamp: 1_700_000_000_000,
+  ...overrides,
+});
+
+function u32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value);
+  return bytes;
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+interface Layout {
+  magic: Uint8Array;
+  header: Uint8Array;
+  sections: Uint8Array[];
+}
+
+/** Split a payload by the documented layout, independently of the decoder. */
+function layout(payload: Uint8Array): Layout {
+  const view = new DataView(payload.buffer, payload.byteOffset);
+  let offset = MAGIC.length;
+  const take = () => {
+    const length = view.getUint32(offset);
+    const bytes = payload.subarray(offset + 4, offset + 4 + length);
+    offset += 4 + length;
+    return bytes;
+  };
+  const header = take();
+  const sections = Array.from({ length: 9 }, take);
+  expect(offset).toBe(payload.length);
+  return { magic: payload.subarray(0, MAGIC.length), header, sections };
+}
+
+function assemble({ magic, header, sections }: Layout): Uint8Array {
+  return concat([
+    magic,
+    u32(header.length),
+    header,
+    ...sections.flatMap((section) => [u32(section.length), section]),
+  ]);
+}
+
+const headerOf = (payload: Uint8Array) =>
+  JSON.parse(new TextDecoder().decode(layout(payload).header));
+
+function withHeader(
+  payload: Uint8Array,
+  edit: (header: Record<string, unknown>) => void,
+): Uint8Array {
+  const parts = layout(payload);
+  const header = headerOf(payload);
+  edit(header);
+  return assemble({
+    ...parts,
+    header: new TextEncoder().encode(JSON.stringify(header)),
+  });
+}
+
+function withSection(
+  payload: Uint8Array,
+  index: number,
+  section: Uint8Array,
+): Uint8Array {
+  const parts = layout(payload);
+  parts.sections[index] = section;
+  return assemble(parts);
+}
+
 describe('document checkpoint state', () => {
   test('encodes a bounded state that decodes unchanged', () => {
     const value = state({
@@ -74,6 +171,95 @@ describe('document checkpoint state', () => {
       snapshotCovered: cids(LIMIT),
     });
     expect(decodeCheckpointState(encodeCheckpointState(value))).toEqual(value);
+  });
+
+  test('round-trips every section kind, a snapshot and membership state', () => {
+    const value = state({
+      documentForm: 'since-snapshot',
+      document: { kind: 'list', items: [] },
+      readers: { kind: 'serialized', bytes: new Uint8Array([7, 7]) },
+      writers: { kind: 'list', items: [one(), new Uint8Array([4, 5, 6])] },
+      keychain: { kind: 'bytes', bytes: new Uint8Array(0) },
+      snapshot: snapshot(),
+      snapshotCovered: ['cid-root'],
+      invitationEpoch: new Uint8Array(32).fill(1),
+      beekem: {
+        generation: 3,
+        leafPublicKey: new Uint8Array(65).fill(2),
+        sealedLeafPrivateKey: new Uint8Array(40).fill(3),
+        welcome: null,
+        digest: new Uint8Array(32).fill(4),
+        parentTreeHash: null,
+      },
+      readerLeaves: [['reader', 1]],
+      readerKemKeys: [['reader', new Uint8Array(65).fill(5)]],
+    });
+    const encoded = encodeCheckpointState(value);
+    expect(Buffer.from(encoded.subarray(0, MAGIC.length))).toEqual(
+      Buffer.from(MAGIC),
+    );
+    expect(decodeCheckpointState(encoded)).toEqual(value);
+  });
+
+  test('stores section bytes once, without a text encoding', () => {
+    const documentBytes = new Uint8Array(4 * 1024 * 1024).map(
+      (_, index) => index % 251,
+    );
+    const snapshotBytes = documentBytes.slice(0, 1024 * 1024);
+    const encoded = encodeCheckpointState(
+      state({
+        documentForm: 'snapshot',
+        document: { kind: 'bytes', bytes: documentBytes },
+        snapshot: snapshot({ state: { kind: 'bytes', bytes: snapshotBytes } }),
+      }),
+    );
+    expect(encoded.length).toBeLessThan(
+      documentBytes.length + snapshotBytes.length + 4096,
+    );
+    const decoded = decodeCheckpointState(encoded);
+    expect(decoded.document).toEqual({ kind: 'bytes', bytes: documentBytes });
+    expect(decoded.snapshot?.state).toEqual({
+      kind: 'bytes',
+      bytes: snapshotBytes,
+    });
+  });
+
+  test('round-trips a document near the size limit', () => {
+    const documentBytes = new Uint8Array(MAX_DOCUMENT_CHECKPOINT_BYTES - 4096);
+    documentBytes[documentBytes.length - 1] = 7;
+    const decoded = decodeCheckpointState(
+      encodeCheckpointState(
+        state({ document: { kind: 'bytes', bytes: documentBytes } }),
+      ),
+    );
+    expect(decoded.document.kind).toBe('bytes');
+    expect(
+      decoded.document.kind === 'bytes' && decoded.document.bytes.at(-1),
+    ).toBe(7);
+  });
+
+  test('refuses a state over the size limit with a typed error', () => {
+    const half = new Uint8Array(MAX_DOCUMENT_CHECKPOINT_BYTES / 2);
+    let error: unknown;
+    try {
+      encodeCheckpointState(
+        state({ document: { kind: 'list', items: [half, half] } }),
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(DocumentCheckpointLimitError);
+    expect(error).toBeInstanceOf(RangeError);
+    expect(error).toMatchObject({
+      name: 'DocumentCheckpointLimitError',
+      limit: MAX_DOCUMENT_CHECKPOINT_BYTES,
+    });
+    expect((error as DocumentCheckpointLimitError).byteLength).toBeGreaterThan(
+      MAX_DOCUMENT_CHECKPOINT_BYTES,
+    );
+    expect(() =>
+      decodeCheckpointState(new Uint8Array(MAX_DOCUMENT_CHECKPOINT_BYTES + 1)),
+    ).toThrow('Invalid document checkpoint');
   });
 
   test.each([
@@ -107,7 +293,6 @@ describe('document checkpoint state', () => {
       { ownBlocks: ['cid-NotCanonical'] },
       /Invalid checkpoint CID/,
     ],
-    ['no own blocks', { ownBlocks: undefined }, /Invalid document checkpoint/],
     [
       'too many garbage collection candidates',
       {
@@ -143,11 +328,6 @@ describe('document checkpoint state', () => {
       /Invalid checkpoint CID/,
     ],
     [
-      'no garbage collection candidates',
-      { gcCandidates: undefined },
-      /Invalid document checkpoint/,
-    ],
-    [
       'snapshot coverage of a change it does not know',
       { snapshotCovered: ['cid-forgotten'] },
       /snapshot coverage/,
@@ -168,16 +348,284 @@ describe('document checkpoint state', () => {
       /Invalid checkpoint CID/,
     ],
     [
-      'no snapshot coverage',
-      { snapshotCovered: undefined },
-      /Invalid document checkpoint/,
+      'changes after a snapshot it does not hold',
+      { documentForm: 'since-snapshot' },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'an empty change tree',
+      { message: new Uint8Array(0) },
+      /Invalid document/,
+    ],
+    [
+      'a snapshot that includes one snapshot twice',
+      { snapshot: snapshot({ includes: ['ab'.repeat(32), 'ab'.repeat(32)] }) },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'a snapshot that includes a non-canonical identity',
+      { snapshot: snapshot({ includes: ['AB'.repeat(32)] }) },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'a snapshot that includes too many snapshots',
+      {
+        snapshot: snapshot({
+          includes: Array.from({ length: 33 }, (_, index) =>
+            index.toString(16).padStart(64, '0'),
+          ),
+        }),
+      },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'a snapshot with a negative timestamp',
+      { snapshot: snapshot({ timestamp: -1 }) },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'a snapshot count past 32 bits',
+      { snapshot: snapshot({ compactedCount: 2 ** 32 }) },
+      /Invalid checkpoint snapshot/,
+    ],
+    [
+      'an epoch of the wrong length',
+      { invitationEpoch: new Uint8Array(31) },
+      /Invalid checkpoint epoch/,
+    ],
+    [
+      'a reader KEM key of the wrong length',
+      { readerKemKeys: [['reader', new Uint8Array(64)]] },
+      /Invalid checkpoint KEM key/,
     ],
   ])('refuses to encode a state with %s', (_name, overrides, error) => {
     const value = state(overrides as Partial<DocumentCheckpointState>);
     expect(() => encodeCheckpointState(value)).toThrow(error);
-    expect(() =>
-      decodeCheckpointState(new TextEncoder().encode(JSON.stringify(value))),
-    ).toThrow(error);
+  });
+
+  describe('decoding untrusted bytes', () => {
+    const valid = () =>
+      encodeCheckpointState(
+        state({
+          documentForm: 'since-snapshot',
+          document: { kind: 'list', items: [one(), new Uint8Array([2, 2])] },
+          snapshot: snapshot(),
+        }),
+      );
+
+    test('rejects every truncation and any trailing byte', () => {
+      const payload = valid();
+      for (let length = 0; length < payload.length; length++)
+        expect(() =>
+          decodeCheckpointState(payload.subarray(0, length)),
+        ).toThrow(/Invalid/);
+      expect(() =>
+        decodeCheckpointState(concat([payload, new Uint8Array(1)])),
+      ).toThrow('Invalid document checkpoint');
+    });
+
+    test.each([
+      [
+        'another format',
+        (payload: Uint8Array) => {
+          const altered = payload.slice();
+          altered[MAGIC.length - 1] = '4'.charCodeAt(0);
+          return altered;
+        },
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a JSON checkpoint',
+        () =>
+          new TextEncoder().encode(
+            JSON.stringify({ format: 'peerborne/local-document-checkpoint/4' }),
+          ),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a header length past the end',
+        (payload: Uint8Array) => {
+          const altered = payload.slice();
+          new DataView(altered.buffer).setUint32(MAGIC.length, 0xffff_ffff);
+          return altered;
+        },
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a header that is not UTF-8',
+        (payload: Uint8Array) =>
+          assemble({ ...layout(payload), header: new Uint8Array([0xff]) }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a header that is not JSON',
+        (payload: Uint8Array) =>
+          assemble({
+            ...layout(payload),
+            header: new TextEncoder().encode('{"documentPath":'),
+          }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a header that is an array',
+        (payload: Uint8Array) =>
+          assemble({
+            ...layout(payload),
+            header: new TextEncoder().encode('[]'),
+          }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a missing header field',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            delete header.welcomes;
+          }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an unknown header field',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            header.document = 'AQ==';
+          }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an unknown document form',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            header.documentForm = 'changes';
+          }),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an extra snapshot field',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            (header.snapshot as Record<string, unknown>).state = 'AQ==';
+          }),
+        /Invalid checkpoint snapshot/,
+      ],
+      [
+        'a non-canonical snapshot signature',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            (header.snapshot as Record<string, unknown>).signature = 'CQl=';
+          }),
+        /Invalid checkpoint byte encoding/,
+      ],
+      [
+        'a snapshot state without a snapshot',
+        (payload: Uint8Array) =>
+          withHeader(payload, (header) => {
+            header.snapshot = null;
+            header.documentForm = 'history';
+          }),
+        /Invalid checkpoint snapshot/,
+      ],
+      [
+        'no snapshot for changes after one',
+        (payload: Uint8Array) =>
+          withSection(
+            withHeader(payload, (header) => {
+              header.snapshot = null;
+            }),
+            8,
+            new Uint8Array(0),
+          ),
+        /Invalid checkpoint snapshot/,
+      ],
+      [
+        'a snapshot without its state',
+        (payload: Uint8Array) => withSection(payload, 8, new Uint8Array(0)),
+        /Invalid checkpoint snapshot/,
+      ],
+      [
+        'an empty changes section',
+        (payload: Uint8Array) => withSection(payload, 0, new Uint8Array(0)),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an unknown changes kind',
+        (payload: Uint8Array) =>
+          withSection(payload, 1, new Uint8Array([3, 1])),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a list without its count',
+        (payload: Uint8Array) =>
+          withSection(payload, 0, new Uint8Array([2, 0])),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a list count larger than its items could fill',
+        (payload: Uint8Array) =>
+          withSection(
+            payload,
+            0,
+            concat([new Uint8Array([2]), u32(1_000_000)]),
+          ),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'a list item past the end',
+        (payload: Uint8Array) =>
+          withSection(
+            payload,
+            0,
+            concat([new Uint8Array([2]), u32(1), u32(9), one()]),
+          ),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'bytes after the last list item',
+        (payload: Uint8Array) =>
+          withSection(
+            payload,
+            0,
+            concat([new Uint8Array([2]), u32(1), u32(1), one(), one()]),
+          ),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an empty change tree',
+        (payload: Uint8Array) => withSection(payload, 7, new Uint8Array(0)),
+        /Invalid document checkpoint/,
+      ],
+    ])('rejects %s', (_name, alter, error) => {
+      expect(() => decodeCheckpointState(alter(valid()))).toThrow(error);
+    });
+  });
+
+  test('stores byte changes as they are and other changes through the serializer', () => {
+    const bytes = new Uint8Array([1, 2]);
+    expect(checkpointChanges(bytes, serializer)).toEqual({
+      kind: 'bytes',
+      bytes,
+    });
+    expect(checkpointChanges([bytes, bytes], serializer)).toEqual({
+      kind: 'list',
+      items: [bytes, bytes],
+    });
+    const other = { ops: ['a'] };
+    const serialized = checkpointChanges(other, serializer);
+    expect(serialized.kind).toBe('serialized');
+    expect(restoreCheckpointChanges(serialized, serializer)).toEqual(other);
+    expect(checkpointChanges([bytes, 'a'], serializer).kind).toBe('serialized');
+  });
+
+  test('restored changes own their bytes', () => {
+    const payload = encodeCheckpointState(
+      state({ document: { kind: 'list', items: [new Uint8Array([5, 6])] } }),
+    );
+    const decoded = decodeCheckpointState(payload);
+    const restored = restoreCheckpointChanges<Uint8Array[]>(
+      decoded.document,
+      serializer as ChangesSerializer<Uint8Array[]>,
+    );
+    payload.fill(0);
+    expect(restored).toEqual([new Uint8Array([5, 6])]);
   });
 
   test('a restored checkpoint deletes blocks pruned before it was exported', async () => {
@@ -196,14 +644,13 @@ describe('document checkpoint state', () => {
     );
   }, 130_000);
 
-  test('round-trips a document field near the checkpoint size limit', () => {
-    const documentBytes = new Uint8Array(4 * 1024 * 1024).map(
-      (_, index) => index % 251,
+  test('Automerge, Yjs and Loro documents larger than the former limit restore, and tampered checkpoints do not', async () => {
+    await promisify(execFile)(
+      process.execPath,
+      ['--test', `${__dirname}/large-checkpoint.fixture.mjs`],
+      { timeout: 150_000 },
     );
-    const value = state({ document: checkpointEncode(documentBytes) });
-    const decoded = decodeCheckpointState(encodeCheckpointState(value));
-    expect(checkpointDecode(decoded.document)).toEqual(documentBytes);
-  });
+  }, 160_000);
 
   test.each([
     ['a misplaced padding character', 'AA=A'],

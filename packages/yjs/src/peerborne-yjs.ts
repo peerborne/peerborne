@@ -55,10 +55,12 @@ import {
   applyUpdateV2,
   ContentAny,
   ContentDeleted,
+  decodeStateVector,
   decodeUpdateV2,
   Doc,
   encodeStateAsUpdateV2,
   encodeStateVector,
+  encodeStateVectorFromUpdateV2,
   getState,
   mergeDeleteSets,
   mergeUpdatesV2,
@@ -982,6 +984,15 @@ export class YjsProvider
   }
   getSnapshot(document: Doc): Uint8Array {
     return encodeStateAsUpdateV2(document);
+  }
+  getChangesSinceSnapshot(
+    document: Doc,
+    snapshot: Uint8Array,
+  ): Uint8Array | undefined {
+    const vector = encodeStateVectorFromUpdateV2(snapshot);
+    for (const [client, clock] of decodeStateVector(vector))
+      if (getState(document.store, client) < clock) return undefined;
+    return encodeStateAsUpdateV2(document, vector);
   }
   hasPendingChanges(document: Doc): boolean {
     return (

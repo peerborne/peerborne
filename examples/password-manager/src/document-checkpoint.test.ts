@@ -169,6 +169,38 @@ async function registerReader(
   );
 }
 
+const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/5'.length;
+
+function checkpointLayout(payload: Uint8Array) {
+  const view = new DataView(payload.buffer, payload.byteOffset);
+  let offset = CHECKPOINT_MAGIC_BYTES;
+  const take = () => {
+    const length = view.getUint32(offset);
+    const bytes = payload.slice(offset + 4, offset + 4 + length);
+    offset += 4 + length;
+    return bytes;
+  };
+  const header = JSON.parse(new TextDecoder().decode(take()));
+  return { header, sections: Array.from({ length: 9 }, take) };
+}
+
+function assembleCheckpoint(
+  payload: Uint8Array,
+  header: unknown,
+  sections: Uint8Array[],
+): Uint8Array {
+  const parts = [payload.subarray(0, CHECKPOINT_MAGIC_BYTES)];
+  for (const section of [
+    new TextEncoder().encode(JSON.stringify(header)),
+    ...sections,
+  ]) {
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, section.length);
+    parts.push(length, section);
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
+
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
 // A canonical CIDv1 (raw, sha2-256) whose digest encodes `index`.
@@ -306,9 +338,9 @@ test('rejects tampering, another identity, and another document before installin
 test('rejects malformed signed state atomically and permits a subsequent valid restore', async () => {
   const { document, created, signing } = await fixture();
   const checkpoint = await created.exportPlaintextCheckpoint();
-  const state = JSON.parse(new TextDecoder().decode(checkpoint.payload));
-  state.hashes = [];
-  const payload = new TextEncoder().encode(JSON.stringify(state));
+  const { header, sections } = checkpointLayout(checkpoint.payload);
+  header.hashes = [];
+  const payload = assembleCheckpoint(checkpoint.payload, header, sections);
   const signature = new Uint8Array(
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },
@@ -380,17 +412,15 @@ test('rejects a signed checkpoint that forgot its change root', async () => {
   const { document, created, signing } = await fixture();
   await created.change((doc) => doc.getText('fixture').insert(0, 'next '));
   const checkpoint = await created.exportPlaintextCheckpoint();
-  const state = JSON.parse(new TextDecoder().decode(checkpoint.payload));
-  const message = new YjsJSONSerializer().deserializeSyncMessage(
-    Buffer.from(state.message, 'base64'),
-  );
-  state.hashes = state.hashes.filter(
+  const { header, sections } = checkpointLayout(checkpoint.payload);
+  const message = new YjsJSONSerializer().deserializeSyncMessage(sections[7]!);
+  header.hashes = header.hashes.filter(
     (cid: string) => cid !== message.changeId,
   );
-  state.recentTips = state.recentTips.filter(
+  header.recentTips = header.recentTips.filter(
     ([cid]: [string, string]) => cid !== message.changeId,
   );
-  const payload = new TextEncoder().encode(JSON.stringify(state));
+  const payload = assembleCheckpoint(checkpoint.payload, header, sections);
   const signature = new Uint8Array(
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },
@@ -564,8 +594,8 @@ test('preserves membership state so a restored founder can remove an existing re
   const memberKem = await generateEciesKeyPair();
   await registerReader(created, member.publicKey, memberKem.publicKey);
   const checkpoint = await created.exportPlaintextCheckpoint();
-  const localWelcome = JSON.parse(new TextDecoder().decode(checkpoint.payload))
-    .beekem.welcome;
+  const localWelcome = checkpointLayout(checkpoint.payload).header.beekem
+    .welcome;
   assert.throws(
     () => deserializeBeeKEMWelcomeV2FromWire(localWelcome),
     /appended rightmost leaf/,
@@ -967,9 +997,10 @@ for (const interrupt of ['none', 'before-write', 'after-write'] as const) {
 test('provider decoding failures do not install staged ACLs or document keys', async () => {
   const { document, created, signing } = await fixture();
   const checkpoint = await created.exportPlaintextCheckpoint();
-  const state = JSON.parse(new TextDecoder().decode(checkpoint.payload));
-  state.document = Buffer.from('invalid Yjs state').toString('base64');
-  const payload = new TextEncoder().encode(JSON.stringify(state));
+  const { header, sections } = checkpointLayout(checkpoint.payload);
+  assert.equal(header.documentForm, 'history');
+  sections[0] = new Uint8Array([1, ...Buffer.from('invalid Yjs state')]);
+  const payload = assembleCheckpoint(checkpoint.payload, header, sections);
   const signature = new Uint8Array(
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-384' },

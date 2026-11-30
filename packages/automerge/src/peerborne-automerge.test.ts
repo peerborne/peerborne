@@ -19,6 +19,7 @@ import {
   decodeChange as decodeAutomergeChange,
   encodeChange as encodeAutomergeChange,
   from as automergeFrom,
+  getActorId as getAutomergeActorId,
   getAllChanges as getAllAutomergeChanges,
   getChanges as getAutomergeChanges,
   init as automergeInit,
@@ -136,6 +137,89 @@ describe('AutomergeProvider', () => {
     expect(() => binding.detach(provider.getSnapshot(reader))).toThrow(
       'Missing actor binding prefix',
     );
+  });
+
+  test('applySnapshot loads into an empty document under its actor and merges into any other', () => {
+    const source = automergeChange(
+      automergeInit<TestDoc>({ actor: 'aa'.repeat(16) }),
+      (doc) => {
+        doc.title = 'saved';
+      },
+    );
+    const snapshot = provider.getSnapshot(source);
+    const empty = automergeInit<TestDoc>({ actor: 'dd'.repeat(16) });
+    const loaded = provider.applySnapshot(empty, snapshot);
+    expect(loaded.title).toBe('saved');
+    expect(getAutomergeActorId(loaded)).toBe('dd'.repeat(16));
+    expect(empty).toEqual({});
+    const [edited, changes] = provider.localChange(loaded, '', (doc) => {
+      doc.count = 1;
+    });
+    expect(decodeAutomergeChange(changes[0]!).actor).toBe('dd'.repeat(16));
+    expect(getAutomergeActorId(provider.cloneDocument(edited)!)).not.toBe(
+      'dd'.repeat(16),
+    );
+
+    const other = automergeChange(
+      automergeInit<TestDoc>({ actor: 'ee'.repeat(16) }),
+      (doc) => {
+        doc.count = 2;
+      },
+    );
+    const merged = provider.applySnapshot(other, snapshot);
+    expect(merged).toMatchObject({ title: 'saved', count: 2 });
+    expect(getAutomergeActorId(merged)).toBe('ee'.repeat(16));
+  });
+
+  test('getChangesSinceSnapshot returns a few changes a document added after a snapshot it holds', () => {
+    const text = () =>
+      Buffer.from(crypto.getRandomValues(new Uint8Array(3000))).toString(
+        'base64',
+      );
+    const title = text();
+    const base = automergeChange(
+      automergeInit<TestDoc>({ actor: 'aa'.repeat(16) }),
+      (doc) => {
+        doc.title = title;
+      },
+    );
+    const snapshot = provider.getSnapshot(base);
+    const later = automergeChange(automergeClone(base), (doc) => {
+      doc.count = 3;
+    });
+    const since = provider.getChangesSinceSnapshot(later, snapshot)!;
+    expect(since).toHaveLength(1);
+    const restored = provider.remoteChange(
+      provider.applySnapshot(provider.newDocument(), snapshot),
+      since,
+    );
+    expect(restored).toEqual({ title, count: 3 });
+    expect(provider.getChangesSinceSnapshot(base, snapshot)).toEqual([]);
+    const rewritten = automergeChange(later, (doc) => {
+      doc.title = text();
+    });
+    expect(provider.getChangesSinceSnapshot(rewritten, snapshot)).toBe(
+      undefined,
+    );
+
+    const unrelated = automergeChange(
+      automergeInit<TestDoc>({ actor: 'bb'.repeat(16) }),
+      (doc) => {
+        doc.title = 'other';
+      },
+    );
+    expect(provider.getChangesSinceSnapshot(unrelated, snapshot)).toBe(
+      undefined,
+    );
+    expect(
+      provider.getChangesSinceSnapshot(later, [
+        ...snapshot,
+        ...snapshot,
+      ] as BinaryChange[]),
+    ).toBe(undefined);
+    expect(
+      provider.getChangesSinceSnapshot(later, getAllAutomergeChanges(base)),
+    ).toBe(undefined);
   });
 
   test('newDocument() returns a valid Automerge Doc', () => {
