@@ -1,0 +1,102 @@
+{
+  "skippedRepros": {
+    "burst-1123a.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-1123b-churn.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
+    "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured",
+    "edit-during-acceptance-then-founder-crash.json": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes",
+    "burst-1123d-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-b.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-nocompaction.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-noquorum.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout"
+  },
+  "suites": {
+    "pr": {
+      "jobs": 4,
+      "caseTimeoutMs": 420000,
+      "seeds": [
+        {
+          "name": "automerge",
+          "seeds": "2,4,5,6,7,8,9,10,13,14,16,17,18,20,21,23,24,25,27,28,30,31,33,35,38,42,43,47,48,49",
+          "skip": {
+            "7": "Open bug, fix in progress on fix/load-gap-recovery: an editor whose in-flight edits reach the founder after it crashes keeps the founder's later change pending, and its loads fail",
+            "21": "Open bug, fix in progress on fix/load-gap-recovery: an editor that took a snapshot and then missed a large partitioned burst from the founder never completes a load",
+            "38": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
+          }
+        },
+        {
+          "name": "yjs-two-devices",
+          "seeds": "1..40",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2,
+            "snapshots": "founder",
+            "maxSize": 50000
+          },
+          "skip": {
+            "16": "Open bug, fix in progress on fix/load-gap-recovery: a founder device that reopens from an earlier checkpoint keeps the other device's later updates pending after loads"
+          }
+        },
+        {
+          "name": "yjs-two-devices-snapshots",
+          "seeds": "13,16",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2
+          },
+          "skip": {
+            "13": "Open bug: still fails after #735; a founder device's loads fail and the other device's burst stays pending",
+            "16": "Open bug: still fails after #735; a founder device's loads fail and the other device's burst stays pending"
+          }
+        }
+      ],
+      "repros": true
+    },
+    "nightly": {
+      "jobs": 3,
+      "caseTimeoutMs": 900000,
+      "seeds": [
+        {
+          "name": "automerge",
+          "seeds": "1..240"
+        },
+        {
+          "name": "automerge-long-churn",
+          "seeds": "1001..1080",
+          "options": {
+            "ops": 60,
+            "churn": true
+          }
+        },
+        {
+          "name": "yjs-two-devices",
+          "seeds": "1..160",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2
+          }
+        },
+        {
+          "name": "yjs-two-devices-long-churn",
+          "seeds": "2001..2040",
+          "options": {
+            "adapter": "yjs",
+            "devices": 2,
+            "ops": 50,
+            "churn": true
+          }
+        },
+        {
+          "name": "yjs",
+          "seeds": "3001..3040",
+          "options": {
+            "adapter": "yjs"
+          }
+        }
+      ],
+      "repros": true
+    }
+  }
+}

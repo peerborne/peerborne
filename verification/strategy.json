@@ -655,6 +655,15 @@
       "evidence": ["examples/password-manager/src/document-checkpoint.test.ts"]
     },
     {
+      "boundary": "Seeded randomized schedules of real Automerge and Yjs documents with up to three current members over a simulated transport, with loss, partitions, crashes, compaction and membership changes; randomized testing, not proof",
+      "evidence": [
+        "verification/simulation/README.md",
+        "verification/simulation/suites.json",
+        ".github/workflows/ci.yml",
+        ".github/workflows/simulation-sweep.yml"
+      ]
+    },
+    {
       "boundary": "WebRTC/libp2p, NAT/relay behavior, transport loss and browser limits",
       "evidence": [
         ".github/workflows/ci.yml",

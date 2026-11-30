@@ -1,0 +1,22 @@
+{
+  "seed": 9501,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "off",
+    "gc": false,
+    "validators": true,
+    "loads": false,
+    "persistOnUpdate": false,
+    "keepRecent": 3,
+    "snapshotInterval": 12,
+    "churn": false,
+    "late": false,
+    "inviteRole": "reader",
+    "editDuringAcceptance": true
+  },
+  "ops": [
+    { "op": "wait", "ms": 1000 },
+    { "op": "restart", "replica": "F", "crash": true, "kind": "plaintext" }
+  ]
+}

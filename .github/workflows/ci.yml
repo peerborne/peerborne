@@ -239,6 +239,37 @@ jobs:
           path: verification/results/
           retention-days: 30
 
+  convergence-simulation:
+    name: Convergence simulation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: nodeversion
+        run: echo "version=$(grep nodejs .tool-versions | sed -e 's/[^[:space:]]*[[:space:]]*//')" >> "$GITHUB_OUTPUT"
+      - run: npm install --global corepack@0.36.0 && corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.nodeversion.outputs.version }}
+          cache: 'yarn'
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Build workspace packages
+        run: yarn build
+      - name: Run seeded schedules and regression repros
+        timeout-minutes: 15
+        run: node verification/simulation/run.mjs --suite pr --artifacts verification/results/simulation/pr
+      - name: Upload failing schedules and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: convergence-simulation
+          path: verification/results/simulation/
+          if-no-files-found: ignore
+          retention-days: 30
+
   integration:
     runs-on: ubuntu-latest
     permissions:
