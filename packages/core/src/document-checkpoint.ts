@@ -237,6 +237,8 @@ export type CheckpointChanges =
   | { readonly kind: 'list'; readonly items: readonly Uint8Array[] };
 
 const CHECKPOINT_CHANGES_KINDS = ['serialized', 'bytes', 'list'] as const;
+/** Bounds the objects decoding one list allocates; longer lists are serialized. */
+const MAX_CHECKPOINT_LIST_ITEMS = 65_536;
 
 /** @internal */
 export function checkpointChanges<ChangesType>(
@@ -246,6 +248,7 @@ export function checkpointChanges<ChangesType>(
   if (changes instanceof Uint8Array) return { kind: 'bytes', bytes: changes };
   if (
     Array.isArray(changes) &&
+    changes.length <= MAX_CHECKPOINT_LIST_ITEMS &&
     changes.every((item) => item instanceof Uint8Array)
   )
     return { kind: 'list', items: changes };
@@ -430,15 +433,48 @@ function changesParts(changes: CheckpointChanges): Uint8Array[] {
 const optionalEncode = (bytes: Uint8Array | null) =>
   bytes === null ? null : checkpointEncode(bytes);
 
+function assertWithinLimit(byteLength: number): void {
+  if (byteLength > MAX_DOCUMENT_CHECKPOINT_BYTES)
+    throw new DocumentCheckpointLimitError(
+      byteLength,
+      MAX_DOCUMENT_CHECKPOINT_BYTES,
+    );
+}
+
 /**
  * Encode only a state that `decodeCheckpointState` accepts, so a stored
  * checkpoint always restores. A state over the size limit throws
- * `DocumentCheckpointLimitError` before its payload is allocated.
+ * `DocumentCheckpointLimitError` before any field is encoded or the payload
+ * is allocated.
  */
 export function encodeCheckpointState(
   state: DocumentCheckpointState,
 ): Uint8Array {
   const { snapshot, beekem } = state;
+  let rawBytes = CHECKPOINT_MAGIC.length;
+  for (const changes of [
+    state.document,
+    state.readers,
+    state.writers,
+    state.keychain,
+    ...(snapshot === null ? [] : [snapshot.state]),
+  ])
+    rawBytes += checkpointChangesByteLength(changes);
+  for (const bytes of [
+    state.actors,
+    state.writerActors,
+    state.readerActors,
+    state.message,
+    snapshot?.signature,
+    state.invitationEpoch,
+    beekem?.leafPublicKey,
+    beekem?.sealedLeafPrivateKey,
+    beekem?.digest,
+    beekem?.parentTreeHash,
+    ...state.readerKemKeys.map(([, key]) => key),
+  ])
+    rawBytes += bytes?.length ?? 0;
+  assertWithinLimit(rawBytes);
   const header = new TextEncoder().encode(
     JSON.stringify({
       documentPath: state.documentPath,
@@ -503,11 +539,7 @@ export function encodeCheckpointState(
   }
   let byteLength = 0;
   for (const part of parts) byteLength += part.length;
-  if (byteLength > MAX_DOCUMENT_CHECKPOINT_BYTES)
-    throw new DocumentCheckpointLimitError(
-      byteLength,
-      MAX_DOCUMENT_CHECKPOINT_BYTES,
-    );
+  assertWithinLimit(byteLength);
   const encoded = new Uint8Array(byteLength);
   let offset = 0;
   for (const part of parts) {
@@ -570,7 +602,8 @@ function readChanges(section: Uint8Array): CheckpointChanges {
   if (kind !== 'list') return { kind, bytes: section.subarray(1) };
   const reader = new CheckpointReader(section.subarray(1));
   const count = reader.u32();
-  if (count > (section.length - 5) / 4) invalidCheckpoint();
+  if (count > MAX_CHECKPOINT_LIST_ITEMS || count > (section.length - 5) / 4)
+    invalidCheckpoint();
   const items: Uint8Array[] = [];
   for (let index = 0; index < count; index++)
     items.push(reader.take(reader.u32()));
@@ -741,6 +774,7 @@ export function decodeCheckpointState(
       snapshotState.length === 0
     )
       throw new TypeError('Invalid checkpoint snapshot');
+    if (node.lastChangeNodeCID !== '') cid(node.lastChangeNodeCID);
     snapshot = {
       state: readChanges(snapshotState),
       lastChangeNodeCID: node.lastChangeNodeCID,

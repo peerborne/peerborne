@@ -151,7 +151,12 @@ describe('AutomergeProvider', () => {
     const loaded = provider.applySnapshot(empty, snapshot);
     expect(loaded.title).toBe('saved');
     expect(getAutomergeActorId(loaded)).toBe('dd'.repeat(16));
-    expect(empty).toEqual({});
+    // A merge would have outdated the empty document.
+    expect(
+      automergeChange(empty, (doc) => {
+        doc.count = 0;
+      }),
+    ).toEqual({ count: 0 });
     const [edited, changes] = provider.localChange(loaded, '', (doc) => {
       doc.count = 1;
     });

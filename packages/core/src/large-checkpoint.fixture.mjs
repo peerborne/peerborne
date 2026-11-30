@@ -3,7 +3,11 @@ import test from 'node:test';
 import { Base64 } from 'js-base64';
 import { MemoryBlockstore } from 'blockstore-core/memory';
 import { MemoryDatastore } from 'datastore-core/memory';
-import { documentCheckpointCommitment } from '@peerborne/core';
+import {
+  DocumentCheckpointLimitError,
+  MAX_DOCUMENT_CHECKPOINT_BYTES,
+  documentCheckpointCommitment,
+} from '@peerborne/core';
 import {
   A,
   assembleCheckpoint,
@@ -43,6 +47,18 @@ function stateBytes(fixture) {
   return Array.isArray(state)
     ? state.reduce((sum, part) => sum + part.length, 0)
     : state.length;
+}
+
+function listItems(section) {
+  const view = new DataView(section.buffer, section.byteOffset);
+  const items = [];
+  let offset = 5;
+  for (let index = 0; index < view.getUint32(1); index++) {
+    const length = view.getUint32(offset);
+    items.push(section.subarray(offset + 4, offset + 4 + length));
+    offset += 4 + length;
+  }
+  return items;
 }
 
 async function options(adapter, path) {
@@ -213,10 +229,16 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
         /no document history/,
       ],
     ];
-    if (adapter !== 'automerge') {
+    {
       const message = JSON.parse(new TextDecoder().decode(layout.sections[7]));
+      const snapshotState = layout.sections[8];
       message.snapshot = {
-        state: Base64.fromUint8Array(layout.sections[8].subarray(1)),
+        state:
+          snapshotState[0] === 2
+            ? listItems(snapshotState).map((item) =>
+                Base64.fromUint8Array(item),
+              )
+            : Base64.fromUint8Array(snapshotState.subarray(1)),
         lastChangeNodeCID: layout.header.snapshot.lastChangeNodeCID,
         compactedCount: layout.header.snapshot.compactedCount,
         signature: layout.header.snapshot.signature,
@@ -257,3 +279,173 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
     await replayed.close();
   });
 }
+
+for (const adapter of ['automerge', 'yjs']) {
+  test(`${adapter}: a document with many changes after its snapshot checkpoints its full state beside the snapshot`, async () => {
+    const config = await options(adapter, `/stale-snapshot/${adapter}`);
+    const writer = await documentFixture(config);
+    await writer.document.change(
+      set(adapter, 'filler', syntheticText(8192, 1)),
+    );
+    await writer.document.snapshot();
+    const bulk = syntheticText(64 * 1024, 2);
+    await writer.document.change(set(adapter, 'bulk', bulk));
+    const checkpoint = await writer.document.exportPlaintextCheckpoint();
+    const { header, sections } = checkpointLayout(checkpoint.payload);
+    assert.equal(
+      header.documentForm,
+      adapter === 'automerge' ? 'snapshot' : 'history',
+    );
+    assert.notEqual(header.snapshot, null);
+    assert.ok(sections[8].length > 0);
+    await writer.close();
+
+    const restored = await documentFixture({ ...config, open: false });
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    assert.equal(get(restored, adapter, 'filler'), syntheticText(8192, 1));
+    assert.equal(get(restored, adapter, 'bulk'), bulk);
+    await restored.document.change(set(adapter, 'after', 'restored'));
+    assert.equal(get(restored, adapter, 'after'), 'restored');
+    await restored.close();
+  });
+}
+
+for (const adapter of ['automerge', 'yjs', 'loro']) {
+  test(`${adapter}: a provider without the checkpoint members checkpoints its history`, async () => {
+    const config = await options(adapter, `/plain-provider/${adapter}`);
+    const plain = (fixture) => {
+      fixture.provider.compactSnapshots = undefined;
+      fixture.provider.getChangesSinceSnapshot = undefined;
+      return fixture;
+    };
+    const writer = plain(await documentFixture(config));
+    await writer.document.change(set(adapter, 'value', 'first'));
+    await writer.document.snapshot();
+    await writer.document.change(set(adapter, 'value', 'second'));
+    const checkpoint = await writer.document.exportPlaintextCheckpoint();
+    const { header } = checkpointLayout(checkpoint.payload);
+    assert.equal(header.documentForm, 'history');
+    assert.notEqual(header.snapshot, null);
+    await writer.close();
+
+    const restored = plain(await documentFixture({ ...config, open: false }));
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    assert.equal(get(restored, adapter, 'value'), 'second');
+    await restored.close();
+  });
+}
+
+test('a local change does not wait for a checkpoint signature, and exports resolve in capture order', async () => {
+  const config = await options('yjs', '/signing-checkpoint');
+  const writer = await documentFixture(config);
+  await writer.document.change(set('yjs', 'value', 'first'));
+  const magic = new TextEncoder().encode(
+    'peerborne/local-document-checkpoint/',
+  );
+  const sign = writer.auth.sign.bind(writer.auth);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let entered;
+  const held = new Promise((resolve) => (entered = resolve));
+  let checkpoints = 0;
+  writer.auth.sign = async (bytes, key) => {
+    if (
+      magic.every((byte, index) => bytes[index] === byte) &&
+      checkpoints++ === 0
+    ) {
+      entered();
+      await gate;
+    }
+    return sign(bytes, key);
+  };
+  const resolved = [];
+  const first = writer.document.exportPlaintextCheckpoint().then((value) => {
+    resolved.push('first');
+    return value;
+  });
+  await held;
+  await writer.document.change(set('yjs', 'value', 'second'));
+  const key = await storageKey();
+  const second = writer.document
+    .exportEncryptedCheckpoint(key)
+    .then((value) => {
+      resolved.push('second');
+      return value;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(resolved, []);
+  release();
+  const [plaintext, sealed] = await Promise.all([first, second]);
+  assert.deepEqual(resolved, ['first', 'second']);
+  await writer.close();
+
+  const earlier = await documentFixture({ ...config, open: false });
+  await earlier.document.restorePlaintextCheckpoint(plaintext);
+  assert.equal(get(earlier, 'yjs', 'value'), 'first');
+  await earlier.close();
+  const later = await documentFixture({ ...config, open: false });
+  await later.document.restoreEncryptedCheckpoint(sealed, key);
+  assert.equal(get(later, 'yjs', 'value'), 'second');
+  await later.close();
+});
+
+test('yjs: a checkpoint stores the history when the provider cannot apply snapshots or encode the changes since one', async () => {
+  const config = await options('yjs', '/fallback-checkpoint');
+  const fallback = (fixture) => {
+    fixture.provider.compactSnapshots = true;
+    fixture.provider.getChangesSinceSnapshot = () => {
+      throw new Error('Unreadable snapshot');
+    };
+    return fixture;
+  };
+  const writer = fallback(await documentFixture(config));
+  await writer.document.change(set('yjs', 'value', 'first'));
+  await writer.document.snapshot();
+  await writer.document.change(set('yjs', 'value', 'second'));
+  const checkpoint = await writer.document.exportPlaintextCheckpoint();
+  assert.equal(
+    checkpointLayout(checkpoint.payload).header.documentForm,
+    'history',
+  );
+  await writer.close();
+
+  const restored = fallback(await documentFixture({ ...config, open: false }));
+  await restored.document.restorePlaintextCheckpoint(checkpoint);
+  assert.equal(get(restored, 'yjs', 'value'), 'second');
+  await restored.close();
+});
+
+test('yjs: an export over the limit throws DocumentCheckpointLimitError and the document keeps working', async () => {
+  const config = await options('yjs', '/over-limit-checkpoint');
+  const writer = await documentFixture(config);
+  await writer.document.change(set('yjs', 'value', 'saved'));
+  const saved = await writer.document.exportPlaintextCheckpoint();
+  const valueBytes = 1024 * 1024;
+  for (
+    let index = 0;
+    index * valueBytes <= MAX_DOCUMENT_CHECKPOINT_BYTES;
+    index++
+  )
+    await writer.document.change(
+      set('yjs', `v${index}`, syntheticText(valueBytes, index + 1)),
+    );
+  const overLimit = (error) =>
+    error instanceof DocumentCheckpointLimitError &&
+    error.limit === MAX_DOCUMENT_CHECKPOINT_BYTES &&
+    error.byteLength > MAX_DOCUMENT_CHECKPOINT_BYTES;
+  await assert.rejects(writer.document.exportPlaintextCheckpoint(), overLimit);
+  await assert.rejects(
+    writer.document.exportEncryptedCheckpoint(await storageKey()),
+    overLimit,
+  );
+  await writer.document.change(set('yjs', 'value', 'edited'));
+  assert.equal(get(writer, 'yjs', 'value'), 'edited');
+  await writer.close();
+
+  const restored = await documentFixture({ ...config, open: false });
+  await restored.document.restorePlaintextCheckpoint(saved);
+  assert.equal(get(restored, 'yjs', 'value'), 'saved');
+  await restored.close();
+});

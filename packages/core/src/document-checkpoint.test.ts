@@ -262,6 +262,29 @@ describe('document checkpoint state', () => {
     ).toThrow('Invalid document checkpoint');
   });
 
+  describe('refuses any field over the size limit with the typed error', () => {
+    const big = new Uint8Array(MAX_DOCUMENT_CHECKPOINT_BYTES + 1);
+    test.each([
+      ['the document', { document: { kind: 'bytes', bytes: big } }],
+      ['the change tree', { message: big }],
+      ['an actor manifest', { writerActors: big }],
+      [
+        'the snapshot state',
+        { snapshot: snapshot({ state: { kind: 'list', items: [big] } }) },
+      ],
+      ['the snapshot signature', { snapshot: snapshot({ signature: big }) }],
+      ['the invitation epoch', { invitationEpoch: big }],
+      ['a reader KEM key', { readerKemKeys: [['reader', big]] }],
+    ] as [string, Partial<DocumentCheckpointState>][])(
+      '%s',
+      (_name, overrides) => {
+        expect(() => encodeCheckpointState(state(overrides))).toThrow(
+          DocumentCheckpointLimitError,
+        );
+      },
+    );
+  });
+
   test.each([
     ['too many known hashes', { hashes: cids(LIMIT + 1) }, /collection/],
     ['too many ancestors', { ancestors: cids(LIMIT + 1) }, /collection/],
@@ -387,6 +410,11 @@ describe('document checkpoint state', () => {
       'a snapshot count past 32 bits',
       { snapshot: snapshot({ compactedCount: 2 ** 32 }) },
       /Invalid checkpoint snapshot/,
+    ],
+    [
+      'a snapshot boundary that is not a canonical CID',
+      { snapshot: snapshot({ lastChangeNodeCID: 'cid-NotCanonical' }) },
+      /Invalid checkpoint CID/,
     ],
     [
       'an epoch of the wrong length',
@@ -593,6 +621,20 @@ describe('document checkpoint state', () => {
         (payload: Uint8Array) => withSection(payload, 7, new Uint8Array(0)),
         /Invalid document checkpoint/,
       ],
+      [
+        'a list of more items than one section may decode',
+        (payload: Uint8Array) =>
+          withSection(
+            payload,
+            0,
+            concat([
+              new Uint8Array([2]),
+              u32(65_537),
+              new Uint8Array(65_537 * 4),
+            ]),
+          ),
+        /Invalid document checkpoint/,
+      ],
     ])('rejects %s', (_name, alter, error) => {
       expect(() => decodeCheckpointState(alter(valid()))).toThrow(error);
     });
@@ -613,6 +655,18 @@ describe('document checkpoint state', () => {
     expect(serialized.kind).toBe('serialized');
     expect(restoreCheckpointChanges(serialized, serializer)).toEqual(other);
     expect(checkpointChanges([bytes, 'a'], serializer).kind).toBe('serialized');
+    const many = Array.from({ length: 65_537 }, () => new Uint8Array(0));
+    expect(checkpointChanges(many.slice(1), serializer).kind).toBe('list');
+    expect(checkpointChanges(many, serializer).kind).toBe('serialized');
+  });
+
+  test('accepts a snapshot boundary that is empty or no longer known', () => {
+    for (const lastChangeNodeCID of ['', 'cid-forgotten']) {
+      const value = state({ snapshot: snapshot({ lastChangeNodeCID }) });
+      expect(decodeCheckpointState(encodeCheckpointState(value))).toEqual(
+        value,
+      );
+    }
   });
 
   test('restored changes own their bytes', () => {

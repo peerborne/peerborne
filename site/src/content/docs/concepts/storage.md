@@ -224,8 +224,10 @@ checkpoint and reports the failed save. Documents this large exceed the
 [10 MiB load response](../limitations/#networking-and-availability) first.
 
 Exporting holds the document's state queue only while it captures the state,
-so a local change waits for that capture and not for the signature. Restoring
-an Automerge checkpoint loads a saved state instead of applying every change.
+so a local change waits for that capture and not for the signature. Exports
+are signed and sealed one at a time and finish in the order they captured the
+state. Restoring an Automerge checkpoint loads a saved state instead of
+applying every change.
 
 ### Several tabs of one origin
 

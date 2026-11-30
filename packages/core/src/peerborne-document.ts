@@ -8567,6 +8567,7 @@ export class PeerborneDocument<
   private _foundingPublication = false;
   private _preOpenAuthorityPathReserved = false;
   private _localCheckpointReady = false;
+  private _checkpointOutput: Promise<unknown> = Promise.resolve();
   private _lastSyncRequestAt = 0;
   private _lastSyncResponseAt = 0;
   private _antiEntropy?: AntiEntropy;
@@ -9271,16 +9272,17 @@ export class PeerborneDocument<
     storageKey: CryptoKey,
   ): Promise<Uint8Array> {
     assertCheckpointStorageKey(storageKey, 'encrypt');
-    const checkpoint = await this.exportPlaintextCheckpoint();
-    try {
-      return await sealDocumentCheckpoint(
-        checkpoint,
-        this.documentPath,
-        storageKey,
-      );
-    } finally {
-      checkpoint.payload.fill(0);
-    }
+    return this._exportCheckpoint(async (checkpoint) => {
+      try {
+        return await sealDocumentCheckpoint(
+          checkpoint,
+          this.documentPath,
+          storageKey,
+        );
+      } finally {
+        checkpoint.payload.fill(0);
+      }
+    });
   }
 
   /**
@@ -9291,10 +9293,21 @@ export class PeerborneDocument<
    * with its own authenticated storage format. A state larger than
    * `MAX_DOCUMENT_CHECKPOINT_BYTES` rejects with
    * `DocumentCheckpointLimitError`. Local changes wait only while the state
-   * is captured, not while the checkpoint is signed.
+   * is captured, not while the checkpoint is signed, and exports resolve in
+   * the order they captured the state.
    */
   public async exportPlaintextCheckpoint(): Promise<DocumentCheckpoint> {
-    const payload = await this._runStateMutation(async () => {
+    return this._exportCheckpoint(async (checkpoint) => checkpoint);
+  }
+
+  /**
+   * Capture the state under the state queue, then sign it and pass it to
+   * `finish` after every earlier export has finished.
+   */
+  private async _exportCheckpoint<T>(
+    finish: (checkpoint: DocumentCheckpoint) => Promise<T>,
+  ): Promise<T> {
+    const exported = await this._runStateMutation(async () => {
       if (this._inTransaction || this._hashes.size === 0)
         throw new Error('No committed document state to checkpoint');
       const message: CRDTSyncMessage<ChangesType> = {
@@ -9320,7 +9333,7 @@ export class PeerborneDocument<
       const snapshotState =
         snapshot === undefined ? undefined : changes(snapshot.state);
       const [documentForm, document] = this._checkpointDocument(snapshot);
-      return encodeCheckpointState({
+      const payload = encodeCheckpointState({
         documentPath: this.documentPath,
         owner: await requireSerializePublicKey(
           this._authProvider,
@@ -9386,19 +9399,27 @@ export class PeerborneDocument<
           serializeBeeKEMWelcomeV2ForWire(welcome),
         ]),
       });
+      const result = this._checkpointOutput.then(async () => {
+        try {
+          const signature = copyUnsharedUint8Array(
+            await this._authProvider.sign(
+              new Uint8Array(payload),
+              this._userKey,
+            ),
+            1,
+            8192,
+            'Checkpoint signature',
+          );
+          return await finish({ payload, signature });
+        } catch (error) {
+          payload.fill(0);
+          throw error;
+        }
+      });
+      this._checkpointOutput = result.catch(() => undefined);
+      return { result };
     });
-    try {
-      const signature = copyUnsharedUint8Array(
-        await this._authProvider.sign(new Uint8Array(payload), this._userKey),
-        1,
-        8192,
-        'Checkpoint signature',
-      );
-      return { payload, signature };
-    } catch (error) {
-      payload.fill(0);
-      throw error;
-    }
+    return exported.result;
   }
 
   /**
@@ -9413,13 +9434,20 @@ export class PeerborneDocument<
     const changes = (value: ChangesType) =>
       checkpointChanges(value, this._changesSerializer);
     const full = (): [CheckpointDocumentForm, CheckpointChanges] =>
-      provider.compactSnapshots && provider.getSnapshot
+      provider.compactSnapshots &&
+      provider.getSnapshot &&
+      provider.applySnapshot
         ? ['snapshot', changes(provider.getSnapshot(this._document))]
         : ['history', changes(provider.getHistory(this._document))];
     if (snapshot === undefined || !provider.getChangesSinceSnapshot)
       return full();
     const base = this._bareSnapshotState(snapshot.state);
-    const since = provider.getChangesSinceSnapshot(this._document, base);
+    let since: ChangesType | undefined;
+    try {
+      since = provider.getChangesSinceSnapshot(this._document, base);
+    } catch {
+      return full();
+    }
     if (since === undefined) return full();
     const sinceSnapshot = changes(since);
     if (
@@ -9615,11 +9643,15 @@ export class PeerborneDocument<
           ? provider.applySnapshot(provider.newDocument(), value)
           : provider.remoteChange(provider.newDocument(), value);
       const stored = decodeChanges(state.document);
+      if (state.documentForm === 'snapshot' && !provider.applySnapshot)
+        throw new Error(
+          'Checkpoint state needs a provider that applies snapshots',
+        );
       const document =
         state.documentForm === 'history'
           ? provider.remoteChange(provider.newDocument(), stored)
           : state.documentForm === 'snapshot'
-            ? fromState(stored)
+            ? provider.applySnapshot!(provider.newDocument(), stored)
             : provider.remoteChange(
                 fromState(this._bareSnapshotState(snapshot!.state)),
                 stored,
