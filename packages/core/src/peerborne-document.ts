@@ -65,6 +65,7 @@ import {
   decodeCheckpointState,
   digestDocumentCheckpointPayload,
   encodeCheckpointState,
+  isSnapshotBoundary,
   openSealedDocumentCheckpoint,
   restoreCheckpointChanges,
   sealDocumentCheckpoint,
@@ -11460,6 +11461,8 @@ export class PeerborneDocument<
     ): Promise<void> => {
       let incomingId: string;
       try {
+        if (!isSnapshotBoundary(incoming.lastChangeNodeCID))
+          throw new TypeError('Invalid snapshot boundary');
         incomingId = await this._snapshotId(incoming);
       } catch {
         console.warn(

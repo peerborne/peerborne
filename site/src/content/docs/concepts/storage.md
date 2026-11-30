@@ -369,7 +369,9 @@ merged state, which lists both. Two writers that each compacted while
 disconnected therefore exchange their snapshots through catch-up replies or
 loads, and each ends up holding a snapshot that covers both pruned histories.
 A reader cannot snapshot, so it keeps the snapshot with the higher compacted
-count and still applies the other's state.
+count and still applies the other's state. A replica refuses a snapshot whose
+boundary is neither empty nor a canonical change CID, so a writer cannot send
+a snapshot that the replica's checkpoints could not store.
 
 Each document also remembers the CIDs of the changes it has seen, so it does
 not apply one twice. Writers and readers bound that memory with or without

@@ -13,6 +13,8 @@ import {
   assembleCheckpoint,
   checkpointLayout,
   documentFixture,
+  replicaOf,
+  signedMessage,
   signingIdentity,
   syntheticText,
 } from '../../../verification/fixtures.mjs';
@@ -447,5 +449,69 @@ test('yjs: an export over the limit throws DocumentCheckpointLimitError and the 
   const restored = await documentFixture({ ...config, open: false });
   await restored.document.restorePlaintextCheckpoint(saved);
   assert.equal(get(restored, 'yjs', 'value'), 'saved');
+  await restored.close();
+});
+
+test('yjs: a writer-signed snapshot whose boundary is not a CID is refused on receipt, and the replica still checkpoints', async () => {
+  const config = await options('yjs', '/snapshot-boundary');
+  const writer = await documentFixture(config);
+  await writer.document.change(set('yjs', 'value', 'one'));
+  const replica = await replicaOf(writer, 2);
+  await writer.document.change(set('yjs', 'value', 'two'));
+  const snapshot = await writer.document.snapshot();
+  const { changeId, changes } = writer.document._lastSyncMessage;
+  const signSnapshot = (lastChangeNodeCID) =>
+    writer.auth.sign(
+      writer.document._buildSnapshotSignPayload(
+        writer.serializer.serializeChanges(snapshot.state),
+        lastChangeNodeCID,
+        snapshot.timestamp,
+        snapshot.compactedCount,
+        snapshot.includes,
+      ),
+      config.identity.privateKey,
+    );
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const lastChangeNodeCID of ['not-a-cid', changeId.toUpperCase()]) {
+      const malformed = {
+        ...snapshot,
+        lastChangeNodeCID,
+        signature: await signSnapshot(lastChangeNodeCID),
+      };
+      await replica.document.sync(
+        await signedMessage(writer, { changeId, changes, snapshot: malformed }),
+      );
+      assert.equal(replica.document.latestSnapshot, undefined);
+    }
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(
+    warnings.filter((line) => line.includes('malformed snapshot fields'))
+      .length,
+    2,
+  );
+  assert.equal(get(replica, 'yjs', 'value'), 'two');
+  const checkpoint = await replica.document.exportPlaintextCheckpoint();
+  assert.equal(checkpointLayout(checkpoint.payload).header.snapshot, null);
+
+  await replica.document.sync(
+    await signedMessage(writer, { changeId, changes, snapshot }),
+  );
+  assert.equal(replica.document.latestSnapshot?.lastChangeNodeCID, changeId);
+  const adopted = await replica.document.exportPlaintextCheckpoint();
+  assert.equal(
+    checkpointLayout(adopted.payload).header.snapshot.lastChangeNodeCID,
+    changeId,
+  );
+  await writer.close();
+  await replica.close();
+
+  const restored = await documentFixture({ ...config, index: 3, open: false });
+  await restored.document.restorePlaintextCheckpoint(checkpoint);
+  assert.equal(get(restored, 'yjs', 'value'), 'two');
   await restored.close();
 });

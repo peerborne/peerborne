@@ -433,6 +433,20 @@ function changesParts(changes: CheckpointChanges): Uint8Array[] {
 const optionalEncode = (bytes: Uint8Array | null) =>
   bytes === null ? null : checkpointEncode(bytes);
 
+/**
+ * @internal Whether `value` can bound a snapshot: empty, or a canonical CID.
+ * A replica refuses any other snapshot, so its checkpoints can store it.
+ */
+export function isSnapshotBoundary(value: unknown): value is string {
+  if (value === '') return true;
+  if (typeof value !== 'string' || value.length > 1024) return false;
+  try {
+    return CID.parse(value).toString() === value;
+  } catch {
+    return false;
+  }
+}
+
 function assertWithinLimit(byteLength: number): void {
   if (byteLength > MAX_DOCUMENT_CHECKPOINT_BYTES)
     throw new DocumentCheckpointLimitError(
@@ -774,7 +788,8 @@ export function decodeCheckpointState(
       snapshotState.length === 0
     )
       throw new TypeError('Invalid checkpoint snapshot');
-    if (node.lastChangeNodeCID !== '') cid(node.lastChangeNodeCID);
+    if (!isSnapshotBoundary(node.lastChangeNodeCID))
+      throw new TypeError('Invalid checkpoint CID');
     snapshot = {
       state: readChanges(snapshotState),
       lastChangeNodeCID: node.lastChangeNodeCID,
