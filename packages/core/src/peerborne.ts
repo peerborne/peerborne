@@ -31,6 +31,8 @@ import {
   InMemoryInvitationAcceptanceCoordinator,
   invitationAcceptanceExpiresAt,
   assertInvitationProcessingWindow,
+  INVITATION_BEFORE_ACCEPTANCE_TIMEOUT_MS,
+  INVITATION_STREAM_TIMEOUT_MS,
   runInvitationBeforeAcceptance,
 } from './invitation-policy.js';
 import { withInvitationProtocolStream } from './invitation-catch-up.js';
@@ -149,6 +151,11 @@ export interface CreateInvitationOptions {
    * key but before its membership is stored, a restored founder has no record
    * of that collaborator and cannot revoke it. Peerborne cannot store the
    * checkpoint itself, so every offer must supply this.
+   *
+   * It runs again before the founder answers the claimant's catch-up when the
+   * document changed after its last run, so every change the claimant
+   * receives outside a published frame is in a stored checkpoint. A rejection
+   * or timeout then declines that catch-up.
    *
    * It must settle within 10 seconds and before the offer expires. A rejection
    * or timeout withholds the acceptance; the claimant's exact retry runs it
@@ -590,6 +597,17 @@ export class Peerborne<
     object,
     Map<string, number>
   >();
+  // Document -> the checkpoint callback of its latest produced acceptance,
+  // the document state its last run covered, and when catch-up ends.
+  private _invitationCheckpoints = new WeakMap<
+    object,
+    {
+      readonly beforeAcceptance: () => Promise<void>;
+      readonly catchUpUntilMs: number;
+      covered: string;
+      settled: Promise<void>;
+    }
+  >();
   private _recipientInvitationReplayGuard =
     new InMemoryInvitationReplayGuard();
   // Keep the exact signed request for an offer so an application retry after
@@ -1017,6 +1035,7 @@ export class Peerborne<
       assertCanMutate,
       assertCanContinue,
     );
+    const covered = registration.document.invitationCheckpointMark();
     await runInvitationBeforeAcceptance(
       registration.beforeAcceptance,
       offer.expiresAtMs,
@@ -1054,7 +1073,49 @@ export class Peerborne<
       acceptance,
     );
     assertRegistrationAvailable();
+    this._invitationCheckpoints.set(registration.document, {
+      beforeAcceptance: registration.beforeAcceptance,
+      catchUpUntilMs: expiresAtMs + 2 * INVITATION_STREAM_TIMEOUT_MS,
+      covered,
+      settled: Promise.resolve(),
+    });
     return acceptance;
+  }
+
+  /**
+   * Run the founder checkpoint callback again before an invitation catch-up
+   * answers with changes the last run's checkpoint may lack. The response
+   * state is already captured, so the new checkpoint holds all of it, and the
+   * claimant never receives a change outside a published frame that a
+   * restored founder could lose.
+   */
+  private async _checkpointInvitationCatchUp(
+    document: Pick<
+      PeerborneDocument<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      'invitationCheckpointMark'
+    >,
+  ): Promise<void> {
+    const checkpoint = this._invitationCheckpoints.get(document);
+    if (checkpoint === undefined || Date.now() >= checkpoint.catchUpUntilMs)
+      throw new Error('Invitation catch-up has no acceptance checkpoint');
+    const run = checkpoint.settled.then(async () => {
+      const mark = document.invitationCheckpointMark();
+      if (mark === checkpoint.covered) return;
+      await runInvitationBeforeAcceptance(
+        checkpoint.beforeAcceptance,
+        Date.now() + INVITATION_BEFORE_ACCEPTANCE_TIMEOUT_MS,
+      );
+      checkpoint.covered = mark;
+    });
+    checkpoint.settled = run.catch(() => {});
+    await run;
   }
 
   private _assertInvitationOfferAvailable(
@@ -1190,7 +1251,12 @@ export class Peerborne<
                 return;
               }
               if (invitationCatchUp) {
-                await doc.handleInvitationCatchUpRequestData(request, stream, admission);
+                await doc.handleInvitationCatchUpRequestData(
+                  request,
+                  stream,
+                  admission,
+                  () => this._checkpointInvitationCatchUp(doc),
+                );
               } else {
                 await doc.handleLoadRequestData(request, stream, admission);
               }

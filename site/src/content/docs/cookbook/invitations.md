@@ -92,6 +92,16 @@ founder restored from an earlier checkpoint has no record of the collaborator
 and cannot remove it, while the collaborator keeps reading every later founder
 edit. Peerborne cannot store the checkpoint for the application.
 
+The recipient then catches up from the founder. If the founder document
+changed after `beforeAcceptance` last ran, the founder runs it again before it
+answers, so every change the recipient receives outside a published frame is
+in a stored checkpoint. Otherwise a founder that edited during the acceptance
+and then restored its checkpoint would lack an edit the recipient shows, and a
+reader cannot return a change it did not receive as a frame. A rejection or
+timeout of this run declines the catch-up, and the recipient's acceptance
+fails. Only the founder process that produced the acceptance answers its
+catch-up, until 60 seconds after the offer expires.
+
 `beforeAcceptance` must settle within 10 seconds and before the offer expires.
 A rejection or timeout withholds the acceptance. The recipient's retry from the
 same process runs it again and can complete the committed membership until the

@@ -573,6 +573,7 @@ describe('invitation join retries', () => {
       assertCanCreateInitialInvitation: async () => {},
       getKemPublicKeyRaw: () => new Uint8Array([4]),
       buildInvitationBootstrap,
+      invitationCheckpointMark: () => '',
     };
     (founder as any)._documentRegistry.set(document.documentPath, document);
     const offer = await founder.createInvitationForDocument(document as never, {
