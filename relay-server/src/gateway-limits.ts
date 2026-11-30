@@ -14,7 +14,10 @@ export const demoGatewayLimits = {
   windowBytes: 128 * 1024 * 1024,
   clientWindowBytes: 32 * 1024 * 1024,
   bytesPerSecond: 64 * 1024,
-  burstBytes: 128 * 1024,
+  // One GossipSub RPC of up to 4 MiB passes at once. libp2p closes a
+  // connection whose ping waits about 5 s, so a frame paced at the session
+  // rate instead would disconnect its receiver.
+  burstBytes: 4 * 1024 * 1024,
   sessionMs: 10 * 60 * 1000,
   idleMs: 60 * 1000,
 }
@@ -179,16 +182,21 @@ export class GatewayLimiter {
     return session
   }
 
-  consume(session: GatewaySession, bytes: number): boolean {
-    if (!this.sessions.has(session)) return false
-    if (!Number.isSafeInteger(bytes) || bytes < 0) return false
+  /**
+   * Charges bytes to the session and returns how long to hold them so the
+   * session keeps its rate, or undefined once the session must close.
+   */
+  consume(session: GatewaySession, bytes: number): number | undefined {
+    if (!this.sessions.has(session)) return undefined
+    if (!Number.isSafeInteger(bytes) || bytes < 0) return undefined
     const now = this.now()
     // Count rejected session traffic too: it already reached this process.
     session.bytes += bytes
-    const paced = session.rate.spend(bytes, now)
+    session.rate.spend(bytes, now)
     const withinShare = session.share.spend(bytes, now)
     const withinWindow = this.window.spend(bytes, now)
-    return paced && withinShare && withinWindow && session.bytes <= this.limits.sessionBytes
+    if (!withinShare || !withinWindow || session.bytes > this.limits.sessionBytes) return undefined
+    return session.rate.msUntil(0, now)
   }
 
   release(session: GatewaySession): void {

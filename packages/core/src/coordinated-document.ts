@@ -526,7 +526,7 @@ interface RetainedFrame {
 }
 
 const REDELIVERY_RESPONSE_FRAMES = 64;
-const REDELIVERY_RESPONSE_BYTES = 4 * 1024 * 1024;
+const REDELIVERY_RESPONSE_BYTES = MAX_DOCUMENT_SECURITY_FRAME_BYTES;
 const REDELIVERY_REQUESTER_INTERVAL_MS = 2_000;
 /** A request older than this, or not newer than its member's last, is not answered. */
 const REDELIVERY_FRESHNESS_MS = 60_000;

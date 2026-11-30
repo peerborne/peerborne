@@ -160,21 +160,36 @@ describe('demo gateway resource limits', () => {
   it('caps cumulative bytes for one session', () => {
     const limiter = new GatewayLimiter({ ...demoGatewayLimits, sessionBytes: 10 }, () => now)
     const session = limiter.admit('192.0.2.1')!
-    expect(limiter.consume(session, 6)).toBe(true)
-    expect(limiter.consume(session, 5)).toBe(false)
+    expect(limiter.consume(session, 6)).toBe(0)
+    expect(limiter.consume(session, 5)).toBeUndefined()
     limiter.release(session)
-    expect(limiter.consume(session, 1)).toBe(false)
+    expect(limiter.consume(session, 1)).toBeUndefined()
   })
 
-  it('caps throughput in both directions with a bounded token bucket', () => {
+  it('paces throughput past its burst with a bounded token bucket instead of closing', () => {
     const limiter = new GatewayLimiter({
       ...demoGatewayLimits, bytesPerSecond: 10, burstBytes: 20,
     }, () => now)
     const session = limiter.admit('192.0.2.1')!
-    expect(limiter.consume(session, 20)).toBe(true)
+    expect(limiter.consume(session, 20)).toBe(0)
     now = 500
-    expect(limiter.consume(session, 5)).toBe(true)
-    expect(limiter.consume(session, 1)).toBe(false)
+    expect(limiter.consume(session, 5)).toBe(0)
+    expect(limiter.consume(session, 1)).toBe(100)
+    expect(limiter.consume(session, 10)).toBe(1100)
+    now = 1600
+    expect(limiter.consume(session, 0)).toBe(0)
+    now = 10_000
+    expect(limiter.consume(session, 21)).toBe(100)
+  })
+
+  it('passes one 4 MiB GossipSub RPC at once and paces the traffic after it', () => {
+    const limiter = new GatewayLimiter(demoGatewayLimits, () => now)
+    const session = limiter.admit('192.0.2.1')!
+    const chunk = 64 * 1024
+    for (let sent = 0; sent < 4 * 1024 * 1024; sent += chunk) {
+      expect(limiter.consume(session, chunk)).toBe(0)
+    }
+    expect(limiter.consume(session, chunk)).toBeCloseTo(1000)
   })
 
   it('refills the shared window after it is spent', () => {
@@ -185,12 +200,12 @@ describe('demo gateway resource limits', () => {
     }, () => now)
     const first = limiter.admit('192.0.2.1')!
     const second = limiter.admit('192.0.2.2')!
-    expect(limiter.consume(first, 1024)).toBe(true)
+    expect(limiter.consume(first, 1024)).toBe(0)
     now = 1
-    expect(limiter.consume(first, 1024)).toBe(true)
-    expect(limiter.consume(second, 1024)).toBe(true)
+    expect(limiter.consume(first, 1024)).toBe(0)
+    expect(limiter.consume(second, 1024)).toBe(0)
     now = 2
-    expect(limiter.consume(second, 1024)).toBe(true)
+    expect(limiter.consume(second, 1024)).toBe(0)
     expect(limiter.budgetExhausted).toBe(true)
     expect(limiter.budgetRetryAfterMs).toBe(1022)
     expect(limiter.admit('192.0.2.3')).toBeUndefined()
@@ -198,8 +213,8 @@ describe('demo gateway resource limits', () => {
     expect(limiter.budgetExhausted).toBe(false)
     const third = limiter.admit('192.0.2.3')!
     expect(third).toBeDefined()
-    expect(limiter.consume(third, 1024)).toBe(true)
-    expect(limiter.consume(first, 1)).toBe(false)
+    expect(limiter.consume(third, 1024)).toBe(0)
+    expect(limiter.consume(first, 1)).toBeUndefined()
     expect(limiter.budgetExhausted).toBe(true)
   })
 
@@ -212,10 +227,10 @@ describe('demo gateway resource limits', () => {
     }, () => now)
     const first = limiter.admit('192.0.2.1')!
     const second = limiter.admit('192.0.2.1')!
-    expect(limiter.consume(first, 1024)).toBe(true)
-    expect(limiter.consume(second, 1024)).toBe(true)
+    expect(limiter.consume(first, 1024)).toBe(0)
+    expect(limiter.consume(second, 1024)).toBe(0)
     now = 1
-    expect(limiter.consume(first, 1)).toBe(false)
+    expect(limiter.consume(first, 1)).toBeUndefined()
     limiter.release(first)
     limiter.release(second)
     expect(limiter.admit('192.0.2.1')).toBeUndefined()
@@ -234,9 +249,9 @@ describe('demo gateway resource limits', () => {
       burstBytes: 1024, bytesPerSecond: 1024 * 1000,
     }, () => now)
     const session = limiter.admit('192.0.2.1')!
-    expect(limiter.consume(session, 1024)).toBe(true)
+    expect(limiter.consume(session, 1024)).toBe(0)
     now = 1
-    expect(limiter.consume(session, 1024)).toBe(true)
+    expect(limiter.consume(session, 1024)).toBe(0)
     limiter.release(session)
     now = 120_000
     expect(limiter.admit('192.0.2.1')).toBeUndefined()
@@ -248,9 +263,10 @@ describe('demo gateway resource limits', () => {
     const limiter = new GatewayLimiter(demoGatewayLimits, () => now)
     const session = limiter.admit('192.0.2.1')!
     for (const bytes of [-1, NaN, Infinity, 0.5]) {
-      expect(limiter.consume(session, bytes)).toBe(false)
+      expect(limiter.consume(session, bytes)).toBeUndefined()
     }
-    expect(limiter.consume(session, demoGatewayLimits.burstBytes + 1)).toBe(false)
+    expect(limiter.consume(session, demoGatewayLimits.burstBytes + 1))
+      .toBeCloseTo(1000 / demoGatewayLimits.bytesPerSecond)
   })
 
   it('keeps admitting other clients while one client floods every session it can open', () => {
@@ -265,7 +281,7 @@ describe('demo gateway resource limits', () => {
         flood.push(session)
       }
       for (const session of [...flood]) {
-        if (limiter.consume(session, demoGatewayLimits.bytesPerSecond)) {
+        if (limiter.consume(session, demoGatewayLimits.bytesPerSecond) !== undefined) {
           flooded += demoGatewayLimits.bytesPerSecond
         } else {
           limiter.release(session)
@@ -276,7 +292,7 @@ describe('demo gateway resource limits', () => {
       if (second % 60 === 30) {
         const other = limiter.admit('198.51.100.1')!
         expect(other).toBeDefined()
-        expect(limiter.consume(other, demoGatewayLimits.burstBytes)).toBe(true)
+        expect(limiter.consume(other, demoGatewayLimits.burstBytes)).toBe(0)
         limiter.release(other)
       }
       now += 1000
@@ -312,7 +328,7 @@ describe('demo gateway resource limits', () => {
         }
         if (!tab.session) continue
         const bytes = idleBytesPerTab + (tab.sharing && second % 300 < 5 ? shareBytes / 5 : 0)
-        if (!limiter.consume(tab.session, bytes)) limited++
+        if (limiter.consume(tab.session, bytes) !== 0) limited++
       }
       if (limiter.budgetExhausted) exhausted++
       now += 1000
@@ -342,7 +358,7 @@ describe('gateway traffic window configuration', () => {
     }
     expect(() => gatewayLimitsFromEnv({ RELAY_GATEWAY_CLIENT_WINDOW_BYTES: '134217729' }))
       .toThrow('RELAY_GATEWAY_CLIENT_WINDOW_BYTES')
-    expect(() => gatewayLimitsFromEnv({ RELAY_GATEWAY_CLIENT_WINDOW_BYTES: '131071' }))
+    expect(() => gatewayLimitsFromEnv({ RELAY_GATEWAY_CLIENT_WINDOW_BYTES: '4194303' }))
       .toThrow('RELAY_GATEWAY_CLIENT_WINDOW_BYTES')
     expect(() => gatewayLimitsFromEnv({ RELAY_GATEWAY_WINDOW_BYTES: '1048576' }))
       .toThrow('RELAY_GATEWAY_CLIENT_WINDOW_BYTES')

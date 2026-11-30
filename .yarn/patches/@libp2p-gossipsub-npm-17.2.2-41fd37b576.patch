@@ -1,0 +1,305 @@
+diff --git a/dist/src/gossipsub.js b/dist/src/gossipsub.js
+index 5454bd105860e331befe92036c511bfc148a3069..989c8ea328b1de597c4a0b84f20125d6033ae82c 100644
+--- a/dist/src/gossipsub.js
++++ b/dist/src/gossipsub.js
+@@ -29,6 +29,71 @@ var GossipStatusCode;
+     GossipStatusCode[GossipStatusCode["started"] = 0] = "started";
+     GossipStatusCode[GossipStatusCode["stopped"] = 1] = "stopped";
+ })(GossipStatusCode || (GossipStatusCode = {}));
++/**
++ * `it-length-prefixed` refuses to encode a longer RPC, and receivers apply the
++ * same limit by default.
++ */
++const MAX_RPC_BYTES = 4 * 1024 * 1024;
++/** One tag byte and a length of at most four bytes. */
++const CONTROL_FIELD_BYTES = 5;
++function fieldBytes(length) {
++    let bytes = 2;
++    for (let rest = length; rest >= 0x80; rest = Math.floor(rest / 0x80)) {
++        bytes++;
++    }
++    return bytes + length;
++}
++/**
++ * Splits an RPC that encodes longer than `limit` into RPCs that each fit, in
++ * the order the receiver handles their parts, like go-libp2p-pubsub's
++ * fragmentRPC. An entry that cannot fit even alone is dropped.
++ */
++function fragmentRpc(rpc, limit) {
++    const rpcs = [];
++    let current;
++    let size = 0;
++    let dropped = 0;
++    const target = (bytes, control) => {
++        const header = control && current?.control === undefined ? CONTROL_FIELD_BYTES : 0;
++        if (current !== undefined && size + header + bytes <= limit) {
++            size += header + bytes;
++            return current;
++        }
++        const alone = (control ? CONTROL_FIELD_BYTES : 0) + bytes;
++        if (alone > limit) {
++            dropped++;
++            return undefined;
++        }
++        current = { subscriptions: [], messages: [] };
++        rpcs.push(current);
++        size = alone;
++        return current;
++    };
++    for (const subscription of rpc.subscriptions) {
++        target(fieldBytes(RPC.SubOpts.encode(subscription).length), false)?.subscriptions.push(subscription);
++    }
++    for (const message of rpc.messages) {
++        target(fieldBytes(RPC.Message.encode(message).length), false)?.messages.push(message);
++    }
++    if (rpc.control != null) {
++        const codecs = [
++            ['ihave', RPC.ControlIHave],
++            ['iwant', RPC.ControlIWant],
++            ['graft', RPC.ControlGraft],
++            ['prune', RPC.ControlPrune],
++            ['idontwant', RPC.ControlIDontWant]
++        ];
++        for (const [kind, codec] of codecs) {
++            for (const entry of rpc.control[kind]) {
++                const out = target(fieldBytes(codec.encode(entry).length), true);
++                if (out !== undefined) {
++                    ensureControl(out).control[kind].push(entry);
++                }
++            }
++        }
++    }
++    return { rpcs, dropped };
++}
+ export class GossipSub extends TypedEventEmitter {
+     /**
+      * The signature policy to follow by default
+@@ -2003,37 +2068,46 @@ export class GossipSub extends TypedEventEmitter {
+             this.piggybackGossip(id, rpc, ihave);
+             this.gossip.delete(id);
+         }
+-        const rpcBytes = RPC.encode(rpc);
+-        try {
+-            outboundStream.push(rpcBytes);
++        const encoded = RPC.encode(rpc);
++        const { rpcs, dropped } = encoded.length > MAX_RPC_BYTES
++            ? fragmentRpc(rpc, MAX_RPC_BYTES)
++            : { rpcs: [rpc], dropped: 0 };
++        if (dropped > 0) {
++            this.log.error('Cannot send %d RPC entries longer than %d bytes to %s', dropped, MAX_RPC_BYTES, id);
+         }
+-        catch (e) {
+-            this.log.error(`Cannot send rpc to ${id}`, e);
+-            // if the peer had control messages or gossip, re-attach
+-            if (ctrl != null) {
+-                this.control.set(id, ctrl);
++        for (const part of rpcs) {
++            const rpcBytes = part === rpc ? encoded : RPC.encode(part);
++            try {
++                outboundStream.push(rpcBytes);
+             }
+-            if (ihave != null) {
+-                this.gossip.set(id, ihave);
++            catch (e) {
++                this.log.error(`Cannot send rpc to ${id}`, e);
++                // if the peer had control messages or gossip, re-attach
++                if (ctrl != null) {
++                    this.control.set(id, ctrl);
++                }
++                if (ihave != null) {
++                    this.gossip.set(id, ihave);
++                }
++                return false;
+             }
+-            return false;
+-        }
+-        this.metrics?.onRpcSent(rpc, rpcBytes.length);
+-        if (rpc.control?.graft != null) {
+-            for (const topic of rpc.control?.graft) {
+-                if (topic.topicID != null) {
+-                    this.safeDispatchEvent('gossipsub:graft', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } });
++            this.metrics?.onRpcSent(part, rpcBytes.length);
++            if (part.control?.graft != null) {
++                for (const topic of part.control?.graft) {
++                    if (topic.topicID != null) {
++                        this.safeDispatchEvent('gossipsub:graft', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } });
++                    }
+                 }
+             }
+-        }
+-        if (rpc.control?.prune != null) {
+-            for (const topic of rpc.control?.prune) {
+-                if (topic.topicID != null) {
+-                    this.safeDispatchEvent('gossipsub:prune', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } });
++            if (part.control?.prune != null) {
++                for (const topic of part.control?.prune) {
++                    if (topic.topicID != null) {
++                        this.safeDispatchEvent('gossipsub:prune', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } });
++                    }
+                 }
+             }
+         }
+-        return true;
++        return dropped === 0;
+     }
+     /** Mutates `outRpc` adding graft and prune control messages */
+     piggybackControl(id, outRpc, ctrl) {
+diff --git a/src/gossipsub.ts b/src/gossipsub.ts
+index 3b9383d8fcd8c6b7d1bb2cb349c6947fa328044c..69e333650a104d0148a84600fb5ba5d35f41fcf7 100644
+--- a/src/gossipsub.ts
++++ b/src/gossipsub.ts
+@@ -102,6 +102,77 @@ type ReceivedMessageResult =
+   | ({ code: MessageStatus.invalid, msgIdStr?: MsgIdStr } & RejectReasonObj)
+   | { code: MessageStatus.valid, messageId: MessageId, msg: Message }
+ 
++/**
++ * `it-length-prefixed` refuses to encode a longer RPC, and receivers apply the
++ * same limit by default.
++ */
++const MAX_RPC_BYTES = 4 * 1024 * 1024
++
++/** One tag byte and a length of at most four bytes. */
++const CONTROL_FIELD_BYTES = 5
++
++function fieldBytes (length: number): number {
++  let bytes = 2
++  for (let rest = length; rest >= 0x80; rest = Math.floor(rest / 0x80)) {
++    bytes++
++  }
++  return bytes + length
++}
++
++type ControlKind = 'ihave' | 'iwant' | 'graft' | 'prune' | 'idontwant'
++
++/**
++ * Splits an RPC that encodes longer than `limit` into RPCs that each fit, in
++ * the order the receiver handles their parts, like go-libp2p-pubsub's
++ * fragmentRPC. An entry that cannot fit even alone is dropped.
++ */
++function fragmentRpc (rpc: RPC, limit: number): { rpcs: RPC[], dropped: number } {
++  const rpcs: RPC[] = []
++  let current: RPC | undefined
++  let size = 0
++  let dropped = 0
++  const target = (bytes: number, control: boolean): RPC | undefined => {
++    const header = control && current?.control === undefined ? CONTROL_FIELD_BYTES : 0
++    if (current !== undefined && size + header + bytes <= limit) {
++      size += header + bytes
++      return current
++    }
++    const alone = (control ? CONTROL_FIELD_BYTES : 0) + bytes
++    if (alone > limit) {
++      dropped++
++      return undefined
++    }
++    current = { subscriptions: [], messages: [] }
++    rpcs.push(current)
++    size = alone
++    return current
++  }
++  for (const subscription of rpc.subscriptions) {
++    target(fieldBytes(RPC.SubOpts.encode(subscription).length), false)?.subscriptions.push(subscription)
++  }
++  for (const message of rpc.messages) {
++    target(fieldBytes(RPC.Message.encode(message).length), false)?.messages.push(message)
++  }
++  if (rpc.control != null) {
++    const codecs: Array<[ControlKind, { encode(entry: any): Uint8Array }]> = [
++      ['ihave', RPC.ControlIHave],
++      ['iwant', RPC.ControlIWant],
++      ['graft', RPC.ControlGraft],
++      ['prune', RPC.ControlPrune],
++      ['idontwant', RPC.ControlIDontWant]
++    ]
++    for (const [kind, codec] of codecs) {
++      for (const entry of rpc.control[kind]) {
++        const out = target(fieldBytes(codec.encode(entry).length), true)
++        if (out !== undefined) {
++          (ensureControl(out).control[kind] as unknown[]).push(entry)
++        }
++      }
++    }
++  }
++  return { rpcs, dropped }
++}
++
+ export class GossipSub extends TypedEventEmitter<GossipSubEvents> implements TypedEventTarget<GossipSubEvents> {
+   /**
+    * The signature policy to follow by default
+@@ -2456,41 +2527,51 @@ export class GossipSub extends TypedEventEmitter<GossipSubEvents> implements Typ
+       this.gossip.delete(id)
+     }
+ 
+-    const rpcBytes = RPC.encode(rpc)
+-    try {
+-      outboundStream.push(rpcBytes)
+-    } catch (e) {
+-      this.log.error(`Cannot send rpc to ${id}`, e)
++    const encoded = RPC.encode(rpc)
++    const { rpcs, dropped } = encoded.length > MAX_RPC_BYTES
++      ? fragmentRpc(rpc, MAX_RPC_BYTES)
++      : { rpcs: [rpc], dropped: 0 }
++    if (dropped > 0) {
++      this.log.error('Cannot send %d RPC entries longer than %d bytes to %s', dropped, MAX_RPC_BYTES, id)
++    }
+ 
+-      // if the peer had control messages or gossip, re-attach
+-      if (ctrl != null) {
+-        this.control.set(id, ctrl)
+-      }
+-      if (ihave != null) {
+-        this.gossip.set(id, ihave)
+-      }
++    for (const part of rpcs) {
++      const rpcBytes = part === rpc ? encoded : RPC.encode(part)
++      try {
++        outboundStream.push(rpcBytes)
++      } catch (e) {
++        this.log.error(`Cannot send rpc to ${id}`, e)
+ 
+-      return false
+-    }
++        // if the peer had control messages or gossip, re-attach
++        if (ctrl != null) {
++          this.control.set(id, ctrl)
++        }
++        if (ihave != null) {
++          this.gossip.set(id, ihave)
++        }
++
++        return false
++      }
+ 
+-    this.metrics?.onRpcSent(rpc, rpcBytes.length)
++      this.metrics?.onRpcSent(part, rpcBytes.length)
+ 
+-    if (rpc.control?.graft != null) {
+-      for (const topic of rpc.control?.graft) {
+-        if (topic.topicID != null) {
+-          this.safeDispatchEvent<MeshPeer>('gossipsub:graft', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } })
++      if (part.control?.graft != null) {
++        for (const topic of part.control?.graft) {
++          if (topic.topicID != null) {
++            this.safeDispatchEvent<MeshPeer>('gossipsub:graft', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } })
++          }
+         }
+       }
+-    }
+-    if (rpc.control?.prune != null) {
+-      for (const topic of rpc.control?.prune) {
+-        if (topic.topicID != null) {
+-          this.safeDispatchEvent<MeshPeer>('gossipsub:prune', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } })
++      if (part.control?.prune != null) {
++        for (const topic of part.control?.prune) {
++          if (topic.topicID != null) {
++            this.safeDispatchEvent<MeshPeer>('gossipsub:prune', { detail: { peerId: id, topic: topic.topicID, direction: 'outbound' } })
++          }
+         }
+       }
+     }
+ 
+-    return true
++    return dropped === 0
+   }
+ 
+   /** Mutates `outRpc` adding graft and prune control messages */

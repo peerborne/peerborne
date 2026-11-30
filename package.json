@@ -22,6 +22,7 @@
     "site"
   ],
   "resolutions": {
+    "@libp2p/gossipsub": "patch:@libp2p/gossipsub@npm%3A17.2.2#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.2-41fd37b576.patch",
     "@peculiar/asn1-schema": "^2.11.1",
     "dompurify": "3.5.0",
     "glob": "14.0.6",
