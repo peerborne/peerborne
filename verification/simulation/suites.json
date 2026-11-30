@@ -5,8 +5,7 @@
     "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
     "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
     "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured",
-    "edit-during-acceptance-then-founder-crash.json": "Open bug: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes",
-    "yjs-two-devices-partitioned-bursts.json": "Fixed by #735"
+    "edit-during-acceptance-then-founder-crash.json": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
   },
   "suites": {
     "pr": {
@@ -17,9 +16,9 @@
           "name": "automerge",
           "seeds": "2,4,5,6,7,8,9,10,13,14,16,17,18,20,21,23,24,25,27,28,30,31,33,35,38,42,43,47,48,49",
           "skip": {
-            "7": "Open bug: an editor whose in-flight edits reach the founder after it crashes keeps the founder's later change pending, and its loads fail",
-            "21": "Open bug: an editor that took a snapshot and then missed a large partitioned burst from the founder never completes a load",
-            "38": "Open bug: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
+            "7": "Open bug, fix in progress on fix/load-gap-recovery: an editor whose in-flight edits reach the founder after it crashes keeps the founder's later change pending, and its loads fail",
+            "21": "Open bug, fix in progress on fix/load-gap-recovery: an editor that took a snapshot and then missed a large partitioned burst from the founder never completes a load",
+            "38": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
           }
         },
         {
@@ -32,7 +31,7 @@
             "maxSize": 50000
           },
           "skip": {
-            "16": "Open bug: a founder device that reopens from an earlier checkpoint keeps the other device's later updates pending after loads"
+            "16": "Open bug, fix in progress on fix/load-gap-recovery: a founder device that reopens from an earlier checkpoint keeps the other device's later updates pending after loads"
           }
         },
         {
@@ -41,10 +40,6 @@
           "options": {
             "adapter": "yjs",
             "devices": 2
-          },
-          "skip": {
-            "13": "Fixed by #735",
-            "16": "Fixed by #735"
           }
         }
       ],
