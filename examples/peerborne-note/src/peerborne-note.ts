@@ -48,6 +48,7 @@ import {
   type RebasedText,
   type TextSelection,
 } from './note-text.js';
+import { SaveQueue } from './save-queue.js';
 import { NoteSharingError } from './sharing-error.js';
 
 export type { NoteVersion, TextSelection } from './note-text.js';
@@ -97,10 +98,6 @@ type NoteDocument = PeerborneDocument<
   CryptoKey,
   CryptoKey
 >;
-interface QueuedSave {
-  removalPending?: boolean;
-  saved: Promise<void>;
-}
 
 const NOTE_SUBSCRIBER_ID = 'peerborne-note-ui';
 const PEER_SUBSCRIBER_ID = 'peerborne-note-network-ui';
@@ -174,8 +171,9 @@ export class PeerborneNoteSession {
   private revision = 0;
   private removalPending = false;
   private removing?: Promise<void>;
-  private writes: Promise<void> = Promise.resolve();
-  private queuedSave?: QueuedSave;
+  private readonly saves = new SaveQueue<boolean>((removalPending) =>
+    this.saveDocument(removalPending),
+  );
   private pendingSaves = 0;
   private pendingChanges = 0;
   private storageFailed = false;
@@ -639,55 +637,33 @@ export class PeerborneNoteSession {
 
   /**
    * Save a checkpoint after the save in progress. Requests made while one is
-   * waiting share it, since it captures the note when it starts, so at most
-   * one export runs and one waits however often the note changes.
+   * waiting share it, so at most one export runs and one waits however often
+   * the note changes.
    */
   private persistDocument(removalPending?: boolean): Promise<void> {
-    const document = this.requireDocument();
+    this.requireDocument();
     this.pendingSaves++;
     this.emitStorage();
-    const queued = this.queuedSave;
-    let saved: Promise<void>;
-    if (
-      queued &&
-      (removalPending === undefined ||
-        queued.removalPending === undefined ||
-        queued.removalPending === removalPending)
-    ) {
-      queued.removalPending ??= removalPending;
-      saved = queued.saved;
-    } else {
-      const save: QueuedSave = { removalPending, saved: Promise.resolve() };
-      save.saved = this.writes
-        .catch(() => undefined)
-        .then(async () => {
-          if (this.queuedSave === save) this.queuedSave = undefined;
-          this.revision = await this.saveCheckpoint(
-            document,
-            this.revision,
-            save.removalPending ?? (this.removalPending ? true : undefined),
-          );
-          if (save.removalPending !== undefined)
-            this.removalPending = save.removalPending;
-        })
-        .then(
-          () => {
-            this.storageFailed = false;
-          },
-          async (error) => {
-            this.storageFailed = true;
-            await this.detectEviction();
-            throw error;
-          },
-        );
-      this.queuedSave = save;
-      this.writes = save.saved;
-      saved = save.saved;
-    }
-    return saved.finally(() => {
+    return this.saves.request(removalPending).finally(() => {
       this.pendingSaves--;
       this.emitStorage();
     });
+  }
+
+  private async saveDocument(removalPending?: boolean): Promise<void> {
+    try {
+      this.revision = await this.saveCheckpoint(
+        this.requireDocument(),
+        this.revision,
+        removalPending ?? (this.removalPending ? true : undefined),
+      );
+      if (removalPending !== undefined) this.removalPending = removalPending;
+      this.storageFailed = false;
+    } catch (error) {
+      this.storageFailed = true;
+      await this.detectEviction();
+      throw error;
+    }
   }
 
   async close(): Promise<void> {
@@ -700,7 +676,7 @@ export class PeerborneNoteSession {
     if (this.document) {
       this.document.unsubscribe(NOTE_SUBSCRIBER_ID);
       this.document.unsubscribeDeliveryState(NOTE_SUBSCRIBER_ID);
-      await this.writes.catch(() => undefined);
+      await this.saves.settled();
       await this.document.close();
       this.document = undefined;
     }
