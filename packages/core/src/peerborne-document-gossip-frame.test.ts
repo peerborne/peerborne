@@ -13,6 +13,7 @@ import {
   GossipFrameLimitError,
   MAX_CHANGE_FRAME_BYTES,
   MAX_GOSSIP_SYNC_MESSAGE_BYTES,
+  RETAINED_TREE_HIGH_BYTES,
 } from './gossip-frame.js';
 import { InvitationMembershipQueue } from './invitation-membership.js';
 import { JSONSerializer } from './json-serializer.js';
@@ -148,6 +149,49 @@ function payloadsSentByCid(root: Node): number {
   return count;
 }
 
+/** CIDs the tree names, with or without their change. */
+function describedIds(
+  rootId: string,
+  root: Node,
+): { inline: string[]; all: string[] } {
+  const inline = new Set<string>();
+  const all = new Set<string>();
+  const pending: Array<[string, Node]> = [[rootId, root]];
+  while (pending.length > 0) {
+    const [id, node] = pending.pop()!;
+    all.add(id);
+    if (node.change !== undefined) inline.add(id);
+    if (node.children) pending.push(...Object.entries(node.children));
+  }
+  return { inline: [...inline].sort(), all: [...all].sort() };
+}
+
+const documentNode = (
+  change: unknown,
+  children?: Record<string, Node>,
+): Node =>
+  children === undefined
+    ? { kind: crdtDocumentChangeNode, change }
+    : { kind: crdtDocumentChangeNode, change, children };
+const citedDocument: Node = { kind: crdtDocumentChangeNode };
+
+/** Adopt `changes` as a published tree and compact it as its author did. */
+async function adoptPublishedTree(
+  document: any,
+  changeId: string,
+  changes: Node,
+) {
+  document._refreshLastSyncMessageFromSync(changeId, changes);
+  const frameBytes = serializer.serializeSyncMessage({
+    documentId: '/gossip-frame',
+    signatureContext: 'ordinary-sync-v1',
+    changeId,
+    changes,
+  }).byteLength;
+  expect(frameBytes).toBeGreaterThan(RETAINED_TREE_HIGH_BYTES);
+  await document._maybeCompact(undefined, frameBytes);
+}
+
 let warn: ReturnType<typeof jest.spyOn>;
 let log: ReturnType<typeof jest.spyOn>;
 beforeEach(() => {
@@ -223,6 +267,83 @@ test('a depth-bound prune of a large tree also keeps it within the size bound', 
   expect(frameBytes).toBeGreaterThan(MAX_GOSSIP_SYNC_MESSAGE_BYTES);
   await document._maybeCompact(undefined, frameBytes);
   // The next change at the per-change limit still fits one frame.
+  await expect(
+    document.change(() => ({
+      text: 'n'.repeat(MAX_CHANGE_FRAME_BYTES - 4096),
+    })),
+  ).resolves.toBeUndefined();
+  expect(published.at(-1)!.byteLength - KEY_AND_NONCE).toBeLessThanOrEqual(
+    MAX_GOSSIP_SYNC_MESSAGE_BYTES,
+  );
+});
+
+test('a size-bound compaction prunes a carried remote tip past the kept bytes', async () => {
+  const { document, published } = writerDocument('a');
+  const b1 = documentNode(
+    { text: 'b'.repeat(1_600_000) },
+    { v0: citedDocument },
+  );
+  const a1 = documentNode(
+    { text: 'e'.repeat(10_000) },
+    { v0: documentNode({ text: 'v0' }) },
+  );
+  const a2 = documentNode(
+    { text: 'd'.repeat(10_000) },
+    { a1, b1, v0: citedDocument },
+  );
+  const a3 = documentNode(
+    { text: 'c'.repeat(10_000) },
+    { a2, a1: citedDocument },
+  );
+  document._tipNodes = new Map([['b1', { node: b1, bytes: 1 }]]);
+  await adoptPublishedTree(
+    document,
+    'a4',
+    documentNode(
+      { text: 'a'.repeat(300_000) },
+      { a3, a2: citedDocument, a1: citedDocument },
+    ),
+  );
+  const { inline, all } = describedIds(
+    document._lastSyncMessage.changeId,
+    document._lastSyncMessage.changes,
+  );
+  expect(inline).toEqual(['a1', 'a2', 'a3', 'a4']);
+  expect(all).not.toContain('b1');
+  expect(document._tipNodes.has('b1')).toBe(false);
+  await expect(
+    document.change(() => ({
+      text: 'n'.repeat(MAX_CHANGE_FRAME_BYTES - 4096),
+    })),
+  ).resolves.toBeUndefined();
+  expect(published.at(-1)!.byteLength - KEY_AND_NONCE).toBeLessThanOrEqual(
+    MAX_GOSSIP_SYNC_MESSAGE_BYTES,
+  );
+  expect(document._closeDocument).not.toHaveBeenCalled();
+});
+
+test('a retained tree that re-attached ACL leaves still outgrow keeps only the newest change', async () => {
+  const { document, published } = writerDocument('a');
+  const acl = (size: number): Node => ({
+    kind: crdtWriterChangeNode,
+    change: { writers: 'w'.repeat(size) },
+  });
+  const c2 = documentNode(
+    { text: 'd'.repeat(300_000) },
+    { w1: acl(700_000), w2: acl(700_000) },
+  );
+  const c1 = documentNode({ text: 'c'.repeat(400_000) }, { c2 });
+  await adoptPublishedTree(
+    document,
+    'r',
+    documentNode({ text: 'r'.repeat(100_000) }, { c1 }),
+  );
+  expect(
+    describedIds(
+      document._lastSyncMessage.changeId,
+      document._lastSyncMessage.changes,
+    ).inline,
+  ).toEqual(['r', 'w1', 'w2']);
   await expect(
     document.change(() => ({
       text: 'n'.repeat(MAX_CHANGE_FRAME_BYTES - 4096),
@@ -384,6 +505,57 @@ test('a membership change after a large edit compacts first and is published', a
   );
   expect(decode(frame).changes!.kind).toBe(crdtWriterChangeNode);
   expect(document._latestSnapshot).toBeDefined();
+});
+
+test.each([
+  ['a provider that returns a new document', false],
+  ['an in-place provider', true],
+])(
+  'with %s, a document change after a large edit compacts first and is published',
+  async (_name, inPlace) => {
+    const { document, published } = writerDocument('a', inPlace);
+    document._compactionInProgress = true;
+    await document.change(() => ({ text: 'p'.repeat(1_500_000) }));
+    await document.change(() => ({ text: 'q'.repeat(1_500_000) }));
+    document._compactionInProgress = false;
+    await expect(
+      document.change(() => ({ text: 'r'.repeat(1_000_000) })),
+    ).resolves.toBeUndefined();
+    expect(published).toHaveLength(3);
+    expect(published[2].byteLength - KEY_AND_NONCE).toBeLessThanOrEqual(
+      MAX_GOSSIP_SYNC_MESSAGE_BYTES,
+    );
+    expect(decode(published[2]).changes!.change).toEqual({
+      text: 'r'.repeat(1_000_000),
+    });
+    expect(document._latestSnapshot).toBeDefined();
+    expect(document._closeDocument).not.toHaveBeenCalled();
+    await expect(
+      document.change(() => ({ small: 1 })),
+    ).resolves.toBeUndefined();
+  },
+);
+
+test('a document change that fails after its compaction retires the instance', async () => {
+  const { document, published } = writerDocument('a');
+  document._compactionInProgress = true;
+  await document.change(() => ({ text: 'p'.repeat(1_500_000) }));
+  await document.change(() => ({ text: 'q'.repeat(1_500_000) }));
+  document._compactionInProgress = false;
+  document._signAsWriter
+    .mockResolvedValueOnce('AQ==')
+    .mockRejectedValueOnce(new Error('signer unavailable'));
+  const error = await document
+    .change(() => ({ text: 'r'.repeat(1_000_000) }))
+    .catch((caught: unknown) => caught);
+  expect((error as Error).message).toContain('could not be rolled back');
+  expect(((error as Error).cause as Error).message).toBe('signer unavailable');
+  expect(document._latestSnapshot).toBeDefined();
+  expect(published).toHaveLength(2);
+  await expect(document.change(() => ({ small: 1 }))).rejects.toThrow(
+    'could not be rolled back',
+  );
+  expect(document._closeDocument).toHaveBeenCalledTimes(1);
 });
 
 test('a sync reply too large for GossipSub is reported instead of published', async () => {
