@@ -5161,7 +5161,7 @@ describe('document load response boundaries', () => {
       _bootstrapLoadApplicationState: 'complete',
       _bootstrapLoadApplicationRevision: 2,
       swarm: fixtureLoadResponderSwarm({ config: { enableSigning: true } }),
-      _isLoadRequesterAuthorized: async () => true,
+      _loadRequester: async () => 'requester',
       _createLoadResponsePlan: async (request: any) => currentLoadResponse({ documentId: '/response-aba', loadChallenge: request.loadChallenge }),
       _servedFrontier: jest.fn(() => []),
       _signAsWriterUnconditional: jest.fn(async () => {
@@ -5177,6 +5177,7 @@ describe('document load response boundaries', () => {
       },
       _authProvider: {
         nonceBytes: 1,
+        serializePublicKey: async (key: string) => key,
         encrypt: jest.fn(async () => ({
           nonce: new Uint8Array([2]),
           data: new Uint8Array([3]),
@@ -5330,6 +5331,7 @@ describe('document load response boundaries', () => {
       _authProvider: {
         nonceBytes: 1,
         verify: jest.fn(async () => true),
+        serializePublicKey: async (key: string) => key,
         encrypt: jest.fn(async () => ({
           nonce: new Uint8Array([2]),
           data: new Uint8Array([3]),
