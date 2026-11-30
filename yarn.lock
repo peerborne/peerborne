@@ -4237,7 +4237,7 @@ __metadata:
     "@peerborne/vue": "workspace:^"
     "@peerborne/yjs": "workspace:^"
     "@sveltejs/vite-plugin-svelte": "npm:^7.3.2"
-    "@tanstack/db": "npm:1.0.0-rc.1.5"
+    "@tanstack/db": "npm:1.0.0-rc.1.6"
     "@tiptap/core": "npm:^3.35.0"
     "@tiptap/extension-collaboration": "npm:^3.35.0"
     "@tiptap/pm": "npm:^3.35.0"
@@ -4449,7 +4449,7 @@ __metadata:
   resolution: "@peerborne/tanstack-db@workspace:packages/tanstack-db"
   dependencies:
     "@peerborne/store": "workspace:^"
-    "@tanstack/db": "npm:1.0.0-rc.1.5"
+    "@tanstack/db": "npm:1.0.0-rc.1.6"
     "@types/node": "npm:^26.6.7"
     jest: "npm:^30.5.2"
     ts-jest: "npm:^29.4.15"
@@ -5095,27 +5095,33 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@tanstack/db-ivm@npm:1.0.0-rc.1.3":
-  version: 1.0.0-rc.1.3
-  resolution: "@tanstack/db-ivm@npm:1.0.0-rc.1.3"
+"@tanstack/db-ivm@npm:1.0.0-rc.1.4":
+  version: 1.0.0-rc.1.4
+  resolution: "@tanstack/db-ivm@npm:1.0.0-rc.1.4"
   dependencies:
     fractional-indexing: "npm:^3.4.0"
   peerDependencies:
     typescript: ">=4.7"
-  checksum: 10/74db02a464341e50c4d4ae28b785c34ee7d2893d13cfe2356e2c552447c2b050c85d2ffcacf5e74ed9a88612f3175b19aa29bdeeee61be83c7303a5743bcca85
+  peerDependenciesMeta:
+    typescript:
+      optional: true
+  checksum: 10/8db7cb241f6c7f0a0666f078c0e72575a159f5c1c97c6d8e076361c64df82e04c686bc831f702ec24453b581241e4c36f43c350f50e07140b3c7b864b2a9b517
   languageName: node
   linkType: hard
 
-"@tanstack/db@npm:1.0.0-rc.1.5":
-  version: 1.0.0-rc.1.5
-  resolution: "@tanstack/db@npm:1.0.0-rc.1.5"
+"@tanstack/db@npm:1.0.0-rc.1.6":
+  version: 1.0.0-rc.1.6
+  resolution: "@tanstack/db@npm:1.0.0-rc.1.6"
   dependencies:
     "@standard-schema/spec": "npm:^1.1.0"
-    "@tanstack/db-ivm": "npm:1.0.0-rc.1.3"
+    "@tanstack/db-ivm": "npm:1.0.0-rc.1.4"
     "@tanstack/pacer-lite": "npm:^0.3.0"
   peerDependencies:
     typescript: ">=4.7"
-  checksum: 10/f3d64be5516dc40c1bea595305a8f627fbdb3e21a52a16ded94a00b7be415cf228f61b22207e94d4cda610cbafcb6637e97a225f183a13bcbad988008c9aa7d2
+  peerDependenciesMeta:
+    typescript:
+      optional: true
+  checksum: 10/5046e4b6f72101a30419203327cf9993dd93268f90079ac97eb50b3a6fcfabeb6c89aab8539ffff9b90a343316603abab4c0f72c22fd68685bc8ead9a05d27e7
   languageName: node
   linkType: hard
 
