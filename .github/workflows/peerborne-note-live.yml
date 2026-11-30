@@ -15,7 +15,7 @@ concurrency:
 jobs:
   live-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - id: nodeversion
@@ -28,12 +28,15 @@ jobs:
       - run: yarn install --immutable
       - run: yarn exec playwright install chromium --with-deps
       - run: yarn test:e2e:peerborne-note:live
+        timeout-minutes: 20
         env:
           CI: true
           PEERBORNE_NOTE_LIVE_URL: https://try.peerborne.io/
+          PEERBORNE_NOTE_LIVE_COOLDOWN_FILE: ${{ runner.temp }}/peerborne-note-live-cooldown
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: always()
         with:
           name: peerborne-note-live-results
-          path: test-results/
+          path: verification/results/live-note/browser.json
+          if-no-files-found: warn
           retention-days: 30

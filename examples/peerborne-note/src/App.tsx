@@ -649,7 +649,7 @@ export default function App({ initialFragment }: AppProps) {
       setScreen('note');
     } catch {
       setErrorMessage(
-        'This saved note could not be opened. Its stored data was left unchanged.',
+        'This saved note could not be opened. The note is still listed in this browser.',
       );
     } finally {
       setBusy(false);
@@ -752,6 +752,7 @@ export default function App({ initialFragment }: AppProps) {
     if (!session) return;
     setBusy(true);
     setErrorMessage(undefined);
+    setNotice(undefined);
     try {
       await session.removeCollaborator();
       setNotice(
@@ -759,7 +760,7 @@ export default function App({ initialFragment }: AppProps) {
       );
     } catch {
       setErrorMessage(
-        'The collaborator could not be removed. Check the connection and try again.',
+        'Collaborator removal could not be completed. Check browser storage and the connection, then try again.',
       );
     } finally {
       setConfirmRemoval(false);
@@ -811,7 +812,7 @@ export default function App({ initialFragment }: AppProps) {
           <div className="message error" role="alert">
             {EVICTED_MESSAGE}
           </div>
-        ) : storageError ? (
+        ) : storageError && !membership.removalPending ? (
           <div className="message error" role="alert">
             This note could not be saved. Keep this tab open.{' '}
             <button
@@ -995,7 +996,9 @@ export default function App({ initialFragment }: AppProps) {
                 id="note-body"
                 value={body}
                 maxLength={MAX_NOTE_CHARACTERS}
-                readOnly={role === 'reader'}
+                readOnly={
+                  role === 'reader' || membership.removalPending === true
+                }
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
@@ -1015,7 +1018,19 @@ export default function App({ initialFragment }: AppProps) {
               </div>
             </div>
 
-            {membership.founder && membership.collaborator ? (
+            {membership.removalPending ? (
+              <aside className="share-panel">
+                <h2>Collaborator removal is pending.</h2>
+                <p>Finish the removal before editing or sharing this note.</p>
+                <button
+                  className="primary full"
+                  disabled={busy}
+                  onClick={() => void removeCollaborator()}
+                >
+                  {busy ? 'Removing…' : 'Finish removal'}
+                </button>
+              </aside>
+            ) : membership.founder && membership.collaborator ? (
               <aside className="share-panel">
                 <p className="eyebrow">Shared note</p>
                 <h2>One collaborator has access.</h2>

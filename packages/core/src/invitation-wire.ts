@@ -1,5 +1,8 @@
 import { invitationTimeDisposition } from './policy/invitation-time.js';
 import { Base64 } from 'js-base64';
+import { sha256 } from './internal/digest.js';
+import { equalBytes } from './internal/bytes.js';
+import { isWellFormedUtf16 } from './internal/canonical-encoding.js';
 
 /** Wire-format version shared by the public invitation messages. */
 export const INVITATION_WIRE_VERSION = 1 as const;
@@ -85,7 +88,11 @@ export interface InvitationAcceptanceV1 {
   readonly acceptanceId: Uint8Array;
   /** SHA-256 of the complete, signed canonical offer envelope. */
   readonly offerDigest: Uint8Array;
-  /** SHA-256 of the complete, signed canonical join-request envelope. */
+  /**
+   * SHA-256 of the join request's signing bytes. The signature is excluded:
+   * ECDSA signatures are malleable, so a second valid signature over the same
+   * request must not change its identity.
+   */
   readonly requestDigest: Uint8Array;
   readonly documentId: string;
   /** Canonical serialization of the inviter's signing public key. */
@@ -194,11 +201,10 @@ function assertWireString(
   if (/[\u0000-\u001f\u007f]/u.test(value)) {
     fail('invalid-field', `${field} must not contain control characters`);
   }
-  const encoded = new TextEncoder().encode(value);
-  if (new TextDecoder('utf-8', { fatal: true }).decode(encoded) !== value) {
+  if (!isWellFormedUtf16(value)) {
     fail('invalid-field', `${field} must contain well-formed Unicode`);
   }
-  if (encoded.byteLength > maxBytes) {
+  if (new TextEncoder().encode(value).byteLength > maxBytes) {
     fail('size-limit', `${field} exceeds ${maxBytes} UTF-8 bytes`);
   }
 }
@@ -819,31 +825,26 @@ export async function verifyInvitationAcceptance<PrivateKey, PublicKey>(
   }
 }
 
-async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(
-    await crypto.subtle.digest(
-      'SHA-256',
-      bytes as Uint8Array<ArrayBuffer>,
-    ),
-  );
-}
-
 export function digestInvitationOffer(
   offer: InvitationOfferV1,
 ): Promise<Uint8Array> {
   return sha256(encodeInvitationOffer(offer));
 }
 
+/** Signature-independent identity of a valid signed join request. */
 export function digestInvitationJoinRequest(
   request: InvitationJoinRequestV1,
 ): Promise<Uint8Array> {
-  return sha256(encodeInvitationJoinRequest(request));
+  encodeInvitationJoinRequest(request);
+  return sha256(invitationJoinRequestSigningBytes(request));
 }
 
+/** Signature-independent identity of a valid signed acceptance. */
 export function digestInvitationAcceptance(
   acceptance: InvitationAcceptanceV1,
 ): Promise<Uint8Array> {
-  return sha256(encodeInvitationAcceptance(acceptance));
+  assertValidInvitationAcceptance(acceptance);
+  return sha256(invitationAcceptanceSigningBytes(acceptance));
 }
 
 function assertUsableWindow(
@@ -992,13 +993,6 @@ export function assertInvitationBootstrapEpochBinding(
       'Invitation encrypted bootstrap epoch does not match its signed acceptance',
     );
   }
-}
-
-function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) return false;
-  let difference = 0;
-  for (let i = 0; i < a.byteLength; i++) difference |= a[i] ^ b[i];
-  return difference === 0;
 }
 
 function snapshotUnsignedOffer(

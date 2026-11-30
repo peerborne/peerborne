@@ -63,6 +63,7 @@ export interface NoteMembership {
   readonly founder: boolean;
   readonly canShare: boolean;
   readonly collaborator?: NoteCollaborator;
+  readonly removalPending?: true;
 }
 
 export interface NoteSyncStatus {
@@ -112,6 +113,7 @@ function sameMembership(a: NoteMembership, b: NoteMembership): boolean {
   return (
     a.founder === b.founder &&
     a.canShare === b.canShare &&
+    a.removalPending === b.removalPending &&
     a.collaborator?.fingerprint === b.collaborator?.fingerprint &&
     a.collaborator?.role === b.collaborator?.role
   );
@@ -166,12 +168,13 @@ export class PeerborneNoteSession {
   private readonly store: NoteStore;
   private readonly relayPeerId?: string;
   private revision = 0;
+  private removalPending = false;
+  private removing?: Promise<void>;
   private writes: Promise<void> = Promise.resolve();
   private pendingSaves = 0;
   private pendingChanges = 0;
   private storageFailed = false;
   private storageEvicted = false;
-  private deliveryFailures = 0;
   private undelivered = false;
   private sharingActive = false;
   private sharingTimer?: ReturnType<typeof setTimeout>;
@@ -299,8 +302,15 @@ export class PeerborneNoteSession {
       const role: InvitationRole = writerIds.includes(this.owner)
         ? 'editor'
         : 'reader';
+      let revision = saved.revision;
+      if (saved.removalPending) {
+        // The restored copy can finish a removal without registering or
+        // subscribing the old membership on the network.
+        await this.revokeCollaborators(document);
+        revision = await this.saveCheckpoint(document, revision, false);
+      }
       await document.open();
-      this.revision = saved.revision;
+      this.revision = revision;
       this.activateDocument(document, role);
       await this.refreshMembership();
       if (this.membership.collaborator) this.startSharing();
@@ -338,6 +348,7 @@ export class PeerborneNoteSession {
     onProgress?: (event: ConnectionProgress) => void | Promise<void>,
   ): Promise<{ readonly href: string; readonly offer: InvitationOfferV1 }> {
     const document = this.requireDocument();
+    this.assertRemovalComplete();
     if (!this.membership.canShare) {
       throw new Error('Only the founding browser can invite a collaborator');
     }
@@ -398,6 +409,7 @@ export class PeerborneNoteSession {
       clearTimeout(timeout);
     }
     assertTrustedRendezvous([rendezvous], this.relayMultiaddr);
+    this.assertRemovalComplete();
     this.startSharing();
     let offer: InvitationOfferV1;
     try {
@@ -405,6 +417,7 @@ export class PeerborneNoteSession {
         role,
         rendezvous: [rendezvous],
         beforeAcceptance: async () => {
+          this.assertRemovalComplete();
           await this.persistDocument();
           void this.refreshMembership().catch(() => undefined);
         },
@@ -444,23 +457,48 @@ export class PeerborneNoteSession {
     return noteVersion(document.document);
   }
 
-  async removeCollaborator(): Promise<void> {
+  removeCollaborator(): Promise<void> {
+    if (this.removing) return this.removing;
     const document = this.requireDocument();
+    this.removing = this.finishRemoval(document).finally(async () => {
+      this.removing = undefined;
+      await this.refreshMembership().catch(() => undefined);
+    });
+    return this.removing;
+  }
+
+  private assertRemovalComplete(): void {
+    if (this.removalPending || this.removing)
+      throw new Error(
+        'Finish removing the collaborator before sharing or editing',
+      );
+  }
+
+  private async finishRemoval(document: NoteDocument): Promise<void> {
+    // Persist intent first. A routine save must preserve this marker until
+    // the new checkpoint is durable, even if a change observer saves first.
+    if (!this.removalPending) {
+      const { founder, collaborators } = await this.readMembers(document);
+      if (!founder)
+        throw new Error('Only the founding browser can remove a collaborator');
+      if (collaborators.length === 0) return;
+      await this.persistDocument(true);
+    }
+    await this.revokeCollaborators(document);
+    await this.persistDocument(false);
+  }
+
+  private async revokeCollaborators(document: NoteDocument): Promise<void> {
     const { founder, collaborators } = await this.readMembers(document);
     if (!founder) {
       throw new Error('Only the founding browser can remove a collaborator');
     }
-    try {
-      for (const collaborator of collaborators) {
-        if (collaborator.writer)
-          await document.removeWriter(collaborator.key, {
-            requireRemainingWriter: true,
-          });
-        await document.removeReader(collaborator.key);
-      }
-    } finally {
-      await this.persistDocument().catch(() => undefined);
-      await this.refreshMembership();
+    for (const collaborator of collaborators) {
+      if (collaborator.writer)
+        await document.removeWriter(collaborator.key, {
+          requireRemainingWriter: true,
+        });
+      await document.removeReader(collaborator.key);
     }
   }
 
@@ -494,6 +532,7 @@ export class PeerborneNoteSession {
   }
 
   async updateBody(base: NoteVersion, body: string): Promise<BodyUpdate> {
+    this.assertRemovalComplete();
     if (body.length > MAX_NOTE_CHARACTERS) {
       throw new Error(`Note exceeds ${MAX_NOTE_CHARACTERS} characters`);
     }
@@ -506,7 +545,6 @@ export class PeerborneNoteSession {
     this.emitStorage();
     try {
       const previous = lastLocalChange(document.document)?.hash;
-      const failures = this.deliveryFailures;
       let failure: { error: unknown } | undefined;
       try {
         await document.change((draft) => {
@@ -529,10 +567,6 @@ export class PeerborneNoteSession {
         await this.detectEviction();
         return { kind: 'failed', version };
       }
-      if (this.undelivered && this.deliveryFailures === failures) {
-        this.undelivered = false;
-        this.emitNetwork();
-      }
       await this.persistDocument().catch(() => undefined);
       return { kind: 'saved', version };
     } finally {
@@ -542,6 +576,7 @@ export class PeerborneNoteSession {
   }
 
   async retrySave(): Promise<void> {
+    if (this.removalPending) return this.removeCollaborator();
     await this.persistDocument();
   }
 
@@ -577,25 +612,39 @@ export class PeerborneNoteSession {
     for (const listener of this.storageListeners) listener(this.storageState());
   }
 
-  private persistDocument(): Promise<void> {
+  private async saveCheckpoint(
+    document: NoteDocument,
+    revision: number,
+    removalPending?: boolean,
+  ): Promise<number> {
+    const checkpoint = await document.exportPlaintextCheckpoint();
+    try {
+      return await this.store.save(
+        document.documentPath,
+        true,
+        checkpoint,
+        revision,
+        removalPending === undefined ? undefined : { removalPending },
+      );
+    } finally {
+      checkpoint.payload.fill(0);
+      checkpoint.signature.fill(0);
+    }
+  }
+
+  private persistDocument(removalPending?: boolean): Promise<void> {
     const document = this.requireDocument();
     this.pendingSaves++;
     this.emitStorage();
     const operation = this.writes
       .catch(() => undefined)
       .then(async () => {
-        const checkpoint = await document.exportPlaintextCheckpoint();
-        try {
-          this.revision = await this.store.save(
-            document.documentPath,
-            true,
-            checkpoint,
-            this.revision,
-          );
-        } finally {
-          checkpoint.payload.fill(0);
-          checkpoint.signature.fill(0);
-        }
+        this.revision = await this.saveCheckpoint(
+          document,
+          this.revision,
+          removalPending ?? (this.removalPending ? true : undefined),
+        );
+        if (removalPending !== undefined) this.removalPending = removalPending;
       });
     this.writes = operation;
     return operation
@@ -624,7 +673,7 @@ export class PeerborneNoteSession {
     this.peerborne.unsubscribeFromPeerDisconnect(PEER_SUBSCRIBER_ID);
     if (this.document) {
       this.document.unsubscribe(NOTE_SUBSCRIBER_ID);
-      this.document.unsubscribeDeliveryFailures(NOTE_SUBSCRIBER_ID);
+      this.document.unsubscribeDeliveryState(NOTE_SUBSCRIBER_ID);
       await this.writes.catch(() => undefined);
       await this.document.close();
       this.document = undefined;
@@ -734,7 +783,12 @@ export class PeerborneNoteSession {
     if (!document) return { founder: false, canShare: false };
     const { founder, collaborators } = await this.readMembers(document);
     let canShare = false;
-    if (founder && collaborators.length === 0) {
+    if (
+      founder &&
+      collaborators.length === 0 &&
+      !this.removalPending &&
+      !this.removing
+    ) {
       try {
         await document.assertCanCreateInitialInvitation();
         canShare = true;
@@ -744,6 +798,7 @@ export class PeerborneNoteSession {
     return {
       founder,
       canShare,
+      ...(this.removalPending ? { removalPending: true } : {}),
       collaborator: collaborator && {
         fingerprint: await identityFingerprint(collaborator.key),
         role: collaborator.writer ? 'editor' : 'reader',
@@ -762,9 +817,10 @@ export class PeerborneNoteSession {
       },
       'all',
     );
-    document.subscribeDeliveryFailures(NOTE_SUBSCRIBER_ID, () => {
-      this.deliveryFailures++;
-      this.undelivered = true;
+    this.undelivered = document.deliveryFailure !== undefined;
+    document.subscribeDeliveryState(NOTE_SUBSCRIBER_ID, (failure) => {
+      if (this.undelivered === (failure !== undefined)) return;
+      this.undelivered = failure !== undefined;
       this.emitNetwork();
     });
     this.emitNote(noteVersion(document.document));
