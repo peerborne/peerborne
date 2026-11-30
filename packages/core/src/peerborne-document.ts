@@ -8908,21 +8908,13 @@ export class PeerborneDocument<
         ...(snapshot === undefined || snapshotKnown ? {} : { snapshot }),
       };
       // A reply GossipSub would drop is not sent, and does not use up the
-      // request's replay entry or the response rate limit. A snapshot that
-      // does not fit is left out, so a requester that lacks the tree's
-      // history sees the gap and loads the snapshot.
-      const measure = () =>
+      // request's replay entry or the response rate limit. Its snapshot is
+      // not left out to make it fit: the tree's changes then depend on
+      // history the requester lacks, and applying such replies on every
+      // request delays the load it needs past the responder's deadline.
+      const unsignedBytes =
         this._syncMessageSerializer.serializeSyncMessage(message).byteLength +
         FRAME_SIGNATURE_PLACEHOLDER.length;
-      let unsignedBytes = measure();
-      if (
-        unsignedBytes > MAX_GOSSIP_SYNC_MESSAGE_BYTES &&
-        message.snapshot !== undefined &&
-        !changeKnown
-      ) {
-        delete message.snapshot;
-        unsignedBytes = measure();
-      }
       if (unsignedBytes > MAX_GOSSIP_SYNC_MESSAGE_BYTES) {
         console.warn(
           `Sync response for ${this.documentPath} exceeds the GossipSub frame limit; the requester must load the document`,
