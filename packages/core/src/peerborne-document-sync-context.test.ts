@@ -564,6 +564,7 @@ describe('ordinary sync-message context confinement', () => {
         undefined,
         false,
         { assertStillActive: expect.any(Function), frameBytes: expect.any(Number) },
+        {},
       );
     } finally {
       await document.close();
