@@ -349,6 +349,11 @@ test.each(['memory', 'indexeddb'] as const)(
         ...context,
         controlHead: new Uint8Array(32).fill(9),
       };
+      const binding = (value: number) => ({
+        authorityHead: new Uint8Array(32).fill(value),
+        parent: new Uint8Array(32).fill(value + 1),
+        hash: new Uint8Array(32).fill(value + 2),
+      });
       const carried = [
         {
           context: earlier,
@@ -356,6 +361,7 @@ test.each(['memory', 'indexeddb'] as const)(
           nonce: new Uint8Array(12).fill(1),
           changes: new Uint8Array([1]),
           operationPaths: [['a']],
+          ...binding(10),
         },
         {
           context,
@@ -363,6 +369,7 @@ test.each(['memory', 'indexeddb'] as const)(
           nonce: new Uint8Array(12).fill(2),
           changes: new Uint8Array([2]),
           operationPaths: [[]],
+          ...binding(20),
         },
         {
           context,
@@ -370,6 +377,7 @@ test.each(['memory', 'indexeddb'] as const)(
           nonce: new Uint8Array(12).fill(3),
           changes: new Uint8Array([3]),
           operationPaths: [],
+          ...binding(30),
         },
       ];
       await append(journal, { ...s.checkpoint(), carriedFrames: carried });
@@ -396,6 +404,9 @@ test('only checkpoints carry frames and only entries carry a frame nonce', async
     nonce: new Uint8Array(12),
     changes: new Uint8Array([1]),
     operationPaths: [],
+    authorityHead: new Uint8Array(32),
+    parent: new Uint8Array(32),
+    hash: new Uint8Array(32),
   };
   await expect(
     journal.prepare({ ...s.checkpoint(), frameNonce: new Uint8Array(12) }),
@@ -409,6 +420,13 @@ test('only checkpoints carry frames and only entries carry a frame nonce', async
   await expect(
     journal.prepare({ ...s.checkpoint(), carriedFrames: [{ ...frame, sequence: 0 }] }),
   ).rejects.toThrow();
+  for (const field of ['authorityHead', 'parent', 'hash'])
+    await expect(
+      journal.prepare({
+        ...s.checkpoint(),
+        carriedFrames: [{ ...frame, [field]: new Uint8Array(31) }],
+      }),
+    ).rejects.toThrow();
   const fresh = s.make(
     new InMemoryDocumentJournalStore(),
     new InMemoryDocumentJournalRollbackAnchor(),
@@ -429,7 +447,8 @@ const carriedFrame =
       .integer(1, 8)
       .fixed(new Uint8Array(12))
       .bytes(new Uint8Array([1]))
-      .integer(0, 2);
+      .integer(0, 2)
+      .fixed(new Uint8Array(96));
   };
 
 test.each<[string, (f: Fixture) => Writer]>([
@@ -453,6 +472,19 @@ test.each<[string, (f: Fixture) => Writer]>([
     (f) => (writer) => {
       writer.integer(2, 2);
       carriedFrame(f, 0, true)(writer);
+    },
+  ],
+  [
+    'a frame without its signed binding',
+    (f) => (writer) => {
+      writer.integer(1, 2).integer(0, 1);
+      writeDocumentContext(writer, f.coordinator.documentContext);
+      writer
+        .integer(1, 8)
+        .fixed(new Uint8Array(12))
+        .bytes(new Uint8Array([1]))
+        .integer(0, 2)
+        .fixed(new Uint8Array(64));
     },
   ],
   [

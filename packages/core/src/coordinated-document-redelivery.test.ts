@@ -214,18 +214,40 @@ describe('coordinated redelivery', () => {
     }
   }, 60_000);
 
-  test('caps one answer and resends only a complete retained suffix', async () => {
+  test('caps one answer; others resend a complete retained suffix and the author its frames from the requester’s head', async () => {
     const { g, content, write, request: ask } = await group();
     try {
       await write(70, () => false);
-      g.dispatch(await ask(), 2);
-      await pause(300);
+      // Member 0 retains only the latest 64 of member 2's 70 frames.
+      g.dispatch(await ask(), 0);
+      await pause(2_000);
       expect(content()).toEqual([]);
+      await pause(600);
+      // Members also ask after applying frames, so count only resent frames.
+      const resent = (publications: GroupPublication[]) =>
+        publications.filter((publication) => !isRequest(publication)).length;
+      g.dispatch(await ask(), 2);
+      expect(await settled(() => resent(g.publications) === 64)).toBe(true);
+      for (const publication of content())
+        expect(await g.deliver(publication, [1])).toEqual([]);
+      expect(g.doc(1).document).toEqual(
+        Array.from({ length: 64 }, (_, index) => index + 1),
+      );
+      await pause(2_600);
+      g.dispatch(await ask(), 2);
+      expect(await settled(() => resent(g.publications) === 6)).toBe(true);
+      for (const publication of content())
+        expect(await g.deliver(publication, [1])).toEqual([]);
+      expect(g.doc(1).document).toEqual(
+        Array.from({ length: 70 }, (_, index) => index + 1),
+      );
       const g2 = await group();
       try {
         await g2.write(64, () => false);
-        g2.g.dispatch(await g2.request(), 2);
-        expect(await settled(() => g2.g.publications.length === 64)).toBe(true);
+        g2.g.dispatch(await g2.request(), 0);
+        expect(await settled(() => resent(g2.g.publications) === 64)).toBe(
+          true,
+        );
         for (const publication of g2.content())
           expect(await g2.g.deliver(publication, [1])).toEqual([]);
         expect(g2.g.doc(1).document).toHaveLength(64);
@@ -241,9 +263,11 @@ describe('coordinated redelivery', () => {
     const { g, write } = await group();
     try {
       await write(2, (index) => index === 1);
-      expect(await settled(() => g.publications.some(isRequest))).toBe(true);
-      const [value] = g.take().filter(isRequest);
-      expect(value.sender).toBe(1);
+      // Member 0 also asks soon after applying both frames.
+      const fromHolder = (publication: GroupPublication) =>
+        isRequest(publication) && publication.sender === 1;
+      expect(await settled(() => g.publications.some(fromHolder))).toBe(true);
+      const [value] = g.take().filter(fromHolder);
       g.dispatch(value, 2);
       expect(await settled(() => g.publications.length >= 1)).toBe(true);
       for (const publication of g.take().filter((entry) => !isRequest(entry)))
