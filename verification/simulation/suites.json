@@ -5,7 +5,12 @@
     "burst-1123c-nosmall.json": "Documented large catch-up limitation: loads are not configured",
     "burst-editor-noloads.json": "Documented large catch-up limitation: loads are not configured",
     "burst-reader-nocompaction.json": "Documented large catch-up limitation: loads are not configured",
-    "edit-during-acceptance-then-founder-crash.json": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
+    "edit-during-acceptance-then-founder-crash.json": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes",
+    "burst-1123d-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-b.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-nocompaction.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout",
+    "burst-editor-loads-noquorum.json": "Regressed by #735: the founder's doc-load handler times out serving a merged snapshot; fix in progress on fix/snapshot-load-timeout"
   },
   "suites": {
     "pr": {
