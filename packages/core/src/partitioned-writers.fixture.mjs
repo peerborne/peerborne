@@ -121,9 +121,10 @@ for (const adapter of ['yjs', 'automerge'])
       const { v, vStore, w, wStore } = await writers(adapter, members);
       const replicas = [v, w];
       t.after(() => Promise.all(replicas.map((replica) => replica.close())));
-      for (let i = 0; i < 300; i++)
+      // Both pass the depth bound of 256, W with the higher compacted count.
+      for (let i = 0; i < 270; i++)
         await v.document.change(set(adapter, `v${i}`, i));
-      for (let i = 0; i < 400; i++)
+      for (let i = 0; i < 300; i++)
         await w.document.change(set(adapter, `w${i}`, i));
       assert.notEqual(v.document._latestSnapshot, undefined);
       assert.notEqual(w.document._latestSnapshot, undefined);
@@ -144,35 +145,35 @@ for (const adapter of ['yjs', 'automerge'])
       };
       v.setPublish(deliver(v, w));
       w.setPublish(deliver(w, v));
-      const catchUp = async () => {
-        for (const replica of [w, v]) {
-          await replica.document.requestSync().catch(() => {});
-          await delay(300);
+      // Both writers ask each other to catch up until each holds every edit
+      // the other does.
+      const converge = async () => {
+        const deadline = Date.now() + 240_000;
+        while (missing(v, w).length > 0 || missing(w, v).length > 0) {
+          if (Date.now() > deadline)
+            throw new Error(
+              `W lacks ${missing(v, w).length} and V lacks ${missing(w, v).length} of the other's edits`,
+            );
+          for (const replica of [w, v]) {
+            await replica.document.requestSync().catch(() => {});
+            await delay(300);
+          }
+          await delay(2_000);
         }
       };
 
       await v.document.change(set(adapter, 'v-after', 1));
       await w.document.change(set(adapter, 'w-after', 1));
-      for (let round = 0; round < 10; round++) {
-        if (missing(v, w).length === 0 && missing(w, v).length === 0) break;
-        await catchUp();
-        await delay(2_000);
-      }
-      assert.deepEqual(missing(v, w), []);
-      assert.deepEqual(missing(w, v), []);
+      await converge();
 
       // V keeps editing past its next depth-bound snapshot.
-      for (let i = 0; i < 150; i++)
+      const merged = v.document._latestSnapshot;
+      for (let i = 0; i < 140; i++)
         await v.document.change(set(adapter, `vm${i}`, i));
+      assert.notEqual(v.document._latestSnapshot, merged);
       await v.document.change(set(adapter, 'v-final', 1));
       await w.document.change(set(adapter, 'w-final', 1));
-      for (let round = 0; round < 10; round++) {
-        if (missing(v, w).length === 0 && missing(w, v).length === 0) break;
-        await catchUp();
-        await delay(2_000);
-      }
-      assert.deepEqual(missing(v, w), []);
-      assert.deepEqual(missing(w, v), []);
+      await converge();
       for (const replica of replicas)
         assert.equal(
           replica.document._crdtProvider.hasPendingChanges(
@@ -193,7 +194,7 @@ for (const adapter of ['yjs', 'automerge'])
         assert.deepEqual(missing(source, replica).filter(served), []);
         assert.equal(
           keys(replica).filter(served).length,
-          source === v ? 850 : 700,
+          source === v ? 710 : 570,
         );
       }
     });

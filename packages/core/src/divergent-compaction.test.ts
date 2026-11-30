@@ -1,11 +1,20 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
-test('writers whose snapshots diverged while disconnected converge and keep editing', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/divergent-compaction.fixture.mjs`],
-    { timeout: 300_000 },
-  );
-}, 310_000);
+test.each([
+  ['automerge', 'depth'],
+  ['automerge', 'size'],
+  ['automerge', 'periodic'],
+  ['yjs', 'depth'],
+  ['yjs', 'size'],
+  ['yjs', 'periodic'],
+])(
+  '%s writers whose %s-bound snapshots diverged while disconnected converge and keep editing',
+  (adapter, mode) =>
+    runNodeTestFixture(
+      `${__dirname}/divergent-compaction.fixture.mjs`,
+      300_000,
+      `^${adapter}: two writers whose ${mode}-bound `,
+    ),
+  310_000,
+);

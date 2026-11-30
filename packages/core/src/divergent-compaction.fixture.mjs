@@ -33,7 +33,6 @@ import {
   YjsKeychainProvider,
   YjsProvider,
 } from '@peerborne/yjs';
-import { syntheticText } from '../../../verification/fixtures.mjs';
 
 for (const method of ['log', 'info', 'debug', 'warn', 'error'])
   console[method] = () => {};
@@ -47,10 +46,11 @@ const antiEntropy = {
 
 // Each mode makes both replicas snapshot and prune while disconnected.
 const modes = {
-  // Neither side enables compaction; 300 changes reach the depth bound.
-  depth: { edits: 300, config: {} },
-  // Each 400 KB overwrite pushes the retained tree past half a frame.
-  size: { edits: 6, bytes: 400_000, config: {} },
+  // Neither side enables compaction; 270 changes pass the depth bound of 256.
+  depth: { edits: 270, config: {} },
+  // The fourth 400 KB overwrite pushes the retained tree past half a frame.
+  // The values are bytes, a single CRDT value, so the CRDT work stays small.
+  size: { edits: 5, bytes: 400_000, config: {} },
   periodic: {
     edits: 12,
     config: {
@@ -66,7 +66,9 @@ const modes = {
   },
 };
 
-async function until(label, predicate, timeoutMs = 20_000) {
+// Waits poll the condition itself. Their deadlines only bound a failure, so
+// a loaded machine that is slow to converge does not fail.
+async function until(label, predicate, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline)
@@ -257,6 +259,15 @@ const get = (document, key) =>
     ? document.document.getMap('root').get(key)
     : document.document?.[key];
 
+// Incompressible bytes whose first byte names the edit.
+function largeValue(bytes, edit) {
+  const value = new Uint8Array(bytes);
+  for (let offset = 0; offset < bytes; offset += 65_536)
+    crypto.getRandomValues(value.subarray(offset, offset + 65_536));
+  value[0] = edit;
+  return value;
+}
+
 const holds = (document, keys) =>
   Object.entries(keys).every(([key, value]) => get(document, key) === value);
 
@@ -297,6 +308,9 @@ for (const adapter of ['automerge', 'yjs'])
       const config = {
         ...compaction,
         antiEntropy,
+        // A loaded machine can take longer than the 5 s default to answer a
+        // load that carries a merged snapshot of several megabytes.
+        loadQuorumTimeoutMs: 30_000,
         resolveTrustedDocumentWriters: () => writers,
       };
       const a = await join(adapter, { config });
@@ -321,8 +335,8 @@ for (const adapter of ['automerge', 'yjs'])
       const expected = { body: 'v0' };
       for (let i = 0; i < edits; i++) {
         if (bytes !== undefined) {
-          await set(ad, 'large-a', `${i}:${syntheticText(bytes, i)}`);
-          await set(bd, 'large-b', `${i}:${syntheticText(bytes, 100 + i)}`);
+          await set(ad, 'large-a', largeValue(bytes, i));
+          await set(bd, 'large-b', largeValue(bytes, i));
         }
         await set(ad, `a${i}`, i);
         await set(bd, `b${i}`, i);
@@ -336,7 +350,7 @@ for (const adapter of ['automerge', 'yjs'])
 
       await b.online();
       await b.swarm.connect([a.circuit]);
-      const large = (document, key) => get(document, key)?.split(':', 1)[0];
+      const large = (document, key) => get(document, key)?.[0];
       await until(
         'both writers hold every edit',
         () =>
@@ -345,10 +359,10 @@ for (const adapter of ['automerge', 'yjs'])
           (bytes === undefined ||
             [ad, bd].every(
               (document) =>
-                large(document, 'large-a') === `${edits - 1}` &&
-                large(document, 'large-b') === `${edits - 1}`,
+                large(document, 'large-a') === edits - 1 &&
+                large(document, 'large-b') === edits - 1,
             )),
-        90_000,
+        150_000,
       );
       for (const document of [ad, bd]) {
         assert.equal(

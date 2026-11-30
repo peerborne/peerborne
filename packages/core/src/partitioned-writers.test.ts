@@ -1,11 +1,18 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
-test('Yjs and Automerge writers that each crossed the depth bound while partitioned converge and serve a newcomer every edit', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/partitioned-writers.fixture.mjs`],
-    { timeout: 300_000 },
-  );
-}, 310_000);
+test.each([
+  ['yjs', 'two devices of one member'],
+  ['yjs', 'two members'],
+  ['automerge', 'two devices of one member'],
+  ['automerge', 'two members'],
+])(
+  '%s writers that are %s and each crossed the depth bound while partitioned converge and serve a newcomer every edit',
+  (adapter, writers) =>
+    runNodeTestFixture(
+      `${__dirname}/partitioned-writers.fixture.mjs`,
+      300_000,
+      `^${adapter}: ${writers} that `,
+    ),
+  310_000,
+);
