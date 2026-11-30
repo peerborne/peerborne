@@ -10,6 +10,7 @@ on:
       - 'RELEASING.md'
       - 'scripts/publish-release.tests.mjs'
       - 'scripts/release-*.mjs'
+      - 'scripts/prepare-npm-bootstrap*.mjs'
       - 'scripts/prepare-release.mjs'
       - 'scripts/publish-release.mjs'
       - 'scripts/set-version.mjs'
@@ -129,19 +130,8 @@ jobs:
         with:
           name: npm-release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/peerborne-release
-      - name: Authenticate bootstrap publisher
+      - name: Publish and promote with npm Trusted Publishing
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if test -n "$NODE_AUTH_TOKEN"; then
-            npm whoami
-          else
-            echo "Using npm trusted publishing through GitHub Actions OIDC."
-          fi
-      - name: Stage, verify, and promote packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           STAGING_TAG: peerborne-stage-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
