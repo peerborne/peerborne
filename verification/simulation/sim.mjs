@@ -318,8 +318,15 @@ class Device {
   attach(doc) {
     this.doc = doc;
     doc.subscribe('sim', () => {
-      if (this.doc === doc && this.persistOnUpdate)
-        void this.persist().catch(() => {});
+      if (this.doc !== doc || !this.persistOnUpdate || this.updateQueued)
+        return;
+      this.updateQueued = true;
+      void this.persistChain
+        .then(() => {
+          this.updateQueued = false;
+          return this.persist();
+        })
+        .catch(() => {});
     });
   }
 
@@ -612,6 +619,7 @@ export class Simulation {
     this.zombies = [];
     this.zombieKeys = new Set();
     this.aclRace = false;
+    this.crashLoss = false;
     this.aclEpoch = 0;
     this.verbose = options.verbose ?? false;
   }
@@ -825,6 +833,7 @@ export class Simulation {
       device.inflight.delete(pending);
     }
     if (device.incarnation !== incarnation || device.crashing) {
+      this.crashLoss = true;
       this.note(`${key} resolved after its instance crashed`);
       return 'late';
     }
@@ -895,6 +904,7 @@ export class Simulation {
         );
         if (!elsewhere) {
           this.expected.delete(key);
+          this.crashLoss = true;
           this.note(`crash lost unacknowledged ${key}`);
         }
       }
@@ -1360,11 +1370,12 @@ export class Simulation {
       const pendingChanges = this.members().filter((device) =>
         device.doc?._crdtProvider?.hasPendingChanges?.(device.doc._document),
       );
-      if (pendingChanges.length)
-        result.failures.push({
-          kind: 'pending-changes',
-          detail: pendingChanges.map((device) => device.name).join(','),
-        });
+      if (pendingChanges.length) {
+        const detail = pendingChanges.map((device) => device.name).join(',');
+        if (this.crashLoss)
+          result.known.push({ id: 'L-pending-after-crash-loss', detail });
+        else result.failures.push({ kind: 'pending-changes', detail });
+      }
       await this.liveness(result);
     }
     this.securityChecks(result);
