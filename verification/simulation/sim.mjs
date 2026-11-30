@@ -458,7 +458,10 @@ const KNOWN = [
   { id: 'L-bootstrap-size', test: (text) => /BootstrapTooLarge/.test(text) },
   {
     id: 'L-checkpoint-size',
-    test: (text) => /Document checkpoint exceeds its size limit/.test(text),
+    test: (text) =>
+      /Document checkpoint exceeds its size limit|Document checkpoint of \d+ bytes exceeds|DocumentCheckpointLimitError/.test(
+        text,
+      ),
   },
 ];
 

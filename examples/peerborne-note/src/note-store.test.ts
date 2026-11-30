@@ -3,7 +3,7 @@ import { getOrCreateIdentity, identityFingerprint } from './identity-store.js';
 import { createBrowserCheckpointStorage } from '../../shared/browser-checkpoint-store.js';
 
 jest.mock('@peerborne/core', () => ({
-  MAX_DOCUMENT_CHECKPOINT_BYTES: 16 * 1024 * 1024,
+  MAX_DOCUMENT_CHECKPOINT_BYTES: 64 * 1024 * 1024,
 }));
 
 async function removeDatabase(name: string): Promise<void> {

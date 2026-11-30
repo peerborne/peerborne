@@ -13,7 +13,17 @@ import { PeerborneDocument } from './peerborne-document.js';
 import { buildSnapshotSignaturePayload } from './snapshot-signature-payload.js';
 
 jest.mock('it-pipe', () => ({ pipe: jest.fn() }), { virtual: true });
-jest.mock('multiformats', () => ({ CID: class {} }), { virtual: true });
+jest.mock(
+  'multiformats',
+  () => ({
+    CID: class {
+      static parse(value: string) {
+        return { toString: () => value };
+      }
+    },
+  }),
+  { virtual: true },
+);
 jest.mock('@helia/unixfs', () => ({ unixfs: jest.fn() }), { virtual: true });
 jest.mock(
   '@libp2p/gossipsub',

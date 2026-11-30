@@ -57,11 +57,13 @@ import {
   ContentDeleted,
   createDeleteSetFromStructStore,
   decodeSnapshotV2,
+  decodeStateVector,
   decodeUpdateV2,
   Doc,
   encodeSnapshotV2,
   encodeStateAsUpdateV2,
   encodeStateVector,
+  encodeStateVectorFromUpdateV2,
   getState,
   snapshot,
   mergeDeleteSets,
@@ -986,6 +988,19 @@ export class YjsProvider
   }
   getSnapshot(document: Doc): Uint8Array {
     return encodeStateAsUpdateV2(document);
+  }
+  getChangesSinceSnapshot(
+    document: Doc,
+    snapshot: Uint8Array,
+  ): Uint8Array | undefined {
+    const vector = encodeStateVectorFromUpdateV2(snapshot);
+    for (const [client, clock] of decodeStateVector(vector))
+      if (getState(document.store, client) < clock) return undefined;
+    // Integrating edits into an existing document costs many times what
+    // applying them within a full state does, so restore from the full state
+    // unless few changes follow.
+    const changes = encodeStateAsUpdateV2(document, vector);
+    return changes.length <= snapshot.length / 32 ? changes : undefined;
   }
   hasPendingChanges(document: Doc): boolean {
     return (
