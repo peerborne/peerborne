@@ -27,7 +27,7 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
 - **No guaranteed at-least-once delivery.** GossipSub is best-effort. Messages may be dropped, delayed, or duplicated.
 - **Ordinary load is not a key-bootstrap or rotation-recovery protocol.** Load responses are encrypted under the responder's current document key. A recipient that misses its sealed Welcome or a key rotation cannot use a normal load to learn that unknown key, and a load response that would add a key is refused. A broadcast Welcome cannot add a key either once the recipient holds one, so the member needs a fresh invitation or an explicit out-of-band recovery path.
 - **Recovery requires retained local state.** IndexedDB blocks alone do not reopen a closed document; the application must restore a [checkpoint](../storage/#local-checkpoints) before `open()`. Note and the password-manager example test encrypted checkpoints across reload/relaunch. The installed-package Note gate additionally verifies an acknowledged write after forced Chromium termination, both replicas recovering concurrent same-epoch edits after an owned relay outage, and saved-note catch-up when inbound circuit reservations are exhausted. Note no longer waits for an inbound reservation to request history over its relay connection. Recovery remains experimental across browser/OS combinations; the [release evidence](https://github.com/Peerborne/peerborne/blob/main/verification/release/README.md#boundaries) records an earlier Linux/WebKit timeout whose cause remains unconfirmed. This does not establish crash consistency across every interrupted write, device loss or malicious storage rollback.
-- **A writer reopened from an earlier checkpoint relies on its members for its later changes.** Changes and ACL changes it delivered after that checkpoint come back only through catch-up from an online member that holds them. A writer replies with them, and a reader re-serves the writer's own frames byte for byte from at most eight frames and 4 MiB it keeps in memory per document, only under the current document key. A reader that reopened itself, received the change in a load, an invitation or a reply carrying a snapshot, or dropped the frame, cannot return it, and neither can a writer that keeps neither a concurrent branch's delivered history nor its frame; the replicas then stay diverged unless a writer that holds the change carries it in a later edit. A reader does not re-serve another writer's frames, so a change whose author left for good, held only by readers, is not returned to a writer that lost it. A current writer can make every reader that holds one of its frames publish it to the topic again, each at most once every 2 s. See [local checkpoints](../storage/#local-checkpoints).
+- **A writer reopened from an earlier checkpoint relies on its members for its later changes.** Changes and ACL changes it delivered after that checkpoint come back only through catch-up from an online member that holds them. A writer replies with them, and a reader re-serves the writer's own frames byte for byte from at most eight frames and 4 MiB it keeps in memory per document, only under the current document key. A reader that reopened itself, received the change in a load or a reply carrying a snapshot, or dropped the frame, cannot return it, and neither can a writer that keeps neither a concurrent branch's delivered history nor its frame; the replicas then stay diverged unless a writer that holds the change carries it in a later edit. A reader does not re-serve another writer's frames, so a change whose author left for good, held only by readers, is not returned to a writer that lost it. A current writer can make every reader that holds one of its frames publish it to the topic again, each at most once every 2 s. See [local checkpoints](../storage/#local-checkpoints).
 - **Key loss may be unrecoverable.** Signing keys, KEM keys, and document keys are application-managed. Peerborne has no application-facing key backup or recovery service.
 
 ## Storage and persistence
@@ -116,7 +116,17 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
   founder rejects its edits. A checkpoint commitment pin does not help, because
   the last pinned checkpoint predates the acceptance. Without that record, only
   a later key rotation, such as removing another member, excludes the
-  collaborator. Note stores its checkpoint in the callback.
+  collaborator. Note stores its checkpoint in the callback. The founder runs
+  the callback again before it answers the claimant's catch-up if the
+  document changed since its last run, so the claimant never holds a change
+  outside a frame that the stored checkpoint lacks. The catch-up waits up to
+  10 seconds for that run on top of the load request deadline, 5 seconds by
+  default. A rejection or timeout declines the catch-up and fails the
+  claimant's acceptance, which is not retried automatically; the claimant's
+  exact retry from the same process runs the callback again and can complete
+  it until the offer expires. A founder answers a catch-up only from the
+  process that produced the acceptance, and only until 60 seconds after the
+  offer expires.
 - **A failed acceptance holds the collaborator slot until its offer expires.**
   A `beforeAcceptance` rejection or 10-second timeout, a signing failure, or a
   removal that races the acceptance withholds it. The claimant's exact retry
