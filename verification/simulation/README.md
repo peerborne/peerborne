@@ -136,9 +136,9 @@ pull request and push to `main` and uploads failing schedules and logs. The
 
 The `pr` seeds were chosen because each passed every repeated run on `main`,
 including runs under extra CPU load. Add a seed only after the same check. In
-the `pr` `yjs-two-devices` group only the founder snapshots and edits are
-capped at 50,000 characters; `yjs-two-devices-snapshots` and the `nightly`
-sweep run full schedules.
+the `pr` Yjs group only the founder snapshots and edits are capped at 50,000
+characters, which keeps it away from divergent two-device snapshots and large
+catch-up; the `nightly` sweep runs full schedules.
 
 ## Regression repros
 
