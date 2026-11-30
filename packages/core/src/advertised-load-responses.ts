@@ -332,11 +332,10 @@ function requestKey(challenge: string, signature: string): string {
 }
 
 /**
- * Bytes a load response serializing `values` is likely to take: their byte
- * and string lengths, grown by a third for base64, and a fixed allowance for
- * the rest of the message.
+ * The byte and string lengths of `values`, which any serialization of them
+ * takes at least.
  */
-export function estimateLoadResponseBytes(values: readonly unknown[]): number {
+export function loadResponseValueBytes(values: readonly unknown[]): number {
   let bytes = 0;
   const pending: unknown[] = [...values];
   let visited = 0;
@@ -347,5 +346,14 @@ export function estimateLoadResponseBytes(values: readonly unknown[]): number {
     else if (value !== null && typeof value === 'object')
       for (const item of Object.values(value)) pending.push(item);
   }
-  return Math.ceil((bytes * 4) / 3) + 64 * 1024;
+  return bytes;
+}
+
+/**
+ * Bytes a load response serializing values of `valueBytes` byte and string
+ * lengths is likely to take: grown by a third for base64, with a fixed
+ * allowance for the rest of the message.
+ */
+export function estimateLoadResponseBytes(valueBytes: number): number {
+  return Math.ceil((valueBytes * 4) / 3) + 64 * 1024;
 }

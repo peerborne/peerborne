@@ -810,9 +810,9 @@ test('a writer collecting garbage under a stream of advertise requests keeps the
     assert.equal(await document._holdsBlock(cid), false);
 });
 
-test('a writer whose snapshot exceeds what a load response can hash declines an advertisement with the load limit warning', async (t) => {
+test('a writer whose state exceeds twice the load limit declines advertisements and loads with the size warning', async (t) => {
   const { path, writer } = await soleWriter(t, 'yjs');
-  for (let i = 0; i < 15; i++)
+  for (let i = 0; i < 19; i++)
     await set(writer, 'yjs', `large${i}`, syntheticText(1_200_000, i));
   await writer.document.snapshot();
   const warn = console.warn;
@@ -826,23 +826,30 @@ test('a writer whose snapshot exceeds what a load response can hash declines an 
     console.error = error;
   });
 
-  const advertisement = await serve(
-    writer,
+  for (const handler of [
     'handleSecurityAdvertiseRequestData',
-    await loadRequest(
+    'handleSnapshotLoadRequestData',
+    'handleLoadRequestData',
+  ]) {
+    const response = await serve(
       writer,
-      path,
-      writer.identity,
-      createInitialLoadChallenge(),
-    ),
-  );
+      handler,
+      await loadRequest(
+        writer,
+        path,
+        writer.identity,
+        createInitialLoadChallenge(),
+      ),
+    );
+    assert.equal(response, undefined, handler);
+  }
 
-  assert.equal(advertisement, undefined);
-  const size =
-    /carries a (\d+)-byte snapshot, over the 10485760-byte load limit/;
-  const warning = warnings.find((line) => size.test(line));
-  assert.ok(warning, warnings.join('\n'));
-  assert.ok(Number(size.exec(warning)[1]) > 16 * 1024 * 1024);
+  const size = /is (\d+) bytes, over the 10485760-byte load limit/;
+  const sizes = warnings
+    .filter((line) => size.test(line))
+    .map((line) => Number(size.exec(line)[1]));
+  assert.equal(sizes.length, 3, warnings.join('\n'));
+  for (const bytes of sizes) assert.ok(bytes > 20 * 1024 * 1024);
   assert.deepEqual(errors, []);
   assert.equal(writer.document._advertisedLoadResponseCache.size, 0);
 });

@@ -98,6 +98,7 @@ import {
   AdvertisedLoadResponses,
   advertisedLoadResponseBudget,
   estimateLoadResponseBytes,
+  loadResponseValueBytes,
   type AdvertisedLoadResponse,
 } from './advertised-load-responses.js';
 import {
@@ -4696,10 +4697,12 @@ export class PeerborneDocument<
 
   /**
    * The blocks a loader of the captured state may fetch from this replica,
-   * and the bytes its load response is likely to take.
+   * the bytes of state its load response carries, and the bytes it is likely
+   * to take.
    */
   private _loadResponseFootprint(state: LoadResponseState<ChangesType>): {
     cids: string[];
+    bytes: number;
     estimate: number;
   } {
     const entries =
@@ -4711,13 +4714,11 @@ export class PeerborneDocument<
     );
     const boundary = state.snapshot?.lastChangeNodeCID;
     if (boundary !== undefined) cids.push(boundary);
-    return {
-      cids,
-      estimate: estimateLoadResponseBytes([
-        state.snapshot?.state,
-        ...entries.map(({ change }) => change),
-      ]),
-    };
+    const bytes = loadResponseValueBytes([
+      state.snapshot?.state,
+      ...entries.map(({ change }) => change),
+    ]);
+    return { cids, bytes, estimate: estimateLoadResponseBytes(bytes) };
   }
 
   private _advertisedLoadResponses(): AdvertisedLoadResponses {
@@ -4765,19 +4766,20 @@ export class PeerborneDocument<
   /**
    * Capture the state a load response serves between two state transitions,
    * ahead of those still queued, covering with a snapshot first any change
-   * the captured tree cannot serve.
+   * the captured tree cannot serve. Returns nothing, after warning, when that
+   * state alone exceeds the load limit.
    */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
     context: 'load-response-v4' | 'invitation-catch-up-v1',
     onCapture?: (
-      state: LoadResponseState<ChangesType>,
+      footprint: { cids: string[]; estimate: number },
       revision: string | undefined,
     ) => void,
-  ): Promise<CRDTSyncMessage<ChangesType>> {
+  ): Promise<CRDTSyncMessage<ChangesType> | undefined> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    const { state, keychainChanges, unservable } =
+    const { state, keychainChanges, unservable, bytes } =
       await this._runStateMutation(async () => {
         let captured = this._captureLoadResponseState();
         let unservable = 0;
@@ -4787,10 +4789,13 @@ export class PeerborneDocument<
           unservable = await this._unservableChanges(complete, captured);
         }
         if (unservable > 0)
-          return { state: captured, keychainChanges: undefined, unservable };
+          return { state: captured, keychainChanges: undefined, unservable, bytes: 0 };
+        const footprint = this._loadResponseFootprint(captured);
+        if (footprint.bytes > MAX_DOCUMENT_LOAD_RESPONSE_SIZE)
+          return { state: captured, keychainChanges: undefined, unservable, bytes: footprint.bytes };
         const keychainChanges = await this._keychainChangesForVisibility();
-        onCapture?.(captured, this._loadResponseRevision());
-        return { state: captured, keychainChanges, unservable };
+        onCapture?.(footprint, this._loadResponseRevision());
+        return { state: captured, keychainChanges, unservable, bytes: footprint.bytes };
       }, true);
     if (unservable > 0) {
       console.warn(
@@ -4798,6 +4803,7 @@ export class PeerborneDocument<
       );
       throw new Error('Load response names changes it cannot serve');
     }
+    if (!this._loadResponseFits(bytes, ' in document state alone')) return undefined;
     const message = this._syncMessageFrom(context, state.message);
     delete message.signature;
     message.loadChallenge = challenge;
@@ -6846,6 +6852,11 @@ export class PeerborneDocument<
         serializedLoad = advertised.plaintext;
       } else {
         const loadMessage = await this._createLoadResponsePlan(message, context);
+        if (loadMessage === undefined) {
+          if (isSharedProtocolHandlerActive(admission))
+            await writeStream(stream, [] as Iterable<Uint8Array>);
+          return;
+        }
         await beforeResponse?.();
         if (!isSharedProtocolHandlerActive(admission)) return;
 
@@ -6873,7 +6884,11 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt sync message! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
-      this._assertLoadResponseFits(assembled.byteLength);
+      if (!this._loadResponseFits(assembled.byteLength)) {
+        if (isSharedProtocolHandlerActive(admission))
+          await writeStream(stream, [] as Iterable<Uint8Array>);
+        return;
+      }
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted document-load response',
@@ -6950,6 +6965,11 @@ export class PeerborneDocument<
         serialized = advertised.plaintext;
       } else {
         const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
+        if (snapshotMessage === undefined) {
+          if (isSharedProtocolHandlerActive(admission))
+            await writeStream(stream, [] as Iterable<Uint8Array>);
+          return;
+        }
         snapshotMessage.signature =
           await this._signAsWriterUnconditional(snapshotMessage);
         serialized =
@@ -6970,7 +6990,11 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt snapshot response! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
-      this._assertLoadResponseFits(assembled.byteLength);
+      if (!this._loadResponseFits(assembled.byteLength)) {
+        if (isSharedProtocolHandlerActive(admission))
+          await writeStream(stream, [] as Iterable<Uint8Array>);
+        return;
+      }
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted snapshot-load response',
@@ -7074,14 +7098,17 @@ export class PeerborneDocument<
         const responsePlan = await this._createLoadResponsePlan(
           message,
           'load-response-v4',
-          (state, captured) => {
-            const { cids, estimate } = this._loadResponseFootprint(state);
+          ({ cids, estimate }, captured) => {
             if (preparation?.capture(cids, estimate) === true)
               revision = captured;
           },
         );
-        const snapshotBytes = this._loadResponseSnapshotBytes(responsePlan);
-        if (!this._loadResponseSnapshotFits(snapshotBytes)) {
+        const snapshotBytes =
+          responsePlan && this._loadResponseSnapshotBytes(responsePlan);
+        if (
+          responsePlan === undefined ||
+          !this._loadResponseSnapshotFits(snapshotBytes)
+        ) {
           await writeStream(stream, [] as Iterable<Uint8Array>);
           return;
         }
@@ -7196,13 +7223,16 @@ export class PeerborneDocument<
     return false;
   }
 
-  /** Refuse, before sending, a load response over the load limit. */
-  private _assertLoadResponseFits(byteLength: number): void {
-    if (byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE) return;
+  /**
+   * Whether a load response of `byteLength` bytes fits the load limit. One
+   * that does not is refused with a warning, which `measured` qualifies.
+   */
+  private _loadResponseFits(byteLength: number, measured = ''): boolean {
+    if (byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE) return true;
     console.warn(
-      `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
+      `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit${measured}; peers cannot load the document from this replica`,
     );
-    throw new RangeError('Load response exceeds the load limit');
+    return false;
   }
 
   private _buildSnapshotSignPayload(

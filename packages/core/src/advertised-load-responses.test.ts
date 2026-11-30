@@ -8,6 +8,7 @@ import {
   MAX_ADVERTISED_LOAD_RESPONSES_PER_SIGNER,
   advertisedLoadResponseBudget,
   estimateLoadResponseBytes,
+  loadResponseValueBytes,
 } from './advertised-load-responses.js';
 
 const challenge = (index: number) => index.toString(16).padStart(64, '0');
@@ -266,11 +267,9 @@ describe('advertised load responses', () => {
   });
 
   test('estimate the bytes a response serializing binary state takes', () => {
-    expect(estimateLoadResponseBytes([new Uint8Array(3_000), [new Uint8Array(600)]])).toBe(
-      4_800 + 64 * 1024,
-    );
-    expect(estimateLoadResponseBytes([undefined, 'abc', { a: new Uint16Array(3) }])).toBe(
-      12 + 64 * 1024,
-    );
+    expect(loadResponseValueBytes([new Uint8Array(3_000), [new Uint8Array(600)]])).toBe(3_600);
+    expect(loadResponseValueBytes([undefined, 'abc', { a: new Uint16Array(3) }])).toBe(9);
+    expect(estimateLoadResponseBytes(3_600)).toBe(4_800 + 64 * 1024);
+    expect(estimateLoadResponseBytes(9)).toBe(12 + 64 * 1024);
   });
 });

@@ -56,8 +56,8 @@ export interface AntiEntropyConfig {
   /**
    * Minimum delay between this document's loads. It doubles after each load
    * that leaves the gap open, up to 64 times, and is reset only by a repair.
-   * After a gap's third load without corroboration it is 64 times.
-   * Default: 60 000 ms.
+   * After the third load of a gap that a responder answered without
+   * corroboration it is 64 times. Default: 60 000 ms.
    */
   loadIntervalMs: number;
 }
@@ -381,7 +381,7 @@ const MAX_ADVERTISEMENT_CHECKS = 4;
 const ADVERTISEMENT_CHECK_REFILL_MS = 2_000;
 // This many equivalent advertisements substitute for local evidence.
 const CORROBORATING_MEMBERS = 2;
-// Uncorroborated loads per gap before the next waits the longest backoff.
+// Answered uncorroborated loads per gap before the next waits the longest backoff.
 const MAX_LOCAL_GAP_LOADS = 3;
 const MEMBER_PEER_TTL_MS = 60 * 60 * 1000;
 const UNRESOLVED_CHANGE_TTL_MS = 60 * 60 * 1000;
@@ -410,12 +410,15 @@ interface Advertisement {
   readonly soleWriter?: SoleWriterAdvertisement;
   /** Signed by this replica's own key, which is never penalized. */
   readonly own: boolean;
+  /** A load from its peer reached no responder, so its expiry is not penalized. */
+  readonly unreached: boolean;
 }
 
 // Load failures that show a responder served state it could not back: a
 // response that contradicted its advertisement or named blocks it could not
-// serve, or authorities that disagree. A failure to reach a responder, a
-// timeout or a local conflict blames nobody and only backs off.
+// serve, or authorities that disagree. A load that reached no responder, a
+// failure to reach one, a timeout or a local conflict blames nobody and only
+// backs off.
 const BLAMED_LOAD_FAILURES: ReadonlySet<LoadQuorumFailedReason> = new Set<
   LoadQuorumFailedReason
 >([
@@ -440,6 +443,8 @@ interface LoadNoticeRecord {
   readonly soleWriter?: SoleWriterAdvertisement;
   /** Signed by this replica's own key, which is never penalized. */
   readonly own: boolean;
+  /** A load from its peer reached no responder, so its expiry is not penalized. */
+  readonly unreached: boolean;
 }
 
 function holds(notice: LoadNoticeRecord): boolean {
@@ -485,12 +490,14 @@ function remember<V>(
  * load notice counts as that writer advertising state this replica lacks
  * until the replica holds it; notices from two writers corroborate each
  * other, and a head advertisement never retracts a notice. After three
- * loads without corroboration, a gap that stays open waits the longest load
- * backoff between loads. A load that leaves an advertised head or a change
- * unknown penalizes that member, or remembers that change as unresolvable, and
- * closes that part of the gap as abandoned rather than repaired. A load that
- * failed only to reach a responder or in time blames no member and backs off;
- * this replica's own key is never penalized.
+ * loads that a responder answered without corroboration, a gap that stays
+ * open waits the longest load backoff between loads. A load that leaves an
+ * advertised head or a change unknown penalizes that member, or remembers that
+ * change as unresolvable, and closes that part of the gap as abandoned rather
+ * than repaired. A load that reached no responder, or failed only to reach
+ * one or in time, blames no member, leaves unfetched changes open and only
+ * doubles the backoff; an advertisement or notice from the peer it tried then
+ * expires without a penalty. This replica's own key is never penalized.
  */
 export class AntiEntropy {
   private closed = false;
@@ -705,6 +712,7 @@ export class AntiEntropy {
         soleWriter:
           writer && soleWriter ? { ...soleWriter, member, peer } : undefined,
         own,
+        unreached: false,
       },
       MAX_ADVERTISERS,
     );
@@ -737,9 +745,9 @@ export class AntiEntropy {
    * A verified load notice from writer `member`, published by `peer`, shows
    * that this replica lacks some of that writer's state until `held()` is
    * true. It replaces the member's earlier notice but keeps when that one
-   * was first recorded, so a notice that stays unresolved expires. `own`
-   * marks a notice signed by this replica's own key, which expires and
-   * fails to load without a penalty.
+   * was first recorded, so a notice that stays unresolved expires, and
+   * whether a load reached no responder. `own` marks a notice signed by this
+   * replica's own key, which expires and fails to load without a penalty.
    */
   loadNotice(
     member: string,
@@ -751,12 +759,14 @@ export class AntiEntropy {
     >,
     own = false,
   ): void {
+    const previous = this.noticed.get(member);
     const notice: LoadNoticeRecord = {
       peer,
-      at: this.noticed.get(member)?.at ?? this.clock.now(),
+      at: previous?.at ?? this.clock.now(),
       held,
       soleWriter: soleWriter ? { ...soleWriter, member, peer } : undefined,
       own,
+      unreached: previous?.unreached === true,
     };
     if (this.closed || holds(notice)) return;
     remember(this.noticed, member, notice, MAX_ADVERTISERS);
@@ -803,13 +813,17 @@ export class AntiEntropy {
     this.arm();
   }
 
-  /** The application sent a request itself. */
+  /**
+   * The application sent a request itself. It counts as the request after
+   * which an open gap's load is due.
+   */
   manualRequest(): void {
     if (this.closed) return;
     const now = this.clock.now();
     this.acknowledgmentAt = undefined;
     this.lastRequestAt = now;
     this.periodicAt = now + this.jitteredInterval();
+    if (this.gapSince !== undefined) this.gapRequestAt ??= now;
     this.arm();
   }
 
@@ -870,14 +884,19 @@ export class AntiEntropy {
   /** Drop resolved and expired signals. Returns whether a gap remains open. */
   private refreshGap(): boolean {
     const now = this.clock.now();
-    for (const [member, { head, at }] of this.advertised) {
+    for (const [member, { head, at, unreached }] of this.advertised) {
       if (this.host.isKnown(head)) this.advertised.delete(member);
-      else if (now - at >= this.advertisementTtl()) this.penalize(member, now);
+      else if (now - at >= this.advertisementTtl()) {
+        if (unreached) {
+          this.advertised.delete(member);
+          this.gapAbandoned = true;
+        } else this.penalize(member, now);
+      }
     }
     for (const [member, notice] of this.noticed) {
       if (holds(notice)) this.noticed.delete(member);
       else if (now - notice.at >= this.advertisementTtl())
-        this.dropNotice(member, notice, now);
+        this.dropNotice(member, notice, now, notice.own || notice.unreached);
     }
     for (const cid of this.missing)
       if (this.host.isKnown(cid)) this.missing.delete(cid);
@@ -1109,7 +1128,6 @@ export class AntiEntropy {
       this.loadNotBefore = now + 1_000 + this.clock.random() * 2_000;
       return;
     }
-    if (corroborated === undefined) this.localGapLoads++;
     const loading = new AbortController();
     this.loading = loading;
     this.phase = 'loading';
@@ -1118,7 +1136,7 @@ export class AntiEntropy {
       CATCH_UP_LOAD_DEADLINE_MS,
     );
     let outcome: AntiEntropyLoadOutcome;
-    let blamed = true;
+    let blamed = false;
     try {
       outcome = (await untilAborted(
         this.host.load(peer, loading.signal, soleWriter),
@@ -1138,12 +1156,15 @@ export class AntiEntropy {
     if (this.closed) return;
     const at = this.clock.now();
     this.loads++;
-    const penalized = blamed && this.penalizeUnresolved(at, peer);
-    const unresolved = this.abandonMissing(at) || penalized;
+    const answered = outcome === 'loaded' || blamed;
+    if (!answered) this.markUnreached(peer);
+    else if (corroborated === undefined) this.localGapLoads++;
+    const penalized = answered && this.penalizeUnresolved(at, peer);
+    const unresolved = (answered && this.abandonMissing(at)) || penalized;
     const open = this.refreshGap();
     if (open || unresolved || outcome !== 'loaded')
       this.loadBackoff =
-        this.localGapLoads >= MAX_LOCAL_GAP_LOADS
+        answered && this.localGapLoads >= MAX_LOCAL_GAP_LOADS
           ? MAX_LOAD_BACKOFF
           : Math.min(this.loadBackoff * 2, MAX_LOAD_BACKOFF);
     this.loadNotBefore = at + this.config.loadIntervalMs * this.loadBackoff;
@@ -1163,8 +1184,8 @@ export class AntiEntropy {
   /**
    * Members whose advertised head a load did not reveal are penalized, and
    * so is the writer whose noticed state a load from its own `peer` did not
-   * reveal, after a load that returned state or none, or whose response
-   * failed verification. Other writers' notices stay open until they expire.
+   * reveal, after a load that returned state or whose response failed
+   * verification. Other writers' notices stay open until they expire.
    */
   private penalizeUnresolved(now: number, peer: string | undefined): boolean {
     let penalized = false;
@@ -1181,13 +1202,28 @@ export class AntiEntropy {
     return penalized;
   }
 
-  /** Close an unresolved notice, penalizing its writer unless it is our own key. */
+  /**
+   * Advertisements and notices from `peer`, which a load reached no responder
+   * through, expire without a penalty.
+   */
+  private markUnreached(peer: string | undefined): void {
+    if (peer === undefined) return;
+    for (const [member, advertisement] of this.advertised)
+      if (advertisement.peer === peer)
+        this.advertised.set(member, { ...advertisement, unreached: true });
+    for (const [member, notice] of this.noticed)
+      if (notice.peer === peer)
+        this.noticed.set(member, { ...notice, unreached: true });
+  }
+
+  /** Close an unresolved notice, penalizing its writer unless `excused`. */
   private dropNotice(
     member: string,
     notice: LoadNoticeRecord,
     now: number,
+    excused = notice.own,
   ): void {
-    if (!notice.own) {
+    if (!excused) {
       this.penalize(member, now);
       return;
     }

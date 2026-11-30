@@ -363,7 +363,9 @@ topic, so one request repairs every replica that is behind in the same way.
   advertisement replaces its older one, and a verified request naming a head
   the replica holds retracts it. An expired or unresolved advertisement
   closes as `abandoned`, not `repaired`, and the member's advertisements are
-  then ignored for 5 minutes, doubling to 2 hours.
+  then ignored for 5 minutes, doubling to 2 hours. An advertisement expires
+  without that penalty when a catch-up load from its peer reached no
+  responder or failed only on transport or its deadline.
 - A periodic request is postponed once when another member asks with the same
   head, since writers' replies reach every subscriber.
 - All documents of one Peerborne instance share a request bucket of 16,
@@ -466,17 +468,20 @@ writers lead to a quorum load that fails while their load responses differ,
 as they do when each writer signed its own snapshot, so such a replica can
 stay behind until the writers converge. All paths require
 `resolveLoadSecurityCommitments`. Readers cannot sign load responses.
-A load that returns, or whose responses fail verification, while leaving an
-advertised head unknown penalizes its advertisers, never the replica's own
-key. Under the same conditions, a load from a writer's peer that leaves that
-writer's noticed state unheld penalizes that writer, and an unfetched change
-the load does not reveal is not escalated again for an hour. A load that fails
-only on transport or its deadline, such as a probe that times out against a
-writer slowed by load, penalizes nobody and retries after the delay.
+A load that returns state, or whose responses fail verification, while
+leaving an advertised head unknown penalizes its advertisers, never the
+replica's own key. Under the same conditions, a load from a writer's peer that
+leaves that writer's noticed state unheld penalizes that writer, and an
+unfetched change the load does not reveal is not escalated again for an hour.
+A load that reaches no responder, as during a partition, or fails only on
+transport or its deadline, such as a probe that times out against a writer
+slowed by load, penalizes nobody, leaves unfetched changes open and retries
+after the delay, and the advertisement or notice of the peer it tried then
+expires without a penalty.
 Each load that leaves anything unresolved doubles the delay before the next,
 from 60 s (`loadIntervalMs`) up to 64 minutes. After the third load of a gap
-without two advertising members, a gap that stays open waits the full
-64 minutes between loads. Only a repair resets the delay.
+that a responder answered without two advertising members, a gap that stays
+open waits the full 64 minutes between loads. Only a repair resets the delay.
 Closing the document aborts a load in progress.
 
 A writer that adopts another writer's pruned tree, under a snapshot it never
@@ -499,9 +504,12 @@ than the 5 s deadline does not delay it past the frame being applied; see
 
 A load response carries the snapshot and the retained tree in one encrypted
 response of at most 10 MiB. A responder whose response would be larger logs a
-warning that names its size and the limit and sends nothing. A quorum-bound
-loader logs that a responder that advertised the document sent an empty
-response. That replica cannot serve the document by load; see
+warning that names its size and the limit and sends nothing. It checks the
+state the response carries before building it, so it also declines the
+quorum probe when that state alone exceeds the limit, and the load fails for
+lack of responses; otherwise a quorum-bound loader logs that a responder that
+advertised the document sent an empty response. That replica cannot serve the
+document by load; see
 [limitations](../limitations/#networking-and-availability).
 
 ### Configuration and status
@@ -519,7 +527,8 @@ Events are `gap`, `request`, `load`, `repaired` and `abandoned`. Catch-up runs o
 signed documents on a node with a libp2p identity; coordinated documents
 request their [controller checkpoint on the document topic](https://github.com/Peerborne/peerborne/blob/main/docs/coordinated-document-security.md#automatic-catch-up-on-the-document-topic).
 `requestSync()` still sends a request at once, within its 2 s rate limit, and
-restarts the periodic delay.
+restarts the periodic delay. While a gap is open, it counts as the request
+that the gap's load follows.
 
 ## Resume a saved document
 
