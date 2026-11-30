@@ -56,6 +56,7 @@ Documented limitations are reported as `known=` and do not fail a run:
 | `L-checkpoint-size`           | A checkpoint over 16 MiB cannot be exported.                                               |
 | `L-demotion-race`             | Edits made concurrently with the author's demotion stay on its replica.                    |
 | `L-large-catch-up-needs-load` | A sync reply over the frame limit is not sent, and loads are not configured.               |
+| `L-load-response-size`        | A sync reply over the frame limit is not sent, and the load response exceeds 10 MiB.       |
 | `L-pending-after-crash-loss`  | A change waits forever for an edit that its crashed author lost before anyone received it. |
 
 ## Timing

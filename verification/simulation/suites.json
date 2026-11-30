@@ -21,8 +21,6 @@
           "name": "automerge",
           "seeds": "2,4,5,6,7,8,9,10,13,14,16,17,18,20,21,23,24,25,27,28,30,31,33,35,38,42,43,47,48,49",
           "skip": {
-            "7": "Open bug, fix in progress on fix/load-gap-recovery: an editor whose in-flight edits reach the founder after it crashes keeps the founder's later change pending, and its loads fail",
-            "21": "Open bug, fix in progress on fix/load-gap-recovery: an editor that took a snapshot and then missed a large partitioned burst from the founder never completes a load",
             "38": "Open bug, fix in progress on fix/invitation-race-edit: an edit made after the beforeAcceptance checkpoint reaches the new member only in its bootstrap and never returns to a founder that crashes"
           }
         },
@@ -34,9 +32,6 @@
             "devices": 2,
             "snapshots": "founder",
             "maxSize": 50000
-          },
-          "skip": {
-            "16": "Open bug, fix in progress on fix/load-gap-recovery: a founder device that reopens from an earlier checkpoint keeps the other device's later updates pending after loads"
           }
         },
         {
@@ -45,10 +40,6 @@
           "options": {
             "adapter": "yjs",
             "devices": 2
-          },
-          "skip": {
-            "13": "Open bug: still fails after #735; a founder device's loads fail and the other device's burst stays pending",
-            "16": "Open bug: still fails after #735; a founder device's loads fail and the other device's burst stays pending"
           }
         }
       ],

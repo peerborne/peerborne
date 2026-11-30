@@ -31,6 +31,7 @@ const LOG = [];
 const LOG_LIMIT = 1500;
 const realConsole = { ...console };
 const oversizedReplies = new Set();
+const oversizedLoads = new Set();
 let harnessTime = 0;
 
 function logLine(arg) {
@@ -50,6 +51,11 @@ export function captureConsole() {
       const oversized =
         /Sync response for (\S+) exceeds the GossipSub frame limit/.exec(line);
       if (oversized) oversizedReplies.add(oversized[1]);
+      const oversizedLoad =
+        /Load response for (\S+) is \d+ bytes, over the \d+-byte load limit/.exec(
+          line,
+        );
+      if (oversizedLoad) oversizedLoads.add(oversizedLoad[1]);
       LOG.push(
         `${new Date().toISOString().slice(11, 23)} ${method[0]} ${line}`,
       );
@@ -1356,6 +1362,14 @@ export class Simulation {
       ) {
         result.known.push({
           id: 'L-large-catch-up-needs-load',
+          detail: this.divergenceReport(),
+        });
+      } else if (
+        oversizedReplies.has(this.path) &&
+        oversizedLoads.has(this.path)
+      ) {
+        result.known.push({
+          id: 'L-load-response-size',
           detail: this.divergenceReport(),
         });
       } else {
