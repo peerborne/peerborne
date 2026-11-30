@@ -5928,7 +5928,7 @@ export class PeerborneDocument<
     return Math.max(1, kept);
   }
 
-  /** Size-bound compaction before a change is published again; true if it ran. */
+  /** Size-bound compaction before a change is retried; true if it ran. */
   private async _compactRetainedTree(): Promise<boolean> {
     if (this._snapshotUnsupported || this._compactionInProgress) return false;
     this._compactionInProgress = true;
