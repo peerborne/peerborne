@@ -2013,7 +2013,7 @@ describe('document load response boundaries', () => {
           }
           if (snapshotApplied) {
             document._latestSnapshot = appliedMessage.snapshot;
-            document._latestSnapshotSource = appliedMessage.snapshot;
+            document._appliedSnapshotSource = appliedMessage.snapshot;
           }
           return true;
         },
@@ -2120,7 +2120,7 @@ describe('document load response boundaries', () => {
             document._hashes.add(cid);
           }
           document._latestSnapshot = appliedMessage.snapshot;
-          document._latestSnapshotSource = appliedMessage.snapshot;
+          document._appliedSnapshotSource = appliedMessage.snapshot;
           return true;
         },
       );
@@ -4631,7 +4631,13 @@ describe('document load response boundaries', () => {
       const pruneChanges = jest.fn(() => new Set(['pruned']));
       const gcPrunedBlocks = jest.fn(async () => undefined);
       const dispatch = jest.fn();
-      const previousSnapshot = { state: 'previous' };
+      const previousSnapshot = {
+        state: 'previous',
+        lastChangeNodeCID: 'PREVIOUS',
+        compactedCount: 1,
+        signature: new Uint8Array([1]),
+        timestamp: 1,
+      };
       const lastSyncMessage = {
         changeId: 'HEAD',
         changes: { kind: crdtDocumentChangeNode },
@@ -4665,7 +4671,7 @@ describe('document load response boundaries', () => {
         _changesSerializer: { serializeChanges: () => new Uint8Array([1]) },
         _encoder: new TextEncoder(),
         _latestSnapshot: previousSnapshot,
-        _latestSnapshotSource: 'peer',
+        _appliedSnapshotSource: 'peer',
         _lastSyncMessage: lastSyncMessage,
         _pruneChanges: pruneChanges,
         _gcPrunedBlocks: gcPrunedBlocks,
@@ -4694,7 +4700,7 @@ describe('document load response boundaries', () => {
       expect(check).toHaveBeenCalledTimes(lateCall === 0 ? 1 : 2);
       expect(sign).toHaveBeenCalledTimes(lateCall === 2 ? 1 : 0);
       expect(document._latestSnapshot).toBe(previousSnapshot);
-      expect(document._latestSnapshotSource).toBe('peer');
+      expect(document._appliedSnapshotSource).toBe('peer');
       expect(document._changesSinceSnapshot).toBe(3);
       expect(document._lastSyncMessage).toBe(lastSyncMessage);
       expect(document._compactionInProgress).toBe(false);

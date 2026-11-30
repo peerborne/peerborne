@@ -28,17 +28,26 @@ export interface CRDTSnapshotNode<ChangesType> {
   lastChangeNodeCID: string;
 
   /**
-   * Number of change nodes compacted into this snapshot.
-   * Used to compare snapshots -- higher count means more compaction.
+   * Number of change nodes compacted into this snapshot. A replica that
+   * cannot merge snapshots prefers the higher count among snapshots that do
+   * not include one another.
    */
   compactedCount: number;
 
   /**
-   * Signature of the snapshot creator.
-   * Signs a versioned binary payload: [version(1B), timestamp(8B uint64),
-   * compactedCount(4B uint32), cidLen(4B uint32), lastChangeNodeCID(cidLen B),
-   * stateLen(4B uint32), stateBytes(stateLen B)]. All integers are big-endian.
-   * Verified by trying every authorized writer key.
+   * Identities of earlier snapshots whose state this snapshot includes,
+   * newest first: the snapshot its creator held, the snapshots it merged, and
+   * those they included, at most 32. An identity is the hex SHA-256 of a
+   * snapshot's signature payload. A replica replaces its snapshot only with
+   * one that lists it; otherwise it applies the other state too and, as a
+   * writer, snapshots the merged state. Absent means none.
+   */
+  includes?: readonly string[];
+
+  /**
+   * Signature of the snapshot creator over the payload that
+   * `buildSnapshotSignaturePayload()` builds from the document path and the
+   * other fields. Verified by trying every authorized writer key.
    */
   signature: Uint8Array;
 

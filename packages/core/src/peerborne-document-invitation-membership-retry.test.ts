@@ -421,7 +421,7 @@ describe('invitation bootstrap after founder history compaction', () => {
       ).resolves.toBe(true);
       expect(warn).not.toHaveBeenCalled();
       expect(applySnapshot).toHaveBeenCalledTimes(1);
-      expect(recipient._isLatestSnapshotFrom(bootstrap)).toBe(true);
+      expect(recipient._holdsSnapshotFrom(bootstrap)).toBe(true);
       expect([...writers.members]).toEqual(['founder']);
     } finally {
       log.mockRestore();
