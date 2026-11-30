@@ -4381,16 +4381,16 @@ export class PeerborneDocument<
   ): Promise<CRDTSyncMessage<ChangesType>> {
     const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
     const complete = context === 'invitation-catch-up-v1';
-    if ((await this._unservableChanges(complete)) > 0) {
-      const unservable = await this._runStateMutation(() =>
-        this._coverUnservableChangesUnlocked(complete),
+    if ((await this._unservableChanges(true)) > 0)
+      await this._runStateMutation(() =>
+        this._coverUnservableChangesUnlocked(true),
       );
-      if (unservable > 0) {
-        console.warn(
-          `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
-        );
-        throw new Error('Load response names changes it cannot serve');
-      }
+    const unservable = await this._unservableChanges(complete);
+    if (unservable > 0) {
+      console.warn(
+        `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
+      );
+      throw new Error('Load response names changes it cannot serve');
     }
     const message = this._createSyncMessage(context);
     delete message.signature;
@@ -6367,6 +6367,7 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt sync message! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
+      this._reportOversizedLoadResponse(assembled.byteLength);
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted document-load response',
@@ -6457,6 +6458,7 @@ export class PeerborneDocument<
         throw new Error(`Failed to encrypt snapshot response! Nonce cannot be empty`);
       }
       const assembled = concatBytes([documentKeyID, nonce, data]);
+      this._reportOversizedLoadResponse(assembled.byteLength);
       assertSharedProtocolRequestSize(
         assembled.byteLength,
         'Encrypted snapshot-load response',
@@ -6602,6 +6604,13 @@ export class PeerborneDocument<
         // The shared handler owns final stream teardown.
       }
     }
+  }
+
+  private _reportOversizedLoadResponse(byteLength: number): void {
+    if (byteLength > MAX_DOCUMENT_LOAD_RESPONSE_SIZE)
+      console.warn(
+        `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
+      );
   }
 
   private _buildSnapshotSignPayload(
@@ -7506,19 +7515,39 @@ export class PeerborneDocument<
               : new Set([this._latestSnapshot.lastChangeNodeCID]);
           const knownBeforeSync = await knownLoadCids();
           if (knownBeforeSync === undefined) return false;
-          const expectedCids = collectInvitationCidsToInstall(
-            message.changeId,
-            message.changes,
-            provenSnapshotBoundariesBeforeSync,
-            knownBeforeSync,
-          );
-
-          stripInlineChanges(message.changes);
           const preLoadWriterCount = (
             await retryLoadACLConflict(() => this._writers.users(), signal)
           ).length;
           const requiresServedSnapshot =
             preLoadWriterCount === 0 && message.snapshot !== undefined;
+          // Once a writer set exists, the agreed snapshot covers its boundary
+          // and everything beneath it, which the merge then skips, so only
+          // the changes above it are fetched and installed.
+          const servedBoundary =
+            preLoadWriterCount > 0
+              ? message.snapshot?.lastChangeNodeCID
+              : undefined;
+          const cidsToInstall = (stopBelow: ReadonlySet<string>) =>
+            collectInvitationCidsToInstall(
+              message.changeId,
+              message.changes,
+              stopBelow,
+              knownBeforeSync,
+            );
+          const treeCids = cidsToInstall(provenSnapshotBoundariesBeforeSync);
+          const expectedCids =
+            servedBoundary === undefined
+              ? treeCids
+              : cidsToInstall(
+                  new Set([
+                    ...provenSnapshotBoundariesBeforeSync,
+                    servedBoundary,
+                  ]),
+                ).filter((cid) => cid !== servedBoundary);
+          const reliesOnServedSnapshot =
+            expectedCids.length < treeCids.length;
+
+          stripInlineChanges(message.changes);
           if (requiresServedSnapshot) {
             changeFetchOptions = {
               ...changeFetchOptions,
@@ -7677,15 +7706,18 @@ export class PeerborneDocument<
                 `not retrieve the missing blocks.`,
             );
           }
-          if (requiresServedSnapshot && !this._holdsSnapshotFrom(message)) {
+          if (
+            (requiresServedSnapshot || reliesOnServedSnapshot) &&
+            !this._holdsSnapshotFrom(message)
+          ) {
             console.warn(
-              `[${this.documentPath}] Quorum-bound first load did not apply ` +
+              `[${this.documentPath}] Quorum-bound load did not apply ` +
                 `its agreed snapshot. Recording peer as bind-failed so the ` +
                 `loader does not report a partial document.`,
             );
             throw new _QuorumBindCheckFailedError(
               '(snapshot-not-applied)',
-              `Quorum-bound first load did not apply its agreed snapshot; ` +
+              `Quorum-bound load did not apply its agreed snapshot; ` +
                 `the served change tail alone can omit pruned history.`,
             );
           }
@@ -8155,6 +8187,7 @@ export class PeerborneDocument<
     preferredPeer?: PeerId | string,
     signal?: AbortSignal,
     soleWriter?: SoleWriterAdvertisement,
+    catchUp = false,
   ): Promise<boolean> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
@@ -8171,6 +8204,9 @@ export class PeerborneDocument<
     this._beekemForkGuard?.assertAcceptsWork();
     const session = await this._captureLoadSession();
     throwIfLoadAborted(signal);
+    let trustedAuthorities = session.authorities.map(
+      ({ authorityId }) => authorityId,
+    );
     if (soleWriter) {
       const local = await requireSerializePublicKey(
         this._authProvider,
@@ -8189,6 +8225,18 @@ export class PeerborneDocument<
         !this._canLoadFromSoleWriter(soleWriter)
       )
         return false;
+      trustedAuthorities = [soleWriter.member];
+    } else if (catchUp && !session.bootstrap) {
+      // No quorum this replica could reach excludes its only other writer,
+      // since its own devices are the remaining voters.
+      const local = await requireSerializePublicKey(
+        this._authProvider,
+        'Initial load',
+      )(this._userPublicKey);
+      throwIfLoadAborted(signal);
+      const others = trustedAuthorities.filter((id) => id !== local);
+      if (others.length === 1 && others.length < trustedAuthorities.length)
+        trustedAuthorities = others;
     }
 
     const orderedPeers = [...shuffledPeers];
@@ -8244,9 +8292,7 @@ export class PeerborneDocument<
         );
       },
       documentPath: this.documentPath,
-      trustedAuthorities: soleWriter
-        ? [soleWriter.member]
-        : session.authorities.map(({ authorityId }) => authorityId),
+      trustedAuthorities,
       config: {
         enabled: this.swarm.config?.loadQuorumEnabled ?? true,
         k: this.swarm.config?.loadQuorumK ?? DEFAULT_LOAD_QUORUM_K,
@@ -8520,9 +8566,7 @@ export class PeerborneDocument<
             ),
         canLoadFromSoleWriter: (writer) => this._canLoadFromSoleWriter(writer),
         load: (peer, signal, soleWriter) =>
-          soleWriter === undefined
-            ? this.load(peer, signal)
-            : this._loadAuthenticated(peer, signal, soleWriter),
+          this._loadAuthenticated(peer, signal, soleWriter, true),
       },
       antiEntropyBudgetFor(this.swarm),
       (event) => this._emitAntiEntropy(antiEntropy, event),
@@ -11332,10 +11376,12 @@ export class PeerborneDocument<
         // it and all ancestor nodes. This prevents re-applying pre-snapshot
         // changes (which the snapshot already covers) and avoids inflating
         // _documentChangeCount / _changesSinceSnapshot.
-        const previouslyCovered = replace ? undefined : this._snapshotCovered;
+        const previouslyCovered =
+          replace && !supersedes ? undefined : this._snapshotCovered;
         this._snapshotCovered = previouslyCovered;
         if (incoming.lastChangeNodeCID) {
           this._hashes.add(incoming.lastChangeNodeCID);
+          this._waiting?.entries.delete(incoming.lastChangeNodeCID);
           const covered = collectCoveredBySnapshot(
             message.changeId,
             changeTreePreflight?.changes,
@@ -11400,9 +11446,10 @@ export class PeerborneDocument<
       await applyIncomingSnapshot(message.snapshot);
       assertStillActive();
     }
-    // Changes applied before the snapshot can depend on its history.
+    // Waiting changes, whichever message delivered them, can depend on the
+    // snapshot's history.
     const integratedBySnapshot: string[] = [];
-    if (appliedSnapshot && (snapshotAfterChanges || !changeTreePreflight)) {
+    if (appliedSnapshot) {
       integratedBySnapshot.push(...this._recordIntegratedWaitingChanges());
       if (changeTreePreflight) {
         integratedBySnapshot.push(

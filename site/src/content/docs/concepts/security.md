@@ -460,18 +460,23 @@ Automatic catch-up applies the same rule to a replica that is itself a writer
 and whose verified writer ACL holds exactly one other writer, such as a
 founder and its one collaborator. The replica's own devices are the only
 other voters, so any quorum it could reach includes that writer's vote and
-loads that writer's state. The trigger is a fresh sync request that the other
-writer signed and published from the PeerId it names, advertising a head the
-replica lacks; see [large catch-up](../networking/#large-catch-up). The load
-queries only that PeerId and accepts one valid response signed by that writer.
-Before it probes,
-the replica rechecks that its writer ACL has not changed since it verified the
+loads that writer's state. Two triggers use this rule; see
+[large catch-up](../networking/#large-catch-up). The first is a fresh sync
+request that the other writer signed and published from the PeerId it names,
+advertising a head the replica lacks. Its load queries only that PeerId and
+accepts one valid response signed by that writer. Before it probes, the
+replica rechecks that its writer ACL has not changed since it verified the
 request, that no writer change is in progress, that the request is still
 within its 60 s freshness window, that this is not a first load, and that the
-ACL holds only that writer and the replica's own key. Challenge, tuple,
-responder, signature, frontier, manifest and snapshot checks still apply.
-Adding a third writer, or removing one, changes the ACL and invalidates the
-advertisement, so a load beside two or more other writers keeps the quorum.
+ACL holds only that writer and the replica's own key. The second is local
+evidence of a gap, pending CRDT state or an unfetched change, which only a
+writer's signed frame can create. Its load captures the writer ACL, is not a
+first load, accepts one valid response signed by the only writer besides the
+replica's own key from any connected peer it probes, and fails if the ACL
+changes before the response applies. Challenge, tuple, responder, signature,
+frontier, manifest and snapshot checks still apply to both. Adding a third
+writer, or removing one, changes the ACL and invalidates the advertisement, so
+a load beside two or more other writers keeps the quorum.
 A reader of such a document, explicit `load()` calls and `open()` keep the
 quorum as well, and an explicit `loadQuorumQ` above 1 disables this fallback.
 

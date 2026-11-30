@@ -57,12 +57,14 @@ replies, loads and invitations convey the tip through that snapshot.
 
 Before a replica answers a load or builds an invitation bootstrap, it checks
 that it stores every block its tree cites without the change above its latest
-snapshot. An invitation also needs every change the replica holds, so the
-inviter checks that its tree carries or cites each one, or that its latest
-snapshot covers it. When a check fails, a writer takes a snapshot first,
-which recipients apply instead. A replica that still cannot serve the tree
-declines the load, or rejects the invitation with an error, instead of
-leaving the recipient waiting or joining it with partial history. A snapshot
+snapshot, and that its tree carries or cites every change it holds or its
+latest snapshot covers it. A writer that adopted another writer's pruned tree
+fails the second check when the snapshot that covers the pruned changes never
+reached it. When a check fails, a writer takes a snapshot first, which
+recipients apply instead. A replica that still cannot serve a block its tree
+cites declines the load, and an inviter that still cannot convey every change
+rejects the invitation with an error, instead of leaving the recipient
+waiting or joining it with partial history. A snapshot
 covers document changes only: a reader or writer change that the tree no
 longer carries, such as one from a branch received just before a restore,
 still does not reach the new member.
