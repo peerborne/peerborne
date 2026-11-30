@@ -82,24 +82,27 @@ one the author already published there. When `applySecurityAuthorityUpdate`
 installs a new context, the author re-signs its frames from the retired
 context that peers may lack, in original write order, as new frames in the new
 context with the same native delta. Peers may lack a frame that is still in
-the outbox, or one written after the last frame the author accepted from a
-peer in that context. Earlier frames reached a reachable group and are not
-re-sent, so re-signing does not repeat every epoch. The controller of the
+the outbox, which holds every frame not yet known to have reached a member,
+including frames GossipSub handed only to a relay. They may also lack one
+written after the last frame the author accepted from a peer in that context.
+Earlier frames reached a reachable group and are not re-sent, so re-signing
+does not repeat every epoch. The controller of the
 retired context commits its successor itself, so it published all its frames
 there while that context was current for every member. It carries only the
 frames still in its outbox, and a member that missed one catches up from the
 controller's checkpoint. Duplicates are harmless
-because native CRDT changes are idempotent. The document keeps every unsent own
-frame, and beside them its author's latest sent frames, up to 16,448 frames and
-32 MiB of deltas and recorded paths, apart from the shared retention pool. Each
-own frame is found inside a coalesced publication by its encryption nonce,
-which its journal entry records. After a restart the document rebuilds its own
-frames from the journal entries since its last checkpoint and from the
-checkpoint itself, which carries every unsent own frame whose entry it folds:
-its context, sequence, nonce, native delta and exact recorded paths. The paths
-of unsent frames count against 4 MiB as the journal encodes them, so a local
-edit that would exceed it fails before commit with
-`DocumentPublicationBacklogError`, as a full outbox does.
+because native CRDT changes are idempotent. The document keeps every own frame
+still in the outbox, and beside them its author's latest delivered frames, up
+to 16,448 frames and 32 MiB of deltas and recorded paths, apart from the shared
+retention pool. Each own frame is found inside a coalesced publication by its
+encryption nonce, which its journal entry records. After a restart the
+document rebuilds its own frames from the journal entries since its last
+checkpoint and from the checkpoint itself, which carries every own frame still
+in the outbox whose entry it folds: its context, sequence, nonce, native
+delta, exact recorded paths, and the authority head, parent hash and content
+hash its signed frame binds. The paths of frames in the outbox count against
+4 MiB as the journal encodes them, so a local edit that would exceed it fails
+before commit with `DocumentPublicationBacklogError`, as a full outbox does.
 
 Re-signed frames join the outbox's tail publication like local edits. A
 retired frame leaves the outbox only after its re-signed copy is accepted: its
@@ -137,9 +140,11 @@ the same bounds and cannot accept it, so a restricted author treats it as
 denied under any grants. An unrestricted author re-signs it unchecked.
 
 - A denied frame that was already published is skipped. Peers have it, or the
-  author's later frames are held until a catch-up.
-- A denied frame still in the outbox reached no one. It and every later frame,
-  which depends on it natively, are dropped, counted and reported to
+  author's later frames are held until a catch-up. A frame handed to a peer in
+  this session counts as published even while it waits in the outbox.
+- A denied frame still in the outbox and not handed to any peer since the
+  document opened is treated as having reached no one. It and every later
+  frame, which depends on it natively, are dropped, counted and reported to
   `onPublicationsDropped`.
 - A reader or removed member keeps its replica readable.
 - An author that can still write in that case has `diverged`. Its replica holds
@@ -250,7 +255,7 @@ application step, when:
   accepted frame's receipt. Such a member asks until a checkpoint merges, even
   when live frames apply in the meantime;
 - frames stay held 3 s after a redelivery request, with none of the held
-  frames applied in that time; or
+  frames, nor any frame closing the gap before them, applied in that time; or
 - the application calls `requestSecurityCatchUp()`, which sends a request at
   once.
 
@@ -321,11 +326,12 @@ at most two minutes, and apply once the checkpoint provides that content. A
 member that edits before catch-up keeps its edits; the merge combines them.
 
 A requester that holds the start of a writer's history in the current context
-and missed more of its frames than any peer retains gets their content from the
-checkpoint's snapshot, but its receipt for that writer stays at its own head.
-That writer's later frames then wait as held frames, and the replica gets
-their content only from later checkpoints, at a request backoff that grows to
-2 min, until a new group context resets receipts. Without a libp2p PeerId, as in a document
+and missed more of its frames than any reachable peer retains, as while that
+writer is offline, gets their content from the checkpoint's snapshot, but its
+receipt for that writer stays at its own head. That writer's later frames then
+wait as held frames. The replica gets their content from later checkpoints,
+at a request backoff that grows to 2 min, until the writer resends its frames
+or a new group context resets receipts. Without a libp2p PeerId, as in a document
 opened without a network node, no request goes out automatically. Requests and
 checkpoints, up to 1 MiB, are visible on the topic as traffic, and every topic
 subscriber receives each checkpoint.
@@ -556,10 +562,16 @@ error; `securityRedeliveryStaleRequests` counts the requests a document
 ignored for that reason.
 
 Requests go out about a second after open. One also goes out when a peer
-subscribes to the topic (at most once per peer every 30 s), and when a frame
-newly starts waiting. While frames stay held, requests back off from 5 s to
-30 s. Otherwise one goes out every 30-60 s. `requestSecurityRedelivery()`
-sends one at once. A document sends at most one request every 2.5 s.
+subscribes to the topic, at most once per peer every 30 s unless the peer
+disconnected since, so a member that reconnects through a relay asks at once.
+One also goes out 1 to 2 s after a frame applies, so its author learns the
+new heads. One goes out sooner when a frame newly starts waiting, and when a
+frame applies from an author whose later frames are held, so a requester
+keeps asking while answers close the gap. While frames otherwise stay held, requests back off
+from 5 s to 30 s. Otherwise one goes out every 30-60 s.
+`requestSecurityRedelivery()` sends one at once. A document sends at most one
+request every 2.5 s. An automatic request first waits up to 5 s for received
+frames to be processed, so answers do not repeat frames already on their way.
 
 A request is authenticated outside the document queue and charged against the
 received bounds and its sender's share, never the local operation budget, so
@@ -567,19 +579,34 @@ requests from outsiders cannot hold up local edits. A stale request, or one no
 newer than the member's last, is refused before its signature is checked.
 
 A current member that authenticates the request resends, on the topic, the
-exact encrypted frames it retains after each of the requester's heads. It
-does so only when it holds the complete suffix, its own frame at that head has
-the same hash, and the requester does not already hold the frame. The author
-resends its own frames at once. Other members wait in roster order, 200 ms
-apart (at most 1.6 s), and skip frames another member or they themselves
-resent in the meantime. Each replica
-answers a member at most once every 2 s. One answer is at most 64 frames and
-4 MiB, and all answers share a budget of 64 frames, refilled at 32 per second.
-Resent frames are ordinary frames: receivers admit them through the full path,
-and duplicates are no-ops. A requester further behind than the retained 64
-frames per author, or behind a restarted peer, still needs the controller
-checkpoint, which it requests on the topic when frames stay held after a
-redelivery request. Requests and resends are visible on the topic as traffic.
+frames it holds after each of the requester's heads that the requester does
+not already hold. Another author's frames come from the exact encrypted
+frames it retains, and only when it holds the complete suffix and its own
+frame at that head has the same hash. The author resends its own frames at
+once, from the requester's head as far as one answer allows, from the own
+frames it keeps: every frame still in its outbox and its latest delivered
+ones, rebuilt from its journal after a restart. The first of them must name
+the requester's head hash as its parent. A frame the author no longer retains
+as ciphertext is signed again and sealed under the current epoch with a fresh
+nonce. Its content is the accepted content, which the rebuilt bytes must hash
+to, so receivers see the same frame. An answer the caps cut short ends with
+the author's latest frame instead of the last one that fit; the requester
+holds it, so it asks again as the gap closes. Other members wait in roster
+order, 200 ms apart (at most 1.6 s), and skip frames another member or they
+themselves resent in the meantime. Each replica answers a member at most once
+every 2 s. One answer is at most 64 frames and 4 MiB, and all answers share a
+budget of 64 frames, refilled at 32 per second. Resent frames are ordinary
+frames: receivers admit them through the full path, and duplicates are
+no-ops. A requester further behind than the retained 64 frames per author,
+while that author is unreachable or no longer keeps them, or behind a
+restarted peer, still needs the controller checkpoint, which it requests on
+the topic when frames stay held after a redelivery request. Requests and
+resends are visible on the topic as traffic.
+
+A verified request is also delivery evidence. Its PeerId, which GossipSub
+signs as the sender and the member's signature names, proves that peer serves
+a member for an hour. Its heads show which of the responder's frames the
+member holds.
 
 The WAL holds at most 128 accepted entries and 128 MiB. It periodically replaces
 older entries with a native CRDT snapshot and complete replay receipts. Local
@@ -611,13 +638,24 @@ The publication outbox has at most 16 publications/16 MiB and survives restart
 with the journal. A publication is one or more concatenated signed frames of at
 most 1 MiB and 1,024 frames. After a publication failure,
 `retrySecurityPublications()` retries the exact ciphertext without rerunning the
-change callback. A pubsub publication that reaches at least one topic peer
-removes it from the outbox; this is transport handoff, **not** a durable peer
-receipt. A publication that reports no topic recipients, as GossipSub does
+change callback. A publication leaves the outbox once every frame it holds
+reached a member: GossipSub handed it to a peer that proved it serves a
+member, or a member's verified redelivery request shows an accepted head at or
+past it. A peer that never proved membership, such as a relay subscribed to
+every coordinated topic, does not count. Frames handed only to such peers stay
+in the outbox. They are not sent again while the document stays open, and a
+reopened document sends them once more. A publish result that lists no
+recipients, as from a transport that does not report them, counts as handing
+the frames to a member, and so does any handoff while the roster has no other
+member. This is transport handoff, **not** a durable peer receipt. Through a
+relay, a publication stays queued until a member that applied it sends its
+next request, 1 to 2 s later, or until a member's periodic request when no
+member applied it. A publication that reports no topic recipients, as GossipSub does
 while no peer has joined the topic, stays in the outbox with every later one.
 Each new local frame is appended to the last queued publication while it fits
 in a replacement publication, which replaces the superseded one in the commit
-that accepts the frame. Local edits leave one of the journal's 16 rows free for
+that accepts the frame. A retry sends only the frames of a publication that it
+has not handed to a peer before. Local edits leave one of the journal's 16 rows free for
 re-signing a retired outbox, so offline editing continues until 15
 publications, about 15 MiB of
 unsent ciphertext, are queued. Whether a frame fits is decided by its actual
@@ -627,8 +665,8 @@ with `DocumentPublicationBacklogError`, a `DocumentJournalCapacityError`.
 The
 document retries publications in order when it opens, when a peer subscribes
 to the topic, after the next change, or on `retrySecurityPublications()`, which
-reports how many publications it sent, whether any stay queued and how many
-frames it dropped. While GossipSub reports no topic subscriber, a retry does
+reports how many publications it handed to topic peers, whether any stay
+queued and how many frames it dropped. While GossipSub reports no topic subscriber, a retry does
 not read or send the outbox. A publication sealed for an earlier group context
 or authority head would be rejected by every current member, so a retry never
 sends it. It stays queued while its author can still re-sign one of its frames
@@ -693,6 +731,15 @@ cannot apply it, that removal survives provider reconstruction, and that
 a surviving writer can request a checkpoint and resume live edits in both
 directions after reconstruction through an owned Circuit Relay v2. This
 scenario keeps the reference stores and anchors in the same process.
+
+A core test runs three members over Node TCP with noise, yamux and
+StrictSign GossipSub, each connected only to a relay that subscribes to every
+coordinated topic, as the relay server does. While the controller and the
+other writer are offline, a writer's 80 or 160 edits, or 140 edits across a
+restart past a journal checkpoint, reach only the relay. The returning members
+receive all of them without a further edit, and the writer's outbox empties
+once a member's request shows its heads. The test uses the core test CRDT, not
+Automerge or Yjs.
 
 Extending a writer's receipt across a gap longer than the retained frames, and
 epoch-fork reconciliation, remain future work. Members request the controller

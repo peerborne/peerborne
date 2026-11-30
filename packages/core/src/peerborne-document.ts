@@ -372,6 +372,14 @@ const REDELIVERY_MIN_SPACING_MS = 2_500;
 /** One subscribing peer triggers at most one request in this interval. */
 const REDELIVERY_PEER_DEBOUNCE_MS = 30_000;
 const REDELIVERY_SETTLE_MS = [200, 800] as const;
+/** A request soon after a frame applies shows its author the new heads. */
+const REDELIVERY_ACKNOWLEDGE_MS = [1_000, 2_000] as const;
+/**
+ * An automatic request waits up to this long for received frames to be
+ * processed, so answers do not repeat frames already on their way.
+ */
+const REDELIVERY_BACKLOG_WAIT_MS = 5_000;
+const REDELIVERY_BACKLOG_POLL_MS = 250;
 const REDELIVERY_PERIOD_MS = [30_000, 60_000] as const;
 /** Non-authors answer in roster order, one step apart, so the first answer suppresses the rest. */
 const REDELIVERY_RESPONSE_STEP_MS = 200;
@@ -402,11 +410,12 @@ function gossipSender(message: Message): string {
 
 /** Outcome of one coordinated publication pass. */
 export interface SecurityPublicationReport {
-  /** Publications that reached at least one topic peer. */
+  /** Publications handed to at least one topic peer in this pass. */
   readonly sent: number;
   /**
-   * Whether publications stay queued until a topic peer receives them, or
-   * until their frames are re-signed into the current group context.
+   * Whether publications stay queued: until a peer that proved it serves a
+   * member receives them, or a member's signed request shows it holds them,
+   * or until their frames are re-signed into the current group context.
    */
   readonly pending: boolean;
   /** Frames removed because they were sealed for an earlier context or authority. */
@@ -1807,7 +1816,10 @@ export class PeerborneDocument<
   private _redeliverySentAt = -Infinity;
   private _redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
   private _redeliveryHeldSeen = 0;
+  private _redeliveryProgressSeen = 0;
+  private _redeliveryDeferredUntil?: number;
   private readonly _redeliveryPeers = new Map<string, number>();
+  private _securityDisconnectHandler?: EventHandler<CustomEvent<unknown>>;
   private _redeliveryProgressTimer?: ReturnType<typeof setTimeout>;
   private _catchUpTimer?: ReturnType<typeof setTimeout>;
   private _catchUpDue = 0;
@@ -9329,6 +9341,18 @@ export class PeerborneDocument<
           this._redeliveryPeers.delete(this._redeliveryPeers.keys().next().value!);
         this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
       };
+      // A peer that reconnects subscribes again; its first subscription since
+      // disconnecting asks at once instead of waiting out the debounce.
+      this._securityDisconnectHandler = (event) => {
+        this._redeliveryPeers.delete(String(event.detail));
+      };
+      const libp2p = this.swarm.heliaNode.libp2p as {
+        addEventListener?: (type: string, listener: EventListener) => void;
+      };
+      libp2p.addEventListener?.(
+        'peer:disconnect',
+        this._securityDisconnectHandler as EventListener,
+      );
       pubsub.addEventListener('message', this._pubsubHandler as EventListener);
       pubsub.addEventListener(
         'subscription-change',
@@ -9367,14 +9391,22 @@ export class PeerborneDocument<
     try {
       applied = await engine.receive(frame, sender);
     } finally {
-      // Ask soon only when a frame newly starts waiting; repeats follow the backoff.
-      if (engine.heldGeneration !== this._redeliveryHeldSeen) {
+      // Ask soon when a frame newly starts waiting, or while answers close
+      // the gap before held frames; otherwise repeats follow the backoff.
+      const progressed =
+        engine.heldProgress !== this._redeliveryProgressSeen &&
+        engine.hasHeldFrames();
+      this._redeliveryProgressSeen = engine.heldProgress;
+      if (engine.heldGeneration !== this._redeliveryHeldSeen || progressed) {
         this._redeliveryHeldSeen = engine.heldGeneration;
         this._redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
         this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
       }
     }
     if (applied) {
+      // The request's heads let the frame's author release it from its
+      // outbox when GossipSub handed it only to a relay.
+      this._scheduleSecurityRedelivery(jitter(REDELIVERY_ACKNOWLEDGE_MS));
       const rosterIsCurrent = engine.captureStrictNotificationGuard();
       if (rosterIsCurrent) {
         await this._fireStrictCoordinatedUpdateHandlers(
@@ -9659,8 +9691,10 @@ export class PeerborneDocument<
   /**
    * Ask peers to resend the frames this replica lacks after its accepted heads.
    * Requests are also sent automatically on open, when a peer subscribes,
-   * while frames wait for predecessors, and every 30-60 s. The request is
-   * bound to this node's libp2p PeerId, which GossipSub signs as its sender.
+   * shortly after a frame applies, while frames wait for predecessors, and
+   * every 30-60 s. The request is bound to this node's libp2p PeerId, which
+   * GossipSub signs as its sender, and its heads show each frame's author
+   * which of its frames this member holds.
    */
   /**
    * Redelivery requests sealed under the current epoch key and ignored because
@@ -9677,6 +9711,7 @@ export class PeerborneDocument<
       throw new Error('Coordinated document is not open');
     const peer = this.swarm.heliaNode.libp2p.peerId?.toString();
     if (!peer) return;
+    this._redeliveryDeferredUntil = undefined;
     this._redeliverySentAt = Date.now();
     this._redeliveryBackoff = engine.hasHeldFrames()
       ? Math.min(this._redeliveryBackoff * 2, REDELIVERY_PERIOD_MS[0])
@@ -9728,8 +9763,18 @@ export class PeerborneDocument<
     this._redeliveryDue = due;
     this._redeliveryTimer = setTimeout(() => {
       this._redeliveryTimer = undefined;
-      if (this._subscribed && !this._gcClosed)
-        void this.requestSecurityRedelivery().catch(() => {});
+      if (!this._subscribed || this._gcClosed) return;
+      const now = Date.now();
+      this._redeliveryDeferredUntil ??= now + REDELIVERY_BACKLOG_WAIT_MS;
+      if (
+        this._coordinated?.hasReceivedBacklog() &&
+        now < this._redeliveryDeferredUntil
+      ) {
+        this._scheduleSecurityRedelivery(REDELIVERY_BACKLOG_POLL_MS);
+        return;
+      }
+      this._redeliveryDeferredUntil = undefined;
+      void this.requestSecurityRedelivery().catch(() => {});
     }, due - now);
     unrefTimer(this._redeliveryTimer);
   }
@@ -9742,6 +9787,9 @@ export class PeerborneDocument<
     const engine = this._coordinated;
     if (!engine || !this._subscribed || this._gcClosed) return;
     const answer = await engine.answerRedelivery(frame, from);
+    // Outbox frames the requester holds can leave the outbox.
+    if (answer.delivered && this._subscribed && !this._gcClosed)
+      void this.retrySecurityPublications().catch(() => {});
     const publish = async (frames: readonly Uint8Array[]) => {
       for (const value of frames) {
         if (!this._subscribed || this._gcClosed) return;
@@ -9804,29 +9852,40 @@ export class PeerborneDocument<
         }
         let sent = 0,
           dropped = 0,
-          waiting = false;
+          waiting = false,
+          undelivered = false;
         do {
           const batch = await engine.dispatchablePublications();
           dropped += batch.dropped;
           waiting = batch.waiting;
+          undelivered = batch.undelivered;
           if (unreachable)
             return {
               sent,
-              pending: batch.frames.length !== 0 || waiting,
+              pending:
+                batch.publications.length !== 0 || undelivered || waiting,
               dropped,
             };
-          for (const frame of batch.frames) {
+          for (const { row, send } of batch.publications) {
             engine.assertPublicationDispatchAllowed();
-            const result: unknown = await pubsub.publish(this._topic, frame);
-            // Keep this frame and its successors until a topic peer receives them.
+            const result: unknown = await pubsub.publish(this._topic, send);
+            // Keep these frames and their successors until a topic peer receives them.
             if (!securityPublicationReachedPeers(result))
               return { sent, pending: true, dropped };
-            await engine.publicationSent(frame);
+            // A relay that never proved membership does not count as delivery.
+            if (
+              !(await engine.publicationDispatched(
+                row,
+                send,
+                publicationRecipients(result, this._localPeerId()),
+              ))
+            )
+              undelivered = true;
             sent++;
           }
           // Re-signed retired frames that waited for outbox space follow.
         } while (await engine.continueResend());
-        return { sent, pending: waiting, dropped };
+        return { sent, pending: waiting || undelivered, dropped };
       })
       .finally(() => {
         if (this._securityPublicationTask === task)
@@ -10338,6 +10397,16 @@ export class PeerborneDocument<
           this._securitySubscriptionHandler as EventListener,
         );
       this._securitySubscriptionHandler = undefined;
+      if (this._securityDisconnectHandler)
+        (
+          this.swarm.heliaNode.libp2p as {
+            removeEventListener?: (type: string, listener: EventListener) => void;
+          }
+        ).removeEventListener?.(
+          'peer:disconnect',
+          this._securityDisconnectHandler as EventListener,
+        );
+      this._securityDisconnectHandler = undefined;
 
       if (
         this._topicValidator &&

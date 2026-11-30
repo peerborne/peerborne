@@ -432,6 +432,19 @@
       ]
     },
     {
+      "id": "coordinated-relay-delivery",
+      "formalBoundary": "Resent and resealed frames re-enter the proved sequence policy, and the journal's carried frames keep their authenticated encoding. Which publications stay queued is runtime state: a frame leaves the outbox only after GossipSub hands it to a peer that a member's verified, PeerId-bound request proved, or after a member's verified request shows an accepted head at or past it. Generated histories of edits a relay loses, member requests, restarts and route changes check that every frame of the writer is either still queued or held by the member, and that the writer resends every frame from its own store until the member converges and the outbox empties. Real GossipSub forwarding, peer scoring, clock skew and traffic analysis remain outside these checks.",
+      "evidence": [
+        "packages/core/src/coordinated-relay-delivery-properties.test.ts"
+      ],
+      "sources": [
+        "packages/core/src/coordinated-document.ts",
+        "packages/core/src/peerborne-document.ts",
+        "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/delivery-evidence.ts"
+      ]
+    },
+    {
       "id": "coordinated-topic-catch-up",
       "formalBoundary": "Topic requests carry receipts in the same canonical receipt codec, and their checkpoints are merged through the same proved receipt admission and runtime suffix verification as relayed checkpoints. Request and checkpoint framing, the separate encryption domains, the GossipSub sender binding, issue-time freshness and replay, controller-only answers, the application authorization callback, signed refusals, the oversized-snapshot cache, the per-member interval, the per-document share of the process checkpoint budget, outstanding challenges, triggers and backoff are runtime state over network timing, so generated encodings and native scenarios exercise them. A separate Node loopback integration exercises a relayed request and checkpoint during a surviving member’s recovery after revocation. Clock skew between members, peer scoring and traffic analysis remain outside these checks.",
       "evidence": [
@@ -662,6 +675,13 @@
     {
       "boundary": "Malformed-input attacks, proxy/getter behavior, cancellation and cryptographic protocol assumptions not covered by a named contract/property",
       "evidence": ["docs/feature-audit.md", "docs/formal-verification.md"]
+    },
+    {
+      "boundary": "Coordinated frames that only a relay subscribed to every coordinated topic received, delivered to returning members over loopback libp2p TCP, noise, yamux and StrictSign GossipSub, including across a writer restart past a journal checkpoint",
+      "evidence": [
+        "packages/core/src/coordinated-relay-network.fixture.mjs",
+        "packages/core/src/coordinated-relay-network.test.ts"
+      ]
     }
   ],
   "remainingLimits": [

@@ -35,7 +35,10 @@ import {
   isDocumentCatchUpCheckpointFrame,
   isDocumentCatchUpRequestFrame,
 } from '../../packages/core/src/document-catch-up-wire.js';
-import { decodeEncryptedDocumentContent } from '../../packages/core/src/document-security-wire.js';
+import {
+  decodeEncryptedDocumentContent,
+  splitDocumentPublication,
+} from '../../packages/core/src/document-security-wire.js';
 import { collect, setupCoordinatedDocument } from './coordinated-fixture.js';
 
 const path = '/native-real-gossipsub-coordinated-document';
@@ -323,9 +326,12 @@ export async function runNetworkDocumentChecks() {
     );
     await source.doc.applySecurityAuthorityUpdate(currentRoles);
 
+    // The controller's frames that no member has acknowledged yet are
+    // re-signed into the new epoch and may share this publication.
     const receivedAtRevoked = observe(revoked, topic, source, (data) => {
       try {
-        decodeEncryptedDocumentContent(data);
+        for (const frame of splitDocumentPublication(data))
+          decodeEncryptedDocumentContent(frame);
         return true;
       } catch {
         return false;

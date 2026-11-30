@@ -188,7 +188,7 @@ export interface GroupPublication {
 type FakePubSub = EventTarget & {
   subscribe(topic: string): void;
   unsubscribe(topic: string): void;
-  publish(topic: string, data: Uint8Array): Promise<{ recipients: string[] }>;
+  publish(topic: string, data: Uint8Array): Promise<{ recipients?: string[] }>;
   getSubscribers?(topic: string): string[];
 };
 
@@ -207,6 +207,10 @@ export interface CoordinatedGroupOptions {
   >;
   /** Give each member a libp2p PeerId, which enables redelivery requests. */
   readonly peers?: boolean;
+  /** Real libp2p nodes, one per member, in place of the recorded pubsub. */
+  readonly nodes?: readonly unknown[];
+  /** The coordinators' clock. */
+  readonly now?: () => number;
 }
 
 /** The base58 libp2p PeerId of a fixture member. */
@@ -227,6 +231,8 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
     subscribers = false,
     security,
     peers = false,
+    nodes,
+    now = () => 1_700_000_000_000,
   }: CoordinatedGroupOptions,
 ) {
   const path = '/coordinated-group';
@@ -260,7 +266,7 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
     verifyControlSignature: identities.verify,
     authorizeControl: controls[index].authorize,
     outboxCodec: new JsonTestCodec(),
-    now: () => 1_700_000_000_000,
+    now,
   });
   const collect = async (coordinator: GroupSecurityCoordinator) => {
     const values: GroupSecurityDelivery[] = [];
@@ -313,13 +319,21 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
   const publications: GroupPublication[] = [];
   /** Members whose publications currently report no topic recipients. */
   const offline = new Set<number>();
+  /**
+   * The topic peers a member's publications report reaching. Without an
+   * entry an online member's publications list none, as from a transport
+   * that does not report them, so handing one over counts as delivery.
+   */
+  const recipients = new Map<number, string[]>();
   const pubsubs = members.map((_, index) => {
     const pubsub = new EventTarget() as FakePubSub;
     pubsub.subscribe = () => {};
     pubsub.unsubscribe = () => {};
     pubsub.publish = async (topic, data) => {
       publications.push({ sender: index, topic, data: data.slice() });
-      return { recipients: offline.has(index) ? [] : ['test-peer'] };
+      if (offline.has(index)) return { recipients: [] };
+      const peers = recipients.get(index);
+      return peers ? { recipients: [...peers] } : {};
     };
     if (subscribers)
       pubsub.getSubscribers = () => (offline.has(index) ? [] : ['test-peer']);
@@ -346,12 +360,14 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
       legacy,
     );
     Object.assign(swarm, {
-      _heliaNode: {
-        libp2p: {
-          services: { pubsub: pubsubs[index] },
-          ...(peers ? { peerId: { toString: () => groupPeer(index) } } : {}),
-        },
-      },
+      _heliaNode: nodes
+        ? { libp2p: nodes[index] }
+        : {
+            libp2p: Object.assign(new EventTarget(), {
+              services: { pubsub: pubsubs[index] },
+              ...(peers ? { peerId: { toString: () => groupPeer(index) } } : {}),
+            }),
+          },
       _config: { enableSigning: false },
     });
     return swarm;
@@ -567,6 +583,7 @@ export async function coordinatedGroupFixture<Document, Changes, Change>(
     pubsubs,
     publications,
     offline,
+    recipients,
     open,
     doc,
     /** An untracked document instance, for restart and fencing assertions. */
