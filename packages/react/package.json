@@ -55,7 +55,7 @@
     "@peculiar/webcrypto": "^1.7.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/react": "^19.3.1",
+    "@types/react": "^19.3.3",
     "eslint": "^10.15.0",
     "fast-check": "^4.11.0",
     "jest": "^30.5.2",
