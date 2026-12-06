@@ -579,7 +579,7 @@ for (const adapter of adapters) {
   });
 }
 
-test('automerge: a change recorded once its dependency arrives is covered by a snapshot', async (t) => {
+test('automerge: changes recorded once their dependency arrives are carried without a snapshot', async (t) => {
   const options = { adapter: 'automerge' };
   const a = await documentFixture({ ...options, index: 1 });
   await a.document.change((doc) => {
@@ -605,55 +605,62 @@ test('automerge: a change recorded once its dependency arrives is covered by a s
     const { changeId, changes } = b.document._lastSyncMessage;
     return { cid: changeId, change: changes.change };
   };
-  const b1 = await append('b1');
-  const b2 = await append('b2');
-
-  // F receives B2 citing B1, which it cannot fetch, so B2 waits. B1 then
-  // arrives in a tree without B2, and B2 is recorded only afterwards.
   const node = (change, children) => ({ kind: 'document', change, children });
-  assert.equal(
-    await f.document.sync(
-      await signedMessage(b, {
-        changeId: b2.cid,
-        changes: node(b2.change, { [b1.cid]: { kind: 'document' } }),
-      }),
-    ),
-    true,
-  );
-  assert.equal(f.document.hasChange(b2.cid), false);
-  assert.equal(
-    await f.document.sync(
-      await signedMessage(b, { changeId: b1.cid, changes: node(b1.change) }),
-    ),
-    true,
-  );
-  assert.equal(f.document.hasChange(b2.cid), true);
+  let snapshots = 0;
+  const snapshot = f.document._snapshotUnlocked.bind(f.document);
+  f.document._snapshotUnlocked = (...args) => {
+    snapshots++;
+    return snapshot(...args);
+  };
 
-  // F's next change cannot carry B2, so F covers it with a snapshot.
+  for (const round of [1, 2, 3]) {
+    const first = await append(`b${round}a`);
+    const second = await append(`b${round}b`);
+    // F receives the second change citing the first, which it cannot fetch,
+    // so the second waits. The first then arrives in a tree without the
+    // second, and the second is recorded only afterwards.
+    assert.equal(
+      await f.document.sync(
+        await signedMessage(b, {
+          changeId: second.cid,
+          changes: node(second.change, { [first.cid]: { kind: 'document' } }),
+        }),
+      ),
+      true,
+    );
+    assert.equal(f.document.hasChange(second.cid), false);
+    assert.equal(
+      await f.document.sync(
+        await signedMessage(b, {
+          changeId: first.cid,
+          changes: node(first.change),
+        }),
+      ),
+      true,
+    );
+    assert.equal(f.document.hasChange(second.cid), true);
+
+    // F's next change carries the late change inline instead of covering it
+    // with a snapshot.
+    await f.document.change((doc) => {
+      doc[`f${round}`] = 1;
+    });
+    assert.equal(await f.document._unservableChanges(true), 0);
+  }
+  assert.equal(snapshots, 0);
   assert.equal(f.document._latestSnapshot, undefined);
-  await f.document.change((doc) => {
-    doc.f1 = 1;
-  });
-  assert.notEqual(f.document._latestSnapshot, undefined);
-  assert.equal(await f.document._unservableChanges(true), 0);
 
   g.document._writers.merge(f.document._writers.current());
   g.document._keychain.merge(f.document._keychain.history());
   await g.document._keychain.keys();
   const { changeId, changes } = f.document._lastSyncMessage;
   assert.equal(
-    await g.document.sync(
-      await signedMessage(f, {
-        changeId,
-        changes,
-        snapshot: f.document._latestSnapshot,
-      }),
-    ),
+    await g.document.sync(await signedMessage(f, { changeId, changes })),
     true,
   );
-  assert.deepEqual(
-    { b1: project(g).b1, b2: project(g).b2, f1: project(g).f1 },
-    { b1: 1, b2: 1, f1: 1 },
-  );
+  const held = project(g);
+  for (const round of [1, 2, 3])
+    for (const key of [`b${round}a`, `b${round}b`, `f${round}`])
+      assert.equal(held[key], 1, key);
   assert.equal(g.provider.hasPendingChanges(g.document._document), false);
 });

@@ -1776,6 +1776,13 @@ export class PeerborneDocument<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
   >;
+  // Delivered history of document changes waiting for a dependency, so one
+  // recorded only once a later message supplies it is still cross-linked
+  // inline. At most one change frame's worth is kept, newest first.
+  private _waitingNodes?: Map<
+    string,
+    { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+  >;
   // Encrypted frames whose roots are heads here, with their serialized
   // signers, oldest first, for writers that reopen without them.
   private _heldFrames?: Map<
@@ -3293,7 +3300,63 @@ export class PeerborneDocument<
     for (let i = recorded.length - 1; i >= 0; i--) {
       this._trackTip(recorded[i]!, crdtDocumentChangeNode);
     }
+    for (const cid of recorded) this._adoptWaitingNode(cid);
     return recorded;
+  }
+
+  /**
+   * Keep the delivered history of the document changes in `waiting`, which
+   * this tree delivered and which wait for a dependency, within one change
+   * frame in all.
+   */
+  private _rememberWaitingNodes(
+    rootId: string | undefined,
+    root: CRDTChangeNode<ChangesType>,
+    waiting: ReadonlySet<string>,
+  ): void {
+    if (waiting.size === 0) return;
+    const nodes = (this._waitingNodes ??= new Map());
+    for (const cid of nodes.keys()) if (!this._isWaiting(cid)) nodes.delete(cid);
+    const described = describedCids(
+      this._lastSyncMessage?.changeId,
+      this._lastSyncMessage?.changes,
+    );
+    let bytes = 0;
+    for (const entry of nodes.values()) bytes += entry.bytes;
+    for (const [cid, node] of findInlineNodes(rootId, root, waiting)) {
+      const copy = carryRemoteSubtree(
+        cid,
+        node,
+        described,
+        new Set(citedWithoutChanges(cid, node)),
+      );
+      const copyBytes = this._nodeFrameBytes(copy);
+      if (copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
+      bytes -= nodes.get(cid)?.bytes ?? 0;
+      nodes.delete(cid);
+      nodes.set(cid, { node: copy, bytes: copyBytes });
+      bytes += copyBytes;
+      for (const [oldest, entry] of nodes) {
+        if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
+        nodes.delete(oldest);
+        bytes -= entry.bytes;
+      }
+    }
+  }
+
+  /** Make the delivered history of a waiting change recorded now its tip's. */
+  private _adoptWaitingNode(cid: string): void {
+    const entry = this._waitingNodes?.get(cid);
+    if (entry === undefined) return;
+    this._waitingNodes!.delete(cid);
+    const tips = new Set(this._recentTips.map((tip) => tip.cid));
+    if (!tips.has(cid)) return;
+    const tipNodes = (this._tipNodes ??= new Map());
+    let bytes = 0;
+    for (const [tip, node] of tipNodes)
+      if (tips.has(tip)) bytes += node.bytes;
+      else tipNodes.delete(tip);
+    if (bytes + entry.bytes <= MAX_CHANGE_FRAME_BYTES) tipNodes.set(cid, entry);
   }
 
   /**
@@ -3779,11 +3842,14 @@ export class PeerborneDocument<
       // walked down to that change.
       const kinds = new Map(newDocumentTips);
       const waitingHashes = new Set<string>(heldACLHashes);
+      const waitingChanges = new Set<string>();
       for (const [hash, sentChanges] of sentDocumentChanges) {
         if (this._hasIntegrated(sentChanges)) continue;
         waitingHashes.add(hash);
+        waitingChanges.add(hash);
         this._noteWaiting(hash, crdtDocumentChangeNode, sentChanges);
       }
+      this._rememberWaitingNodes(changeId, changes, waitingChanges);
       let recordable = new Set(
         newDocumentHashes.filter((hash) => !waitingHashes.has(hash)),
       );
@@ -10594,6 +10660,7 @@ export class PeerborneDocument<
       this._waiting = undefined;
       this._missingChanges = undefined;
       this._tipNodes = undefined;
+      this._waitingNodes = undefined;
       this._heldFrames = undefined;
       this._snapshotCovered =
         snapshot === undefined || state.snapshotCovered.length === 0
