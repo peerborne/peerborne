@@ -80,6 +80,7 @@ import {
   type CheckpointChanges,
   type CheckpointDocumentForm,
   type DocumentCheckpoint,
+  type DocumentCheckpointState,
 } from './document-checkpoint.js';
 import { canCommitBeeKEMPathUpdate, checkpointCommitmentPermitsRestore } from './policy/beekem-transition.js';
 import { serializeBeeKEMWelcomeV2ForWire, deserializeBeeKEMWelcomeV2FromWire, serializeBeeKEMLocalRecovery, deserializeBeeKEMLocalRecovery } from './beekem-welcome-wire.js';
@@ -3144,6 +3145,30 @@ export class PeerborneDocument<
       // Reported by the count below.
     }
     return this._unservableChanges(complete);
+  }
+
+  /**
+   * The changes of the recent reader and writer tips whose delivered history
+   * this replica keeps, which a checkpoint stores because no snapshot covers
+   * them.
+   */
+  private _uncarriedACLTips(): Pick<
+    DocumentCheckpointState,
+    'aclTips' | 'aclTipChanges'
+  > {
+    const aclTips: DocumentCheckpointState['aclTips'] = [];
+    const aclTipChanges: Uint8Array[] = [];
+    for (const { cid, kind } of this._recentTips) {
+      const change = this._tipNodes?.get(cid)?.node.change;
+      if (
+        change === undefined ||
+        (kind !== crdtReaderChangeNode && kind !== crdtWriterChangeNode)
+      )
+        continue;
+      aclTips.push([cid, kind]);
+      aclTipChanges.push(this._changesSerializer.serializeChanges(change));
+    }
+    return { aclTips, aclTipChanges };
   }
 
   /** Whether this replica stores the block `cid` names, so peers can fetch it. */
@@ -10249,6 +10274,7 @@ export class PeerborneDocument<
         hashes: [...this._hashes],
         ancestors: [...this._referencedAncestors],
         recentTips: this._recentTips.map(({ cid, kind }) => [cid, kind]),
+        ...this._uncarriedACLTips(),
         ownBlocks: [...this._ownBlocks],
         gcCandidates: [...this._gcCandidates],
         snapshotCovered:
@@ -10572,6 +10598,26 @@ export class PeerborneDocument<
         cid,
         kind: kind as CRDTChangeNodeKind,
       }));
+      // A snapshot never covers reader or writer changes, so the next local
+      // change carries the ACL tips the retained tree does not describe.
+      const tipNodes = new Map<
+        string,
+        { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+      >();
+      let tipBytes = 0;
+      state.aclTips.forEach(([cid, kind], index) => {
+        const node: CRDTChangeNode<ChangesType> = {
+          kind,
+          change: this._changesSerializer.deserializeChanges(
+            new Uint8Array(state.aclTipChanges[index]!),
+          ),
+        };
+        const bytes = this._nodeFrameBytes(node);
+        tipBytes += bytes;
+        if (tipBytes > MAX_CHANGE_FRAME_BYTES)
+          throw new Error('Checkpoint ACL tips exceed one change frame');
+        tipNodes.set(cid, { node, bytes });
+      });
       const readerLeaves = new Map(state.readerLeaves);
       const invitationEpoch = state.invitationEpoch ?? undefined;
       const restoredFounder =
@@ -10593,7 +10639,7 @@ export class PeerborneDocument<
       this._mergedHeldACL = undefined;
       this._waiting = undefined;
       this._missingChanges = undefined;
-      this._tipNodes = undefined;
+      this._tipNodes = tipNodes.size === 0 ? undefined : tipNodes;
       this._heldFrames = undefined;
       this._snapshotCovered =
         snapshot === undefined || state.snapshotCovered.length === 0

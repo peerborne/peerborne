@@ -33,7 +33,7 @@ const LIMIT = 100_000;
 const GC_CANDIDATE_LIMIT = 32_768;
 const cids = (count: number, prefix = 'cid-') =>
   Array.from({ length: count }, (_, index) => `${prefix}${index}`);
-const MAGIC = new TextEncoder().encode('peerborne/local-document-checkpoint/5');
+const MAGIC = new TextEncoder().encode('peerborne/local-document-checkpoint/6');
 const one = () => new Uint8Array([1]);
 const serializer: ChangesSerializer<unknown> = {
   serializeChanges: (changes) =>
@@ -60,6 +60,8 @@ function state(
     hashes: ['cid-root'],
     ancestors: [],
     recentTips: [['cid-root', 'document']],
+    aclTips: [],
+    aclTipChanges: [],
     ownBlocks: [],
     gcCandidates: [],
     snapshotCovered: [],
@@ -120,7 +122,7 @@ function layout(payload: Uint8Array): Layout {
     return bytes;
   };
   const header = take();
-  const sections = Array.from({ length: 9 }, take);
+  const sections = Array.from({ length: 10 }, take);
   expect(offset).toBe(payload.length);
   return { magic: payload.subarray(0, MAGIC.length), header, sections };
 }
@@ -181,6 +183,17 @@ describe('document checkpoint state', () => {
       writers: { kind: 'list', items: [one(), new Uint8Array([4, 5, 6])] },
       keychain: { kind: 'bytes', bytes: new Uint8Array(0) },
       snapshot: snapshot(),
+      hashes: ['cid-root', 'cid-reader', 'cid-writer'],
+      recentTips: [
+        ['cid-reader', 'reader'],
+        ['cid-root', 'document'],
+        ['cid-writer', 'writer'],
+      ],
+      aclTips: [
+        ['cid-reader', 'reader'],
+        ['cid-writer', 'writer'],
+      ],
+      aclTipChanges: [one(), new Uint8Array([8, 9])],
       snapshotCovered: ['cid-root'],
       invitationEpoch: new Uint8Array(32).fill(1),
       beekem: {
@@ -426,6 +439,73 @@ describe('document checkpoint state', () => {
       { readerKemKeys: [['reader', new Uint8Array(64)]] },
       /Invalid checkpoint KEM key/,
     ],
+    [
+      'an ACL tip that is not a recent tip',
+      {
+        hashes: ['cid-root', 'cid-acl'],
+        aclTips: [['cid-acl', 'writer']],
+        aclTipChanges: [one()],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'an ACL tip of another kind than its recent tip',
+      {
+        hashes: ['cid-root', 'cid-acl'],
+        recentTips: [
+          ['cid-root', 'document'],
+          ['cid-acl', 'reader'],
+        ],
+        aclTips: [['cid-acl', 'writer']],
+        aclTipChanges: [one()],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'a document tip stored as an ACL tip',
+      {
+        aclTips: [['cid-root', 'document']] as unknown as [string, 'writer'][],
+        aclTipChanges: [one()],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'an ACL tip stored twice',
+      {
+        hashes: ['cid-root', 'cid-acl'],
+        recentTips: [['cid-acl', 'writer']],
+        aclTips: [
+          ['cid-acl', 'writer'],
+          ['cid-acl', 'writer'],
+        ],
+        aclTipChanges: [one(), one()],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'an ACL tip without its change',
+      {
+        hashes: ['cid-root', 'cid-acl'],
+        recentTips: [['cid-acl', 'writer']],
+        aclTips: [['cid-acl', 'writer']],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'an ACL tip change without an ACL tip',
+      { aclTipChanges: [one()] },
+      /Invalid checkpoint ACL tip/,
+    ],
+    [
+      'an empty ACL tip change',
+      {
+        hashes: ['cid-root', 'cid-acl'],
+        recentTips: [['cid-acl', 'writer']],
+        aclTips: [['cid-acl', 'writer']],
+        aclTipChanges: [new Uint8Array(0)],
+      },
+      /Invalid checkpoint ACL tip/,
+    ],
   ])('refuses to encode a state with %s', (_name, overrides, error) => {
     const value = state(overrides as Partial<DocumentCheckpointState>);
     expect(() => encodeCheckpointState(value)).toThrow(error);
@@ -573,6 +653,26 @@ describe('document checkpoint state', () => {
         'an empty changes section',
         (payload: Uint8Array) => withSection(payload, 0, new Uint8Array(0)),
         /Invalid document checkpoint/,
+      ],
+      [
+        'an empty ACL tip section',
+        (payload: Uint8Array) => withSection(payload, 9, new Uint8Array(0)),
+        /Invalid document checkpoint/,
+      ],
+      [
+        'an ACL tip section that is not a list',
+        (payload: Uint8Array) => withSection(payload, 9, new Uint8Array([1])),
+        /Invalid checkpoint ACL tip/,
+      ],
+      [
+        'an ACL tip change for an ACL tip the header does not name',
+        (payload: Uint8Array) =>
+          withSection(
+            payload,
+            9,
+            concat([new Uint8Array([2]), u32(1), u32(1), one()]),
+          ),
+        /Invalid checkpoint ACL tip/,
       ],
       [
         'an unknown changes kind',

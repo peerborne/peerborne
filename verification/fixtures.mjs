@@ -315,8 +315,8 @@ export function project(fixture) {
     : JSON.parse(JSON.stringify(fixture.document.document));
 }
 
-const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/5'.length;
-const CHECKPOINT_SECTIONS = 9;
+const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/6'.length;
+const CHECKPOINT_SECTIONS = 10;
 
 /** Split a checkpoint payload into its magic, parsed header and sections. */
 export function checkpointLayout(payload) {

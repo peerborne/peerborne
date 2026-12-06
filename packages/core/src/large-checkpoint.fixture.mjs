@@ -195,7 +195,11 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
         assembleCheckpoint({
           ...layout,
           header: { ...layout.header, snapshot: null },
-          sections: [...layout.sections.slice(0, 8), new Uint8Array(0)],
+          sections: [
+            ...layout.sections.slice(0, 8),
+            new Uint8Array(0),
+            ...layout.sections.slice(9),
+          ],
         }),
         /Invalid checkpoint snapshot/,
       ],
@@ -212,6 +216,7 @@ for (const adapter of ['automerge', 'yjs', 'loro']) {
           sections: [
             ...layout.sections.slice(0, 8),
             new Uint8Array([1, 0xde, 0xad, 0xbe, 0xef]),
+            ...layout.sections.slice(9),
           ],
         }),
         /./,

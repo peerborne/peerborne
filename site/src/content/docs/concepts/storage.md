@@ -60,6 +60,11 @@ client, do not depend on it. When a catch-up reply cannot carry the snapshot,
 the writer's [load notice](../networking/#large-catch-up) tells the member
 whether it lacks some of the writer's state, and the member loads.
 
+A snapshot holds only document state, so a checkpoint keeps the changes of
+the reader and writer tips among a replica's recent tips that its tree does
+not carry yet. A replica that restores it carries them inline in its next
+change, and a member that joins afterwards learns of them.
+
 Before a replica answers a load or builds an invitation bootstrap, it checks
 that it stores every block its tree cites without the change above its latest
 snapshot, and that its tree carries or cites every change it holds or its

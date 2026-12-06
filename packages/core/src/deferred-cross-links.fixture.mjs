@@ -447,6 +447,99 @@ test('automerge: an invitation is served from a snapshot when the founder lost a
   );
 });
 
+test('automerge: a restored founder re-shares after its other device demoted the collaborator on a concurrent branch', async (t) => {
+  const adapter = 'automerge';
+  const path = `/deferred-cross-links/device-demotion-${crypto.randomUUID()}`;
+  const join = await network(t, path);
+  const trusted = [];
+  const config = { resolveTrustedDocumentWriters: () => trusted, antiEntropy };
+  let founder = await join(adapter, { config });
+  trusted.push(founder.identity.publicKey);
+  let fd = founder.doc(path);
+  await fd.setKemKeyPair(founder.kem);
+  await fd.create();
+  fd.historyVisibility = 'full_history';
+  await set(fd, 'body', 'v0');
+  const [second, sd] = await device(join, founder, fd, path, config);
+  await sd.setKemKeyPair(founder.kem);
+  await sd.open();
+  await until('second device sees v0', () => get(sd, 'body') === 'v0');
+  const collaborator = await join(adapter);
+  const cd = await collaborator.swarm.acceptInvitation(
+    await invite(founder, fd),
+    collaborator.kem,
+  );
+  await until('collaborator sees v0', () => get(cd, 'body') === 'v0');
+  await set(fd, 'c0', 1);
+  await until(
+    'second device sees the collaborator',
+    async () => get(sd, 'c0') === 1 && (await sd.getWriters()).length === 2,
+  );
+
+  // The second device demotes the collaborator while the founder edits.
+  await second.offline();
+  await set(fd, 'f', 1);
+  await sd.removeWriter(collaborator.identity.publicKey);
+  const demotion = sd._lastSyncMessage.changeId;
+  await second.online();
+  await until(
+    'both devices merge both branches',
+    async () =>
+      get(sd, 'f') === 1 &&
+      fd._hashes.has(demotion) &&
+      (await fd.getWriters()).length === 1,
+    20_000,
+  );
+  assert.equal(JSON.stringify(fd._lastSyncMessage).includes(demotion), false);
+
+  // The founder restores before any change of its own carries the demotion.
+  const saved = await fd.exportPlaintextCheckpoint();
+  await founder.stop();
+  founder = await join(adapter, {
+    identity: founder.identity,
+    kem: founder.kem,
+    config,
+  });
+  fd = founder.doc(path);
+  await fd.setKemKeyPair(founder.kem);
+  await fd.restorePlaintextCheckpoint(saved);
+  await fd.open();
+  fd.historyVisibility = 'full_history';
+  await set(fd, 'g', 1);
+  assert.notEqual(
+    fd._lastSyncMessage.changes.children[demotion]?.change,
+    undefined,
+  );
+  await fd.removeReader(collaborator.identity.publicKey);
+  await collaborator.stop();
+
+  const replacement = await join(adapter);
+  const rd = await within(
+    replacement.swarm.acceptInvitation(
+      await invite(founder, fd),
+      replacement.kem,
+    ),
+    15_000,
+    'acceptInvitation',
+  );
+  await until(
+    'replacement holds every edit',
+    () => holds(rd, { body: 'v0', c0: 1, f: 1, g: 1 }),
+    10_000,
+  );
+  const serialize = (key) => new SubtleCrypto().serializePublicKey(key);
+  assert.deepEqual(
+    (await Promise.all((await rd.getWriters()).map(serialize))).sort(),
+    (
+      await Promise.all(
+        [founder.identity.publicKey, replacement.identity.publicKey].map(
+          serialize,
+        ),
+      )
+    ).sort(),
+  );
+});
+
 for (const adapter of adapters) {
   for (const edits of ['concurrent', 'offline']) {
     test(`${adapter}: a new device loads ${edits} edits whose only other holder left`, async (t) => {
