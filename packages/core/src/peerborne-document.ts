@@ -3706,11 +3706,12 @@ export class PeerborneDocument<
               // Apply the changes that were sent directly. The CRDT already
               // holds a change that is waiting for a dependency, so that
               // change is only checked again unless the CRDT discarded it.
-              // One refused earlier was never applied.
+              // One refused earlier was never applied, and stays refused
+              // until this delivery is committed.
               const bareChanges =
                 authoredChanges?.admitted.get(sentHash) ?? sentChanges;
               if (
-                this._refusedChanges?.delete(sentHash) === true ||
+                this._refusedChanges?.has(sentHash) === true ||
                 !this._holdsWaitingChange(newDocument, sentHash, bareChanges)
               ) {
                 newDocument = this._applyRemoteChanges(
@@ -3772,6 +3773,8 @@ export class PeerborneDocument<
       this._noteRefusedChange(hash);
     if (newDocumentHashes.length) {
       this._document = newDocument;
+      for (const hash of sentDocumentChanges.keys())
+        this._refusedChanges?.delete(hash);
       // A CRDT may buffer a change until its causal dependencies arrive.
       // Recording it now would let checkpoints and later deliveries treat it
       // as applied, so it waits until it integrates. A node that references a
@@ -3955,7 +3958,7 @@ export class PeerborneDocument<
                 }
                 assertWorkerActive();
                 if (
-                  this._refusedChanges?.delete(missingHash) === true ||
+                  this._refusedChanges?.has(missingHash) === true ||
                   !this._holdsWaitingChange(
                     this._document,
                     missingHash,
@@ -3968,6 +3971,7 @@ export class PeerborneDocument<
                     bareChanges,
                   );
                 }
+                this._refusedChanges?.delete(missingHash);
                 if (!this._hasIntegrated(bareChanges)) {
                   this._noteWaiting(
                     missingHash,
