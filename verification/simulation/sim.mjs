@@ -187,6 +187,18 @@ function sortKeys(value) {
   return value;
 }
 
+// The first struct of each client that a Yjs document's pending structs and
+// deletions wait for, as [client, clock] pairs.
+function yjsDependencies(document) {
+  const { store } = document;
+  const dependencies = [...(store.pendingStructs?.missing ?? [])];
+  if (store.pendingDs)
+    for (const [client, ranges] of Y.decodeUpdateV2(store.pendingDs).ds.clients)
+      for (const { clock } of ranges)
+        dependencies.push([client, Math.max(clock, Y.getState(store, client))]);
+  return dependencies;
+}
+
 function identity() {
   return crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-384' },
@@ -644,8 +656,9 @@ export class Simulation {
     this.zombies = [];
     this.zombieKeys = new Set();
     this.aclRace = false;
-    this.crashLoss = false;
     this.crashLost = new Map();
+    this.lostClocks = [];
+    this.lostHashes = new Set();
     this.aclEpoch = 0;
     this.verbose = options.verbose ?? false;
   }
@@ -866,7 +879,6 @@ export class Simulation {
       device.inflight.delete(pending);
     }
     if (device.incarnation !== incarnation || device.crashing) {
-      this.crashLoss = true;
       this.note(`${key} resolved after its instance crashed`);
       return 'late';
     }
@@ -938,11 +950,11 @@ export class Simulation {
         if (holders.length === 0) {
           this.expected.delete(key);
           this.crashLost.set(key, entry.device);
-          this.crashLoss = true;
           this.note(`crash lost unacknowledged ${key}`);
         } else if (holders.every((other) => other.role === 'reader'))
           entry.readerHeld = true;
       }
+      this.rememberLost(device);
     }
     await device.stop({ crash });
     await device.boot();
@@ -1009,6 +1021,7 @@ export class Simulation {
       collaborator.role = 'removed';
       collaborator.active = false;
       this.excludeUnheld();
+      this.rememberLost(collaborator);
       collaborator.removedAtSeq = this.editSeq;
       this.zombies.push(collaborator);
       while (this.zombies.length > 2)
@@ -1039,9 +1052,34 @@ export class Simulation {
       if (this.members().some((device) => device.get(key) !== undefined))
         continue;
       this.expected.delete(key);
-      this.crashLoss = true;
       this.note(`revoke excludes ${key} held by no remaining member`);
     }
+  }
+
+  // Remember the changes that `device`, about to crash or just removed, holds
+  // and no member holds.
+  rememberLost(device) {
+    const state = device.state();
+    if (!state) return;
+    const others = this.members()
+      .filter((other) => other !== device)
+      .map((other) => other.state())
+      .filter(Boolean);
+    if (this.schedule.config.adapter === 'yjs') {
+      for (const [client, clock] of Y.decodeStateVector(
+        Y.encodeStateVector(state),
+      )) {
+        const held = Math.max(
+          0,
+          ...others.map((other) => Y.getState(other.store, client)),
+        );
+        if (clock > held) this.lostClocks.push({ client, from: held, clock });
+      }
+      return;
+    }
+    for (const { hash } of A.getChangesMetaSince(state, []))
+      if (!others.some((other) => A.hasHeads(other, [hash])))
+        this.lostHashes.add(hash);
   }
 
   async apply(step) {
@@ -1455,7 +1493,7 @@ export class Simulation {
       );
       if (pendingChanges.length) {
         const detail = pendingChanges.map((device) => device.name).join(',');
-        if (this.crashLoss)
+        if (this.waitsOnLostChanges(pendingChanges))
           result.known.push({ id: 'L-pending-after-crash-loss', detail });
         else if (this.aclRace && this.pendingOnCollaborator(pendingChanges))
           result.known.push({
@@ -1550,6 +1588,42 @@ export class Simulation {
         return false;
     }
     return lacking;
+  }
+
+  // Each of `devices` waits only for changes that no member holds and that
+  // an instance held alone when it crashed or was removed.
+  waitsOnLostChanges(devices) {
+    const states = this.members()
+      .map((device) => device.state())
+      .filter(Boolean);
+    if (this.schedule.config.adapter === 'yjs')
+      return devices.every((device) => {
+        const dependencies = yjsDependencies(device.state());
+        return (
+          dependencies.length > 0 &&
+          dependencies.every(
+            ([client, clock]) =>
+              this.lostClocks.some(
+                (lost) =>
+                  lost.client === client &&
+                  lost.from <= clock &&
+                  clock < lost.clock,
+              ) &&
+              states.every((state) => Y.getState(state.store, client) <= clock),
+          )
+        );
+      });
+    return devices.every((device) => {
+      const missing = A.getMissingDeps(device.state(), []);
+      return (
+        missing.length > 0 &&
+        missing.every(
+          (hash) =>
+            this.lostHashes.has(hash) &&
+            !states.some((state) => A.hasHeads(state, [hash])),
+        )
+      );
+    });
   }
 
   pendingOnCollaborator(devices) {
