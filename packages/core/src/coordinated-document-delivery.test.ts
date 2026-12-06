@@ -7,6 +7,7 @@ import {
   splitDocumentPublication,
 } from './document-security-wire.js';
 import * as wire from './document-security-wire.js';
+import { preparedDocumentChange } from './document-crdt-session.js';
 import { testCRDT, testChanges } from './__testutils__/coordinated-document.js';
 import {
   coordinatedGroupFixture,
@@ -42,11 +43,39 @@ const push =
     document.push(value);
   };
 
+/** The test CRDT, reporting `paths.current` as each local edit's operation paths. */
+function recordingCRDT(paths: {
+  current: readonly (readonly string[])[];
+}): typeof testCRDT {
+  return {
+    ...testCRDT,
+    createDocumentSession(initial) {
+      const session = testCRDT.createDocumentSession!(initial);
+      const prepareLocal = session.prepareLocal.bind(session);
+      return Object.assign(session, {
+        prepareLocal: (...args: Parameters<typeof prepareLocal>) => {
+          const plan = prepareLocal(...args),
+            reported = paths.current;
+          return preparedDocumentChange(
+            plan.changes,
+            () => plan.isCurrent(),
+            () => plan.commit(),
+            () => plan.discard(),
+            () => plan.snapshot!(),
+            () => reported,
+          );
+        },
+      });
+    },
+  };
+}
+
 async function group(
   members: number,
   options: Omit<CoordinatedGroupOptions, 'members'> = {},
+  crdt = testCRDT,
 ) {
-  const g = await coordinatedGroupFixture(testCRDT, testChanges, {
+  const g = await coordinatedGroupFixture(crdt, testChanges, {
     members,
     ...options,
   });
@@ -217,6 +246,56 @@ describe('coordinated document delivery', () => {
       g.take();
       await g.doc(1).change(push(-1));
       expect(g.take()).toHaveLength(1);
+    } finally {
+      await g.close();
+    }
+  }, 120_000);
+
+  test('counts a path record that consecutive offline edits share once against the path bound, across a restart', async () => {
+    // A path of 32 segments of 1,024 units encodes as 32,899 bytes with its
+    // record, so 4 MiB of paths holds 127 distinct records.
+    const deep = (label: string) => [
+      Array.from({ length: 32 }, (_, depth) =>
+        `${label}/${depth}/`.padEnd(1024, 'x'),
+      ),
+    ];
+    const paths = { current: deep('shared') };
+    const g = await group(2, { subscribers: true }, recordingCRDT(paths));
+    try {
+      g.offline.add(1);
+      for (let value = 0; value < 300; value++)
+        await g.doc(1).change(push(value));
+      await g.doc(1).close();
+      await g.open(1);
+      await g.doc(1).change(push(300));
+      let distinct = 0,
+        failure: unknown;
+      while (distinct < 200 && failure === undefined) {
+        paths.current = deep(`${distinct}`);
+        try {
+          await g.doc(1).change(push(1_000 + distinct));
+          distinct++;
+        } catch (error) {
+          failure = error;
+        }
+      }
+      expect(failure).toBeInstanceOf(DocumentPublicationBacklogError);
+      expect((failure as Error).message).toMatch(
+        /4 MiB of distinct recorded paths/,
+      );
+      // The record 301 edits share and 126 others fill the bound, and an
+      // edit that repeats the latest record still fits.
+      expect(distinct).toBe(126);
+      paths.current = deep(`${distinct - 1}`);
+      await g.doc(1).change(push(-1));
+      g.offline.delete(1);
+      await expect(g.doc(1).retrySecurityPublications()).resolves.toMatchObject(
+        { pending: false },
+      );
+      for (const publication of g.take())
+        expect(await g.deliver(publication, [0])).toEqual([]);
+      expect(g.doc(1).document).toHaveLength(301 + 126 + 1);
+      expect(g.doc(0).document).toEqual(g.doc(1).document);
     } finally {
       await g.close();
     }
