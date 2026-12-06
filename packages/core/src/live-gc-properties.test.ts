@@ -1,10 +1,9 @@
 import { expect, jest, test } from '@jest/globals';
 import fc from 'fast-check';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { PeerborneDocument } from './peerborne-document.js';
 import { InvitationMembershipQueue } from './invitation-membership.js';
 import { crdtDocumentChangeNode } from './crdt-change-node.js';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 jest.mock('it-pipe', () => ({ pipe: jest.fn() }), { virtual: true });
 jest.mock(
@@ -452,18 +451,15 @@ test('garbage collection never deletes a pending candidate the document did not 
 });
 
 test('a writer cannot make garbage collection delete blocks the document did not store', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/gc-ownership.fixture.mjs`],
-    { timeout: 60_000 },
-  );
+  await runNodeTestFixture(`${__dirname}/gc-ownership.fixture.mjs`, 60_000);
 }, 70_000);
 
 test('checks the native offline Helia adapter with actual CIDs and pins', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--import', 'tsx', '--test', `${__dirname}/live-gc-native.fixture.mjs`],
-    { timeout: 60_000 },
+  await runNodeTestFixture(
+    `${__dirname}/live-gc-native.fixture.mjs`,
+    60_000,
+    undefined,
+    ['--import', 'tsx'],
   );
 }, 70_000);
 

@@ -1,6 +1,4 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { crdtDocumentChangeNode } from './crdt-change-node.js';
 import type { ChangesSerializer } from './changes-serializer.js';
 import {
@@ -18,6 +16,7 @@ import {
   type DocumentCheckpointSnapshot,
   type DocumentCheckpointState,
 } from './document-checkpoint.js';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 jest.mock(
   'multiformats',
@@ -683,26 +682,23 @@ describe('document checkpoint state', () => {
   });
 
   test('a restored checkpoint deletes blocks pruned before it was exported', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      ['--test', `${__dirname}/document-checkpoint-gc.fixture.mjs`],
-      { timeout: 60_000 },
+    await runNodeTestFixture(
+      `${__dirname}/document-checkpoint-gc.fixture.mjs`,
+      60_000,
     );
   }, 70_000);
 
   test('after Automerge, Yjs and Loro restore a checkpoint with a large snapshot, edits publish small frames a replica applies', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      ['--test', `${__dirname}/restored-checkpoint-frame.fixture.mjs`],
-      { timeout: 120_000 },
+    await runNodeTestFixture(
+      `${__dirname}/restored-checkpoint-frame.fixture.mjs`,
+      120_000,
     );
   }, 130_000);
 
   test('Automerge, Yjs and Loro documents larger than the former limit restore, and tampered checkpoints do not', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      ['--test', `${__dirname}/large-checkpoint.fixture.mjs`],
-      { timeout: 150_000 },
+    await runNodeTestFixture(
+      `${__dirname}/large-checkpoint.fixture.mjs`,
+      150_000,
     );
   }, 160_000);
 
@@ -955,10 +951,9 @@ describe('encrypted checkpoint', () => {
   });
 
   test('restores only under its key, path and commitment on a real document', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      ['--test', `${__dirname}/encrypted-checkpoint.fixture.mjs`],
-      { timeout: 60_000 },
+    await runNodeTestFixture(
+      `${__dirname}/encrypted-checkpoint.fixture.mjs`,
+      60_000,
     );
   }, 70_000);
 });

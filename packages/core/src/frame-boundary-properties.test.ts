@@ -1,7 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
 import fc from 'fast-check';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { boundedFieldEnd, frameCopyLength } from './policy/frame-layout.js';
 import {
   serializeGroupSecurityTransitionRecord,
@@ -11,6 +9,7 @@ import {
   MEMBERSHIP_CONTROL_VERSION,
   serializeMembershipControlRecord,
 } from './membership-control-record.js';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 const u32 = fc.integer({ min: 0, max: 0xffffffff });
 
@@ -67,15 +66,11 @@ describe('generated binary framing boundaries', () => {
   });
 
   test('checks native ESM stream chunk properties', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      [
-        '--import',
-        'tsx',
-        '--test',
-        `${__dirname}/frame-native-properties.fixture.mjs`,
-      ],
-      { timeout: 60_000 },
+    await runNodeTestFixture(
+      `${__dirname}/frame-native-properties.fixture.mjs`,
+      60_000,
+      undefined,
+      ['--import', 'tsx'],
     );
   }, 70_000);
 
