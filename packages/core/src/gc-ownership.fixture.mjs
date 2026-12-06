@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { unixfs } from '@helia/unixfs';
 import { MemoryBlockstore } from 'blockstore-core/memory';
@@ -162,6 +163,53 @@ for (const mode of ['deferred', 'inline'])
         await node.other.close();
       }
     });
+
+const digest = (cid) => Buffer.from(cid.multihash.bytes).toString('hex');
+
+async function storedDigests(blockstore) {
+  const digests = new Map();
+  for await (const { cid } of blockstore.getAll())
+    digests.set(digest(cid), cid);
+  return digests;
+}
+
+test('GC deletes every UnixFS block of a change stored in several chunks', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const blockstore = new MemoryBlockstore();
+  const fixture = await documentFixture({
+    index: 1,
+    path: '/large-change-gc',
+    blockstore,
+    compaction,
+  });
+  try {
+    const { document } = fixture;
+    await document.change((doc) => doc.getMap('root').set('base', 1));
+    const before = await storedDigests(blockstore);
+    const large = randomBytes(900 * 1024).toString('base64');
+    await document.change((doc) => doc.getMap('root').set('large', large));
+    const root = document._lastSyncMessage.changeId;
+    const added = [...(await storedDigests(blockstore))]
+      .filter(([key]) => !before.has(key))
+      .map(([, cid]) => cid);
+    assert.equal(CID.parse(root).code, 0x70);
+    assert.ok(added.some((cid) => digest(cid) === digest(CID.parse(root))));
+    assert.ok(added.length >= 3);
+
+    for (let index = 0; index < 12; index++)
+      await document.change((doc) => doc.getMap('root').set(`e${index}`, 1));
+    await document.collectGarbage();
+
+    const left = [];
+    for (const cid of added)
+      if (await blockstore.has(cid)) left.push(cid.toString());
+    assert.deepEqual(left, []);
+    assert.equal(document._ownBlocks.has(root), false);
+  } finally {
+    await fixture.close();
+  }
+});
 
 test('a restored checkpoint keeps the ownership check on waiting candidates', async (t) => {
   t.mock.method(console, 'log', () => {});

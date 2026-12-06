@@ -414,6 +414,8 @@ application, so a pruned CID alone never makes its block deletable. Blocks
 fetched from peers, other documents' blocks and application data stay in the
 blockstore. The document remembers at most 32,768 stored blocks; when that
 record is full, it forgets the oldest one, which then stays in the blockstore.
+A change over 1 MiB is stored as several UnixFS blocks under one root, and
+the document deletes them together.
 
 When the retained tree changes during a collection, the remaining blocks are
 checked again against the new tree and the collection continues, so a writer

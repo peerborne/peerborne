@@ -23,6 +23,7 @@ import {
 } from './anti-entropy.js';
 import {
   DocumentBlockReadLimitError,
+  listUnixFSFileBlocks,
   MAX_DOCUMENT_BLOCK_BYTES,
   readDocumentBlock,
   type DocumentBlockReadOptions,
@@ -6783,7 +6784,13 @@ export class PeerborneDocument<
           },
           isPinned: (cid) => this.swarm.heliaNode.pins.isPinned(CID.parse(cid)),
           remove: async (cid) => {
-            await this.swarm.heliaNode.blockstore.delete(CID.parse(cid));
+            // A change over one UnixFS chunk is a dag-pb root over leaves
+            // this document wrote with it.
+            const { blockstore } = this.swarm.heliaNode;
+            const root = CID.parse(cid);
+            for (const block of await listUnixFSFileBlocks(blockstore, root))
+              await blockstore.delete(block);
+            await blockstore.delete(root);
           },
           completed: (cid, outcome) => {
             if (outcome !== 'deleted') return;
