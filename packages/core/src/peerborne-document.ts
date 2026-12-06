@@ -217,6 +217,7 @@ import {
   computeServedFrontier,
   describedCids,
   findInlineNodes,
+  inlineCitedChanges,
   stripInlineChanges,
   MAX_CROSS_LINKS,
   MAX_RECENT_TIPS,
@@ -5684,6 +5685,21 @@ export class PeerborneDocument<
     return writers.users();
   }
 
+  /** The ACL nodes the tree at `rootId` cites and nowhere carries inline. */
+  private _citedACLNodes(
+    rootId: string | undefined,
+    root: CRDTChangeNode<ChangesType>,
+  ): string[] {
+    const acl = new Set<string>();
+    for (const { nodeId, kind } of collectBoundedChangeTree(rootId, root))
+      if (
+        nodeId !== undefined &&
+        (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode)
+      )
+        acl.add(nodeId);
+    return citedWithoutChanges(rootId, root).filter((cid) => acl.has(cid));
+  }
+
   private async _signAsWriter(
     message: CRDTSyncMessage<ChangesType>,
   ): Promise<string> {
@@ -8414,6 +8430,11 @@ export class PeerborneDocument<
             stopBelowNodeIds.add(servedSnapshotBoundary);
           }
           let hashOnlyCids: string[];
+          // A first load verifies its snapshot against the writers the ACL
+          // pre-pass merges from inline nodes, beneath the snapshot boundary
+          // too, so the ACL nodes the tree only cites are fetched and carried
+          // inline.
+          let citedACL: string[] = [];
           try {
             hashOnlyCids =
               message.changes === undefined
@@ -8425,6 +8446,12 @@ export class PeerborneDocument<
                     message.changes,
                     stopBelowNodeIds,
                   );
+            if (
+              loadWriterAdmission === 'bootstrap' &&
+              message.snapshot !== undefined &&
+              message.changes !== undefined
+            )
+              citedACL = this._citedACLNodes(message.changeId, message.changes);
           } catch {
             console.warn(
               `Load response for ${this.documentPath}: malformed change tree, skipping peer`,
@@ -8443,7 +8470,12 @@ export class PeerborneDocument<
               knownBeforeSync,
             ),
           );
-          const cidsToPrefetch = hashOnlyCids.filter((cid) => needed.has(cid));
+          const cidsToPrefetch = [
+            ...new Set([
+              ...hashOnlyCids.filter((cid) => needed.has(cid)),
+              ...citedACL,
+            ]),
+          ];
           if (cidsToPrefetch.length > 0) {
             const { missingCids, limitExceeded } =
               await prefetchLoadBlocks(cidsToPrefetch);
@@ -8455,6 +8487,27 @@ export class PeerborneDocument<
               );
               return false;
             }
+          }
+          if (citedACL.length > 0) {
+            const changes = new Map<string, ChangesType>();
+            try {
+              for (const cid of citedACL)
+                changes.set(
+                  cid,
+                  await this._decodeBlock(
+                    CID.parse(cid),
+                    prefetchedBlocks.get(cid)!,
+                    signal,
+                  ),
+                );
+            } catch {
+              throwIfLoadAborted(signal);
+              console.warn(
+                `Load response for ${this.documentPath}: a cited ACL block could not be decoded before state application, skipping peer`,
+              );
+              return false;
+            }
+            inlineCitedChanges(message.changeId, message.changes!, changes);
           }
         }
         const syncResult = requireCompleteCids || trackedBootstrapLoad
