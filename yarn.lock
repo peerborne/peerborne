@@ -4150,7 +4150,6 @@ __metadata:
     "@helia/unixfs": "npm:^8.0.9"
     "@ipld/dag-cbor": "npm:^11.0.0"
     "@ipld/dag-json": "npm:^12.0.0"
-    "@ipld/dag-pb": "npm:^4.2.0"
     "@libp2p/autonat": "npm:^3.0.33"
     "@libp2p/bootstrap": "npm:^12.0.37"
     "@libp2p/circuit-relay-v2": "npm:^4.2.18"

@@ -1,5 +1,4 @@
 import { unixfs } from '@helia/unixfs';
-import { decode as decodeDagPB } from '@ipld/dag-pb';
 import type { Helia } from 'helia';
 import type { CID } from 'multiformats';
 import { assertPositiveSafeByteLimit } from './internal/byte-limits.js';
@@ -134,22 +133,28 @@ export async function readDocumentBlock(
 
 const MAX_UNIXFS_NODE_BYTES = 2 * 1024 * 1024;
 
+interface DagPBNode {
+  readonly Links: readonly { readonly Hash: CID }[];
+}
+
 /**
  * The blocks beneath a UnixFS file root that `addBytes` wrote: interior
  * nodes and leaves, read from local storage only. A root that is not a
  * dag-pb node has none, and a block that is no longer stored is skipped.
  */
 export async function listUnixFSFileBlocks(
-  blockstore: Pick<Helia['blockstore'], 'get' | 'has'>,
+  helia: Pick<Helia, 'blockstore' | 'getCodec'>,
   root: CID,
 ): Promise<CID[]> {
   const blocks: CID[] = [];
   const nodes = [root];
   for (let next = nodes.pop(); next !== undefined; next = nodes.pop()) {
-    if (next.code !== DAG_PB_CODEC || !(await blockstore.has(next))) continue;
-    const node = decodeDagPB(
+    if (next.code !== DAG_PB_CODEC || !(await helia.blockstore.has(next)))
+      continue;
+    const codec = await helia.getCodec<DagPBNode>(DAG_PB_CODEC);
+    const node = codec.decode(
       await readUint8Iterable(
-        blockstore.get(next, { offline: true }),
+        helia.blockstore.get(next, { offline: true }),
         MAX_UNIXFS_NODE_BYTES,
       ),
     );

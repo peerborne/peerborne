@@ -6786,11 +6786,11 @@ export class PeerborneDocument<
           remove: async (cid) => {
             // A change over one UnixFS chunk is a dag-pb root over leaves
             // this document wrote with it.
-            const { blockstore } = this.swarm.heliaNode;
+            const helia = this.swarm.heliaNode;
             const root = CID.parse(cid);
-            for (const block of await listUnixFSFileBlocks(blockstore, root))
-              await blockstore.delete(block);
-            await blockstore.delete(root);
+            for (const block of await listUnixFSFileBlocks(helia, root))
+              await helia.blockstore.delete(block);
+            await helia.blockstore.delete(root);
           },
           completed: (cid, outcome) => {
             if (outcome !== 'deleted') return;
