@@ -492,10 +492,27 @@ A writer that adopts another writer's pruned tree, under a snapshot it never
 received, can hold changes that neither its tree nor its own latest snapshot
 conveys. Before it serves a load, a writer therefore checks that every change
 it holds is carried or cited by its tree or covered by its latest snapshot,
-and otherwise takes a snapshot first. A load that is not a first load fetches
-and installs only the changes above the served snapshot's boundary, which the
-agreed digest binds, and fails unless it applies or already holds that
-snapshot.
+and otherwise takes a snapshot first if the time the request has already
+waited and the time its last snapshot took come to at most 1 s. A large
+document's snapshot can take longer than the 5 s a load request may, so
+otherwise the writer serves the probe and the load what it can serve without
+one and takes the snapshot in the background for later loads. It starts the
+load timeout (5 s by default) and 2 s more after the request, once no
+authorized load response is being prepared or sent, and 30 s after the
+request at the latest. A load that the writer could not serve at all without
+the snapshot, because its tree cites blocks the writer does not store, still
+takes it first. However many requests arrive, a writer takes such a snapshot
+at most once at a time, and no sooner than four times as long after the last
+as that one took, and at least 1 s; a load that cannot be served without one
+sooner is declined until the background snapshot is taken. An invitation
+catch-up, which needs every change, takes the snapshot first regardless.
+That stays bounded because a writer takes one only while it holds changes
+that its tree and snapshot cannot convey, or its tree cites blocks it does
+not store, which only other writers' frames cause, and the first catch-up's
+snapshot covers them for the rest. A
+load that is not a first load fetches and installs only the changes above the served
+snapshot's boundary, which the agreed digest binds, and fails unless it
+applies or already holds that snapshot.
 
 A responder captures the state it serves a load as soon as the frame it is
 applying finishes, ahead of the frames queued behind it, serves the response
