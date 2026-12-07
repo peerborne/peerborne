@@ -682,6 +682,9 @@ export class Simulation {
         loadIntervalMs: 5_000,
       },
       ...(c.quorum === false && { loadQuorumEnabled: false }),
+      ...(c.loadTimeoutMs !== undefined && {
+        loadQuorumTimeoutMs: c.loadTimeoutMs,
+      }),
       ...(c.loads && {
         resolveLoadSecurityCommitments: commitments,
         resolveTrustedDocumentWriters: () => [this.founderIdentity.publicKey],

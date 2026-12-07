@@ -13,7 +13,8 @@
     "churn": false,
     "late": false,
     "inviteRole": "editor",
-    "keepDelay": 120
+    "keepDelay": 120,
+    "loadTimeoutMs": 5000
   },
   "ops": [
     {
