@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeAll, jest } from '@jest/globals';
-import { createECDH } from 'node:crypto';
+import { createECDH, createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import {
   ACLActorUnavailableError,
@@ -462,6 +462,28 @@ describe('AutomergeProvider', () => {
       expect(count).toBe(1);
       expect({ ...batched }).toEqual({ list: [0] });
       expect(JSON.stringify(replica)).toBe(before);
+    });
+
+    test('stops before a frame whose header and checksum read but whose operations do not decode', () => {
+      const { baseChanges, frames } = edits(3);
+      const replica = replicaOf(baseChanges);
+      const corrupt = new Uint8Array(frames[1]![0]!);
+      corrupt[corrupt.length - 1] ^= 0xff;
+      corrupt.set(
+        createHash('sha256')
+          .update(corrupt.subarray(8))
+          .digest()
+          .subarray(0, 4),
+        4,
+      );
+      expect(() => decodeChange(corrupt as BinaryChange)).toThrow();
+      const [batched, count] = provider.remoteChangeBatch(replica, [
+        [frames[0]!],
+        [[corrupt as BinaryChange]],
+        [frames[2]!],
+      ])!;
+      expect(count).toBe(1);
+      expect({ ...batched }).toEqual({ list: [0] });
     });
   });
 });

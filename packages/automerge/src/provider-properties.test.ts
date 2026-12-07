@@ -6,8 +6,27 @@ import {
   jest,
   test,
 } from '@jest/globals';
+import { createHash } from 'node:crypto';
 import fc from 'fast-check';
-import { clone, from, init, type Change, type Doc } from '@automerge/automerge';
+import {
+  applyChanges,
+  change,
+  clone,
+  decodeChange,
+  free,
+  from,
+  getActorId,
+  getChangesMetaSince,
+  getChangesSince,
+  getHeads,
+  getMissingDeps,
+  hasHeads,
+  init,
+  load,
+  merge,
+  type Change,
+  type Doc,
+} from '@automerge/automerge';
 import { mergeACLChanges } from '@peerborne/core';
 import {
   AutomergeACL,
@@ -160,6 +179,284 @@ describe('Automerge provider generated delivery histories', () => {
         },
       ),
       { seed: 9432, numRuns: 150, examples: [[[], 0, 0]] },
+    );
+  });
+});
+
+function decodedHashes(changes: Change[]): string[] {
+  return changes.map((bytes) => decodeChange(bytes).hash);
+}
+
+function decodingRemoteChangeBatch<T>(
+  document: Doc<T>,
+  batch: readonly (readonly Change[][])[],
+): readonly [Doc<T>, number] | undefined {
+  const buffered = new Set(getMissingDeps(document, []));
+  const added = new Set<string>();
+  const changes: Change[] = [];
+  let frames = 0;
+  for (const sets of batch) {
+    const frame = sets.flat();
+    let headers: { hash: string; deps: string[] }[];
+    try {
+      headers = frame.map((bytes) => decodeChange(bytes));
+    } catch {
+      break;
+    }
+    const own = new Set(headers.map(({ hash }) => hash));
+    const outside = new Set<string>();
+    for (const { deps } of headers)
+      for (const dependency of deps)
+        if (!own.has(dependency) && !added.has(dependency))
+          outside.add(dependency);
+    if (
+      [...own].some((hash) => buffered.has(hash)) ||
+      (outside.size !== 0 && !hasHeads(document, [...outside]))
+    )
+      break;
+    for (const hash of own) added.add(hash);
+    changes.push(...frame);
+    frames++;
+  }
+  if (frames === 0) return undefined;
+  const copy = clone(document, { actor: getActorId(document) });
+  let next: Doc<T>;
+  try {
+    [next] = applyChanges(copy, changes);
+  } catch {
+    free(copy);
+    return undefined;
+  }
+  if (!hasHeads(next, [...added])) {
+    free(next);
+    return undefined;
+  }
+  return [next, frames];
+}
+
+function mergingApplySnapshot<T>(
+  provider: AutomergeProvider<T>,
+  document: Doc<T>,
+  snapshot: Change[],
+): Doc<T> {
+  const empty = getHeads(document).length === 0;
+  const loaded = load<T>(
+    snapshot[0]!,
+    empty ? { actor: getActorId(document) } : undefined,
+  );
+  const declared = provider.actorBinding.stateActors(snapshot);
+  const actual = new Set(
+    getChangesMetaSince(loaded, []).map(({ actor }) => actor),
+  );
+  if (
+    declared.size !== actual.size ||
+    [...actual].some((actor) => !declared.has(actor))
+  )
+    throw new Error('Automerge snapshot changes do not match its actor table');
+  if (empty && getMissingDeps(document, []).length === 0) return loaded;
+  return merge(document, loaded);
+}
+
+function rebuiltChangesSinceSnapshot<T>(
+  document: Doc<T>,
+  snapshot: Change[],
+  heads: string[],
+): Change[] | undefined {
+  if (!hasHeads(document, heads)) return undefined;
+  const changes = getChangesSince(document, heads);
+  const bytes = changes.reduce((sum, change) => sum + change.length, 0);
+  return bytes <= snapshot[0]!.length / 8 ? changes : undefined;
+}
+
+const historyStep = fc.record({
+  author: fc.integer({ min: 0, max: 2 }),
+  syncFrom: fc.integer({ min: 0, max: 3 }),
+  key: fc.integer({ min: 0, max: 3 }).map((index) => `key${index}`),
+  value: fc.oneof(
+    fc.integer(),
+    fc.string({ maxLength: 300 }),
+    fc.string({ minLength: 500, maxLength: 1500 }),
+  ),
+  remove: fc.boolean(),
+});
+const corruption = fc.option(
+  fc.record({
+    frame: fc.nat(),
+    position: fc.nat(),
+    flip: fc.integer({ min: 1, max: 255 }),
+    checksum: fc.boolean(),
+  }),
+  { nil: undefined },
+);
+
+describe('Automerge provider paths that neither decode nor rebuild changes', () => {
+  beforeAll(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(0);
+  });
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('agree with decoding each change, rebuilding history and merging each snapshot into the document', () => {
+    const provider = new AutomergeProvider<PropertyDocument>();
+    const serializer = new AutomergeJSONSerializer();
+    const wire = (changes: Change[]) =>
+      serializer.deserializeChanges(serializer.serializeChanges(changes));
+    fc.assert(
+      fc.property(
+        fc.array(historyStep, { minLength: 1, maxLength: 10 }),
+        fc.array(fc.nat(), { maxLength: 12 }),
+        fc.array(fc.array(fc.nat(), { minLength: 1, maxLength: 2 }), {
+          maxLength: 4,
+        }),
+        corruption,
+        (steps, delivery, framing, corrupt) => {
+          const genesis = from<PropertyDocument>(
+            { values: {} },
+            { actor: '01' },
+          );
+          const authors = ['02', '03', '04'].map((actor) =>
+            clone(genesis, { actor }),
+          );
+          const packets: Change[][] = [provider.getHistory(genesis)];
+          const snapshots: Change[][] = [provider.getSnapshot(genesis)];
+          for (const step of steps) {
+            if (step.syncFrom < authors.length && step.syncFrom !== step.author)
+              authors[step.author] = merge(
+                authors[step.author]!,
+                authors[step.syncFrom]!,
+              );
+            let changes: Change[];
+            [authors[step.author], changes] = provider.localChange(
+              authors[step.author]!,
+              '',
+              (draft) => {
+                if (step.remove) delete draft.values[step.key];
+                else draft.values[step.key] = step.value;
+              },
+            );
+            if (changes.length === 0) continue;
+            packets.push(changes);
+            snapshots.push(provider.getSnapshot(authors[step.author]!));
+          }
+          const packet = (index: number) =>
+            wire(packets[index % packets.length]!);
+          const delivered = () =>
+            delivery.reduce(
+              (document, index) =>
+                provider.remoteChange(document, packet(index)),
+              init<PropertyDocument>({ actor: '05' }),
+            );
+          const replica = delivered();
+          for (const changes of packets.map((_, index) => packet(index)))
+            expect(provider.hasIntegrated(replica, changes)).toBe(
+              hasHeads(replica, decodedHashes(changes)),
+            );
+
+          const batch = framing.map((frame) => frame.map(packet));
+          if (corrupt !== undefined && batch.length !== 0) {
+            const sets = batch[corrupt.frame % batch.length]!;
+            const bytes = new Uint8Array(sets[0]![0]!);
+            bytes[bytes.length - 1 - (corrupt.position % (bytes.length - 9))] ^=
+              corrupt.flip;
+            if (corrupt.checksum)
+              bytes.set(
+                createHash('sha256')
+                  .update(bytes.subarray(8))
+                  .digest()
+                  .subarray(0, 4),
+                4,
+              );
+            sets[0] = [bytes, ...sets[0]!.slice(1)];
+          }
+          const batched = provider.remoteChangeBatch(replica, batch);
+          const decoded = decodingRemoteChangeBatch(replica, batch);
+          expect(batched?.[1]).toBe(decoded?.[1]);
+          if (batched !== undefined && decoded !== undefined) {
+            expect(getHeads(batched[0])).toEqual(getHeads(decoded[0]));
+            expect(batched[0]).toEqual(decoded[0]);
+          }
+
+          for (const snapshot of snapshots) {
+            const heads = getHeads(load(snapshot[0]!));
+            for (const document of [...authors, replica])
+              expect(
+                provider.getChangesSinceSnapshot(document, wire(snapshot)),
+              ).toEqual(
+                rebuiltChangesSinceSnapshot(document, wire(snapshot), heads),
+              );
+          }
+
+          const targets = [
+            delivered,
+            () => clone(authors[0]!, { actor: '06' }),
+            () => clone(authors[2]!, { actor: '06' }),
+          ];
+          const edit = (draft: PropertyDocument) => {
+            draft.witnessA = 1;
+          };
+          for (const snapshot of [
+            snapshots[0]!,
+            snapshots[delivery.length % snapshots.length]!,
+            snapshots.at(-1)!,
+          ])
+            for (const target of targets) {
+              const applied = provider.applySnapshot(target(), wire(snapshot));
+              const merged = mergingApplySnapshot(
+                provider,
+                target(),
+                wire(snapshot),
+              );
+              expect(applied).toEqual(merged);
+              expect(getHeads(applied)).toEqual(getHeads(merged));
+              expect(getMissingDeps(applied, [])).toEqual(
+                getMissingDeps(merged, []),
+              );
+              expect(getActorId(applied)).toBe(getActorId(merged));
+              expect(provider.localChange(applied, '', edit)[1]).toEqual(
+                provider.localChange(merged, '', edit)[1],
+              );
+            }
+        },
+      ),
+      {
+        seed: 9436,
+        numRuns: 50,
+        examples: [
+          [
+            [
+              {
+                author: 0,
+                syncFrom: 3,
+                key: 'key0',
+                value: 'text',
+                remove: false,
+              },
+            ],
+            [],
+            [],
+            undefined,
+          ],
+        ],
+      },
+    );
+  });
+
+  test('refuse an outdated document as merging into it does', () => {
+    const provider = new AutomergeProvider<PropertyDocument>();
+    const source = change(
+      from<PropertyDocument>({ values: {} }, { actor: '01' }),
+      (draft) => {
+        draft.values.key = 'saved';
+      },
+    );
+    const snapshot = provider.getSnapshot(source);
+    const outdated = from<PropertyDocument>({ values: {} }, { actor: '02' });
+    change(outdated, (draft) => {
+      draft.witnessA = 1;
+    });
+    expect(() => provider.applySnapshot(outdated, snapshot)).toThrow(
+      'out of date',
     );
   });
 });

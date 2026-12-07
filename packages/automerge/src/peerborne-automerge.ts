@@ -8,11 +8,11 @@ import {
   getChanges,
   getConflicts,
   getActorId,
+  getBackend,
   getObjectId,
   applyChanges,
   getMissingDeps,
   getChangesMetaSince,
-  getChangesSince,
   getHeads,
   hasHeads,
   Change as BinaryChange,
@@ -21,6 +21,7 @@ import {
   load,
   merge,
   free,
+  stats,
 } from '@automerge/automerge';
 
 import {
@@ -73,6 +74,7 @@ import {
 } from '@peerborne/core';
 import { Base64 } from 'js-base64';
 import { AutomergeOperationIndex } from './operation-targets.js';
+import { sha256 } from './sha256.js';
 
 const {
   toHex,
@@ -97,32 +99,6 @@ export { serializeKey, deserializeKey };
 const assertSerializedDocumentKey: typeof canonicalKeychain.assertSerializedDocumentKey = canonicalKeychain.assertSerializedDocumentKey;
 
 const assertCanonicalKeychainEntry: typeof canonicalKeychain.assertCanonicalKeychainEntry = canonicalKeychain.assertCanonicalKeychainEntry;
-
-interface AutomergeChangeHeader {
-  readonly hash: string;
-  readonly deps: readonly string[];
-}
-
-// Peerborne checks a waiting change again with the same bytes, so decode each
-// change once.
-const automergeChangeHeaders = new WeakMap<
-  BinaryChange,
-  AutomergeChangeHeader
->();
-
-function automergeChangeHeader(change: BinaryChange): AutomergeChangeHeader {
-  let header = automergeChangeHeaders.get(change);
-  if (header === undefined) {
-    const { hash, deps } = decodeChange(change);
-    header = { hash, deps };
-    automergeChangeHeaders.set(change, header);
-  }
-  return header;
-}
-
-function automergeChangeHash(change: BinaryChange): string {
-  return automergeChangeHeader(change).hash;
-}
 
 export type AutomergeDocumentChangeHandler<T = any> =
   PeerborneDocumentChangeHandler<Doc<T>, CryptoKey>;
@@ -202,6 +178,97 @@ function automergeChangeActor(change: unknown): string {
         })
       : undefined;
   return actor ?? decodeChange(change).actor;
+}
+
+interface AutomergeChangeHeader {
+  readonly hash: string;
+  readonly deps: readonly string[];
+}
+
+// Peerborne checks a waiting change again with the same bytes, so read each
+// change once.
+const automergeChangeHeaders = new WeakMap<
+  BinaryChange,
+  AutomergeChangeHeader
+>();
+
+function decodedChangeHeader(change: BinaryChange): AutomergeChangeHeader {
+  const { hash, deps } = decodeChange(change);
+  return { hash, deps };
+}
+
+/**
+ * The hash and dependencies of an uncompressed change chunk. Automerge hashes
+ * the chunk as the SHA-256 of everything after its checksum, which holds the
+ * first four bytes of that hash; decodeChange() also decodes every operation.
+ */
+function uncompressedChangeHeader(
+  change: BinaryChange,
+): AutomergeChangeHeader | undefined {
+  if (automergeChunkType(change) !== AUTOMERGE_CHANGE_CHUNK) return undefined;
+  const deps = readAutomergeChunk(change, ({ uleb, hex }) => {
+    const count = uleb();
+    if (count === undefined) return undefined;
+    const hashes: string[] = [];
+    for (let index = 0; index < count; index++) {
+      const dependency = hex(AUTOMERGE_HASH_BYTES);
+      if (dependency === undefined) return undefined;
+      hashes.push(dependency);
+    }
+    return hashes;
+  });
+  if (deps === undefined) return undefined;
+  const hash = sha256(change.subarray(8));
+  return equalBytes(hash.subarray(0, 4), change.subarray(4, 8))
+    ? { hash: toHex(hash), deps }
+    : undefined;
+}
+
+function automergeChangeHeader(change: BinaryChange): AutomergeChangeHeader {
+  let header = automergeChangeHeaders.get(change);
+  if (header === undefined) {
+    header = uncompressedChangeHeader(change) ?? decodedChangeHeader(change);
+    automergeChangeHeaders.set(change, header);
+  }
+  return header;
+}
+
+function automergeChangeHash(change: BinaryChange): string {
+  return automergeChangeHeader(change).hash;
+}
+
+function isDecodableChange(change: BinaryChange): boolean {
+  try {
+    decodeChange(change);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * hasHeads() rebuilds each change it looks up from the document's operations,
+ * so look up only the metadata of each.
+ */
+function holdsChanges(
+  document: Doc<unknown>,
+  hashes: Iterable<string>,
+): boolean {
+  const backend = getBackend(document);
+  for (const hash of hashes)
+    if (!backend.getChangeMetaByHash(hash)) return false;
+  return true;
+}
+
+// change() refuses an outdated document or a view, and makes no change when
+// the callback makes none.
+function isWritable(document: Doc<unknown>): boolean {
+  try {
+    change(document, () => {});
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -473,11 +540,11 @@ export class AutomergeProvider<T = any>
           }
           const missing = [...dependencies].filter(
             (dependency) =>
-              !hashes.has(dependency) && !hasHeads(document, [dependency]),
+              !hashes.has(dependency) && !holdsChanges(document, [dependency]),
           );
           if (missing.length !== 0)
             throw new DocumentCausalDependencyError(
-              () => !closed && hasHeads(document, missing),
+              () => !closed && holdsChanges(document, missing),
             );
         }
         return stage((base) => {
@@ -530,8 +597,7 @@ export class AutomergeProvider<T = any>
     // size of the objects, however few operations it adds.
     const buffered = new Set(getMissingDeps(document, []));
     const added = new Set<string>();
-    const changes: BinaryChange[] = [];
-    let frames = 0;
+    const frames: BinaryChange[][] = [];
     for (const sets of batch) {
       const frame = sets.flat();
       let headers: AutomergeChangeHeader[];
@@ -548,33 +614,39 @@ export class AutomergeProvider<T = any>
             outside.add(dependency);
       if (
         [...own].some((hash) => buffered.has(hash)) ||
-        (outside.size !== 0 && !hasHeads(document, [...outside]))
+        !holdsChanges(document, outside)
       )
         break;
       for (const hash of own) added.add(hash);
-      changes.push(...frame);
-      frames++;
+      frames.push(frame);
     }
-    if (frames === 0) return undefined;
+    if (frames.length === 0) return undefined;
     const copy = clone(document, { actor: getActorId(document) });
     let next: Doc<T>;
     try {
-      [next] = applyChanges(copy, changes);
+      [next] = applyChanges(copy, frames.flat());
     } catch {
       free(copy);
-      return undefined;
+      // A header read without decoding can admit a change whose operations
+      // do not parse; the batch ends before the frame that carries it.
+      const valid = frames.findIndex(
+        (frame) => !frame.every(isDecodableChange),
+      );
+      return valid > 0
+        ? this.remoteChangeBatch(document, batch.slice(0, valid))
+        : undefined;
     }
-    if (!hasHeads(next, [...added])) {
+    if (!holdsChanges(next, added)) {
       free(next);
       return undefined;
     }
-    return [next, frames];
+    return [next, frames.length];
   }
   hasIntegrated(document: Doc<T>, changes: BinaryChange[]): boolean {
     // applyChanges() queues a change whose dependencies are missing, and
-    // getAllChanges() and save() leave the queue out. hasHeads() looks up
+    // getAllChanges() and save() leave the queue out. holdsChanges() looks up
     // applied history only, so this costs the same however long the queue is.
-    return hasHeads(document, changes.map(automergeChangeHash));
+    return holdsChanges(document, changes.map(automergeChangeHash));
   }
   getHistory(document: Doc<T>): BinaryChange[] {
     return getAllChanges(document);
@@ -594,26 +666,33 @@ export class AutomergeProvider<T = any>
       Array.isArray(snapshot) && snapshot.length === 1
         ? documentChunkHeads(snapshot[0])
         : undefined;
-    if (heads === undefined || !hasHeads(document, heads)) return undefined;
+    if (heads === undefined || !holdsChanges(document, heads)) return undefined;
     // Applying a change costs several times what loading it from a save
-    // does, so restore from a full save unless few changes follow.
-    const changes = getChangesSince(document, heads);
+    // does, so restore from a full save unless few changes follow. Automerge
+    // rebuilds each change from the document's operations, so stop
+    // rebuilding once they are too many.
+    const limit = snapshot[0]!.length / 8;
+    const backend = getBackend(document);
+    const changes: BinaryChange[] = [];
     let bytes = 0;
-    for (const change of changes) bytes += change.length;
-    return bytes <= snapshot[0]!.length / 8 ? changes : undefined;
+    for (const { hash } of getChangesMetaSince(document, heads)) {
+      const change = backend.getChangeByHash(hash)!;
+      bytes += change.length;
+      if (bytes > limit) return undefined;
+      changes.push(change);
+    }
+    return changes;
   }
   applySnapshot(document: Doc<T>, snapshot: BinaryChange[]): Doc<T> {
     // snapshot is [save(doc)] -- a single-element array containing a save buffer.
-    // Load it into a new document and merge with the current one to preserve
-    // any concurrent changes not included in the snapshot. An empty document
-    // with nothing queued takes the loaded one under its own actor instead.
+    // Load it under the document's actor and merge the two to preserve any
+    // concurrent changes not included in the snapshot. An empty document
+    // with nothing queued takes the loaded one instead.
     // Actor binding reads the snapshot's actors from its chunk header, so
     // merge only a document whose changes have exactly those actors.
-    const empty = getHeads(document).length === 0;
-    const loaded = load<T>(
-      snapshot[0] as unknown as Uint8Array,
-      empty ? { actor: getActorId(document) } : undefined,
-    );
+    const loaded = load<T>(snapshot[0] as unknown as Uint8Array, {
+      actor: getActorId(document),
+    });
     const declared = automergeStateActors(snapshot);
     const actual = loadedDocumentActors(loaded);
     if (
@@ -625,8 +704,17 @@ export class AutomergeProvider<T = any>
         'Automerge snapshot changes do not match its actor table',
       );
     }
-    if (empty && getMissingDeps(document, []).length === 0) return loaded;
-    return merge(document, loaded);
+    const queued = getMissingDeps(document, []).length !== 0;
+    if (!queued && getHeads(document).length === 0) return loaded;
+    // merge() applies the operations of the changes only its second document
+    // holds, so merge the document with fewer operations into the other.
+    // Only the document holds changes queued for missing dependencies, and
+    // merge() refuses an outdated document or a view.
+    return !queued &&
+      isWritable(document) &&
+      stats(document).numOps <= stats(loaded).numOps
+      ? merge(loaded, document)
+      : merge(document, loaded);
   }
   hasPendingChanges(document: Doc<T>): boolean {
     return getMissingDeps(document, []).length > 0;
@@ -652,7 +740,7 @@ export class AutomergeProvider<T = any>
         ).join(''),
       );
     try {
-      return hasHeads(document, heads);
+      return holdsChanges(document, heads);
     } catch {
       return false;
     }
