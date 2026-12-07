@@ -57,7 +57,7 @@ still an application requirement:
 |-----------|---------|-----------|
 | `loadQuorumK` | 3 | Caps the connected peers probed; fewer connected peers reduce effective K |
 | `loadQuorumQ` | Majority of effective K | `floor(K / 2) + 1`; an explicit value is never lowered |
-| `loadQuorumTimeoutMs` | 5000 | Per-peer probe timeout; peer probes run in parallel. A load response waits this long for its first bytes and between chunks; the whole transfer may take longer while it moves at 64 KiB/s or more |
+| `loadQuorumTimeoutMs` | 5000 | Per-peer probe timeout; peer probes run in parallel. A load response waits this long for its first bytes and between chunks; the whole transfer may take longer while it moves at 128 KiB/s or more, up to twice this plus 80 s for one peer's snapshot-load and doc-load together |
 | `loadQuorumAllowSinglePeer` | `false` | Requires an explicit opt-in before effective K = 1 can pass; not needed for a single-writer document or for catch-up from a writer replica's only other writer |
 
 Source: [`peerborne-config.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/core/src/peerborne-config.ts). Focused tests cover pure decisions and orchestration with mocked probes; they are not a hostile real-network quorum test.

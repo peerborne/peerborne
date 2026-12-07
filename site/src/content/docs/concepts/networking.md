@@ -519,16 +519,23 @@ document by load; see
 A load response is not held to the quorum probe's fixed per-peer timeout. The
 loader waits `loadQuorumTimeoutMs`, 5 s by default, for the response's first
 bytes and again after each chunk, so a large response that keeps arriving
-completes. It stops reading once the bytes received fall behind 64 KiB/s:
+completes. It stops reading once the bytes received fall behind 128 KiB/s:
 after the first bytes, the response may take `loadQuorumTimeoutMs` plus 1 s
-for each 64 KiB received. A responder that stalls is dropped
-`loadQuorumTimeoutMs` after its last bytes, and one that trickles bytes holds
-one load attempt for at most twice `loadQuorumTimeoutMs` plus 160 s, the time
-10 MiB takes at 64 KiB/s; the loader then tries the next responder. The
-responder bounds its work before the first response byte by its own
-`loadQuorumTimeoutMs`, and writing the response by the same allowance,
-`loadQuorumTimeoutMs` plus 1 s for each 64 KiB it sends, so a requester that
-stops reading releases the responder's stream.
+for each 128 KiB received. A responder that stalls is dropped
+`loadQuorumTimeoutMs` after its last bytes. Each responder also gets one
+budget for its snapshot-load and doc-load together: twice
+`loadQuorumTimeoutMs` plus 80 s, the time 10 MiB takes at 128 KiB/s, so 90 s
+by default. A responder that trickles bytes into both responses is dropped
+when that budget runs out, and the loader tries the next responder. With the
+default timeout, a catch-up load, which anti-entropy aborts after 5 minutes,
+can spend that budget on three responders after its 5 s quorum probe, so one
+slow or hostile preferred peer cannot make every attempt fail; a larger
+`loadQuorumTimeoutMs` leaves room for fewer. Aborting a load stops the
+response it is reading at once and releases the stream. The responder bounds
+its work before the first response byte by its own `loadQuorumTimeoutMs`, and
+writing the response by the same allowance, `loadQuorumTimeoutMs` plus 1 s for
+each 128 KiB it sends, so a requester that stops reading releases the
+responder's stream.
 
 ### Configuration and status
 

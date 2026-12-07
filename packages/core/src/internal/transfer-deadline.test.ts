@@ -7,9 +7,12 @@ import {
   test,
 } from '@jest/globals';
 import fc from 'fast-check';
+import { CATCH_UP_LOAD_DEADLINE_MS } from '../anti-entropy.js';
+import { MAX_SHARED_PROTOCOL_REQUEST_BYTES } from '../shared-protocol-request.js';
 import {
   MIN_LOAD_TRANSFER_BYTES_PER_SECOND,
   TransferDeadline,
+  loadPeerTransferBudgetMs,
   loadTransferAllowanceMs,
 } from './transfer-deadline.js';
 
@@ -158,5 +161,41 @@ describe('load transfer deadline', () => {
     jest.advanceTimersByTime(100_000);
     expect(expiries).toEqual([10]);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('never extends past its cap, however fast bytes move', () => {
+    const expiries: number[] = [];
+    const deadline = new TransferDeadline(
+      1_000,
+      () => expiries.push(Date.now()),
+      2_500,
+    );
+    for (let step = 0; step < 50 && expiries.length === 0; step++) {
+      jest.advanceTimersByTime(100);
+      deadline.read(MIN_LOAD_TRANSFER_BYTES_PER_SECOND);
+      deadline.written(MIN_LOAD_TRANSFER_BYTES_PER_SECOND);
+    }
+    expect(expiries).toEqual([2_500]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('expires at once when created after its cap', () => {
+    const expiries: number[] = [];
+    jest.advanceTimersByTime(3_000);
+    new TransferDeadline(1_000, () => expiries.push(Date.now()), 2_500);
+    jest.advanceTimersByTime(0);
+    expect(expiries).toEqual([3_000]);
+  });
+
+  test("leaves a catch-up load time for three peers' whole budgets after its probe", () => {
+    const defaultLoadTimeoutMs = 5_000;
+    const peerBudgetMs = loadPeerTransferBudgetMs(
+      defaultLoadTimeoutMs,
+      MAX_SHARED_PROTOCOL_REQUEST_BYTES,
+    );
+    expect(peerBudgetMs).toBe(90_000);
+    expect(defaultLoadTimeoutMs + 3 * peerBudgetMs).toBeLessThanOrEqual(
+      CATCH_UP_LOAD_DEADLINE_MS,
+    );
   });
 });

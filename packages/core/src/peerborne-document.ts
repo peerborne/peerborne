@@ -107,7 +107,10 @@ import {
 } from './load-response-manifest.js';
 import type { SignerAttributedLoadQuorumVote } from './load-quorum-orchestrator.js';
 import { assertPositiveSafeByteLimit } from './internal/byte-limits.js';
-import { TransferDeadline } from './internal/transfer-deadline.js';
+import {
+  loadPeerTransferBudgetMs,
+  TransferDeadline,
+} from './internal/transfer-deadline.js';
 import {
   findMemberSignatureKey,
   verifyMemberSignature,
@@ -7321,6 +7324,8 @@ export class PeerborneDocument<
 
   /**
    * Send a load request over the given stream and apply the response.
+   * Aborting `signal` aborts the stream at once, also while the response is
+   * read, and the response must arrive by `transferCapAt`.
    *
    * @returns `true` if a non-empty response was received and successfully synced.
    *   Returns `false` when:
@@ -7347,6 +7352,7 @@ export class PeerborneDocument<
     beforeBootstrapComplete?: () => Promise<void>,
     signal?: AbortSignal,
     bootstrapContinuation?: InvitationBootstrapContinuation,
+    transferCapAt?: number,
   ): Promise<boolean> {
     const requiredResponseSigner = session.context === 'invitation-catch-up-v1'
       ? session.authorities[0]?.publicKey : undefined;
@@ -7420,23 +7426,46 @@ export class PeerborneDocument<
     // protocol traffic. Abort the already-dialed stream so this overlap does
     // not leak transport resources. The second check after response parsing
     // closes the race where another bootstrap becomes pending in flight.
-    throwIfLoadAborted(signal);
+    try {
+      throwIfLoadAborted(signal);
+    } catch (error) {
+      abortResponse(error as Error);
+      throw error;
+    }
     if (!canUseCurrentBootstrapState()) {
       abortResponse(new Error('Document load rejected on poisoned instance'));
       return false;
     }
     let responseDeadline!: TransferDeadline;
+    let onAbort: (() => void) | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
-      responseDeadline = new TransferDeadline(responseTimeoutMs, () => {
-        const error = new Error('Document load response deadline exceeded');
+      const fail = (error: Error): void => {
         abortResponse(error);
         reject(error);
-      });
+      };
+      responseDeadline = new TransferDeadline(
+        responseTimeoutMs,
+        () => fail(new Error('Document load response deadline exceeded')),
+        transferCapAt,
+      );
+      if (signal === undefined) return;
+      onAbort = () => {
+        try {
+          throwIfLoadAborted(signal);
+        } catch (error) {
+          fail(error as Error);
+        }
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
     });
+    const endResponseDeadline = (): void => {
+      responseDeadline.clear();
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+    };
     try {
       await Promise.race([writeStream(stream, [serializedRequest]), deadline]);
     } catch (error) {
-      responseDeadline.clear();
+      endResponseDeadline();
       throw error;
     }
     return await pipe(
@@ -7458,7 +7487,7 @@ export class PeerborneDocument<
         try {
           assembled = await Promise.race([readResponse, deadline]);
         } finally {
-          responseDeadline.clear();
+          endResponseDeadline();
         }
         throwIfLoadAborted(signal);
         if (!canUseCurrentBootstrapState()) return false;
@@ -8996,8 +9025,15 @@ export class PeerborneDocument<
 
     const agreeingPeerBindFailures = new Map<string, string>();
     let writerConflict: _LoadWriterVersionConflictError | undefined;
+    const peerTransferBudgetMs = loadPeerTransferBudgetMs(
+      documentLoadResponseTimeoutMs(this.swarm.config?.loadQuorumTimeoutMs),
+      MAX_DOCUMENT_LOAD_RESPONSE_SIZE,
+    );
     for (const peer of orderedPeers) {
       throwIfLoadAborted(signal);
+      // One budget covers the peer's snapshot-load and doc-load, so a peer
+      // that trickles both cannot hold the load for twice its share.
+      const transferCapAt = Date.now() + peerTransferBudgetMs;
       let peerBindFailed = false;
       if (this._compactionConfig.enabled) {
         try {
@@ -9017,6 +9053,8 @@ export class PeerborneDocument<
             undefined,
             undefined,
             signal,
+            undefined,
+            transferCapAt,
           );
           if (loaded) {
             this._assertNoIncompleteBootstrapLoad();
@@ -9038,7 +9076,7 @@ export class PeerborneDocument<
         }
       }
 
-      if (peerBindFailed) {
+      if (peerBindFailed || Date.now() >= transferCapAt) {
         continue;
       }
 
@@ -9059,6 +9097,8 @@ export class PeerborneDocument<
           undefined,
           undefined,
           signal,
+          undefined,
+          transferCapAt,
         );
         if (loaded) {
           this._assertNoIncompleteBootstrapLoad();

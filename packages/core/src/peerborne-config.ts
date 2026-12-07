@@ -563,10 +563,12 @@ export interface PeerborneConfig {
    *
    * A load response is not held to this fixed total. The loader waits this
    * long for its first bytes and again after each chunk, and stops reading
-   * once the bytes received fall behind 64 KiB/s: after the first bytes, the
-   * response may take this long plus 1 s for each 64 KiB. A responder allows
-   * itself this long before its first response byte, and then this long plus
-   * 1 s for each 64 KiB it writes.
+   * once the bytes received fall behind 128 KiB/s: after the first bytes, the
+   * response may take this long plus 1 s for each 128 KiB. One peer's
+   * snapshot-load and doc-load together may take twice this plus 80 s, the
+   * time 10 MiB takes at that rate. A responder allows itself this long before
+   * its first response byte, and then this long plus 1 s for each 128 KiB it
+   * writes.
    *
    * @default 5000
    */
