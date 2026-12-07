@@ -496,9 +496,11 @@ function remember<V>(
  * one or in time, blames no member, leaves unfetched changes open and only
  * doubles the backoff. Until a load from the peer it tried is answered, an
  * advertisement or notice from that peer expires without a penalty, as does
- * one from a disconnected sole writer. A member's next verified
- * advertisement or notice undoes those doublings, at most once per member
- * per window. This replica's own key is never penalized.
+ * one whose peer is disconnected. Neither expires while a load that may
+ * reach its peer runs, so that load's outcome decides first. A member's next
+ * verified advertisement or notice undoes those doublings, at most once per
+ * member per window unless a load ran while that member was disconnected.
+ * This replica's own key is never penalized.
  */
 export class AntiEntropy {
   private closed = false;
@@ -538,9 +540,19 @@ export class AntiEntropy {
   private answeredLoadBackoff = 1;
   private readonly backoffRestores = new Map<
     string,
-    { readonly until: number; readonly restores: number }
+    {
+      readonly until: number;
+      readonly restores: number;
+      readonly peer: string;
+      /** A load ran while `peer` was disconnected. */
+      readonly unreachable: boolean;
+    }
   >();
-  private loading?: AbortController;
+  private loading?: {
+    readonly controller: AbortController;
+    /** The peer the load targets, or undefined when any peer may answer. */
+    readonly peer: string | undefined;
+  };
   private requests = 0;
   private loads = 0;
   private suppressed = 0;
@@ -571,7 +583,7 @@ export class AntiEntropy {
     if (this.closed) return;
     this.closed = true;
     this.clearTimer();
-    this.loading?.abort(new Error('Document closed'));
+    this.loading?.controller.abort(new Error('Document closed'));
     this.releaseBudget?.();
     if (this.waitingForToken) this.budget.wait(false);
     this.triggers.clear();
@@ -724,7 +736,7 @@ export class AntiEntropy {
       },
       MAX_ADVERTISERS,
     );
-    this.restoreLoadBackoff(member);
+    this.restoreLoadBackoff(member, peer);
     this.gap('advertised-state', member);
   }
 
@@ -777,7 +789,7 @@ export class AntiEntropy {
     };
     if (this.closed || holds(notice)) return;
     remember(this.noticed, member, notice, MAX_ADVERTISERS);
-    this.restoreLoadBackoff(member);
+    this.restoreLoadBackoff(member, peer);
     this.gap('load-notice', member);
   }
 
@@ -889,12 +901,19 @@ export class AntiEntropy {
     return 3 * this.config.intervalMs;
   }
 
-  /** Drop resolved and expired signals. Returns whether a gap remains open. */
+  /**
+   * Drop resolved signals, and expired ones unless a running load may reach
+   * their peer. Returns whether a gap remains open.
+   */
   private refreshGap(): boolean {
     const now = this.clock.now();
+    const expires = ({ at, peer }: Advertisement | LoadNoticeRecord) =>
+      now - at >= this.advertisementTtl() &&
+      (this.loading === undefined ||
+        (this.loading.peer !== undefined && this.loading.peer !== peer));
     for (const [member, advertisement] of this.advertised) {
       if (this.host.isKnown(advertisement.head)) this.advertised.delete(member);
-      else if (now - advertisement.at >= this.advertisementTtl()) {
+      else if (expires(advertisement)) {
         if (this.unreachable(advertisement)) {
           this.advertised.delete(member);
           this.gapAbandoned = true;
@@ -903,7 +922,7 @@ export class AntiEntropy {
     }
     for (const [member, notice] of this.noticed) {
       if (holds(notice)) this.noticed.delete(member);
-      else if (now - notice.at >= this.advertisementTtl())
+      else if (expires(notice))
         this.dropNotice(
           member,
           notice,
@@ -1144,8 +1163,11 @@ export class AntiEntropy {
       this.loadNotBefore = now + 1_000 + this.clock.random() * 2_000;
       return;
     }
+    for (const [member, restore] of this.backoffRestores)
+      if (!restore.unreachable && !this.host.isConnected(restore.peer))
+        this.backoffRestores.set(member, { ...restore, unreachable: true });
     const loading = new AbortController();
-    this.loading = loading;
+    this.loading = { controller: loading, peer };
     this.phase = 'loading';
     const deadline = this.clock.setTimeout(
       () => loading.abort(new Error('Catch-up load deadline exceeded')),
@@ -1227,28 +1249,31 @@ export class AntiEntropy {
   }
 
   /**
-   * The last load from the record's peer reached no responder, or its sole
-   * writer is disconnected, so its expiry is not penalized.
+   * The last load from the record's peer reached no responder, or the peer
+   * is disconnected, so its expiry is not penalized.
    */
   private unreachable(record: Advertisement | LoadNoticeRecord): boolean {
     return (
-      this.unreached.has(record.peer) ||
-      (record.soleWriter !== undefined && !this.host.isConnected(record.peer))
+      this.unreached.has(record.peer) || !this.host.isConnected(record.peer)
     );
   }
 
   /**
-   * A verified advertisement or notice from `member` shows that members are
-   * reachable again, so the load backoff drops back to what answered loads
-   * set and the next load is due that long after the last one. One member
-   * restores it at most once per five minutes, doubling to two hours, so a
-   * member whose loads never answer cannot keep loads frequent.
+   * A verified advertisement or notice from `member`, sent by `peer`, shows
+   * that members are reachable again, so the load backoff drops back to what
+   * answered loads set and the next load is due that long after the last
+   * one. One member restores it at most once per five minutes, doubling to
+   * two hours, so a member whose loads never answer cannot keep loads
+   * frequent. A load that ran while the peer of the member's last restore
+   * was disconnected lifts that limit, so the member restores the backoff
+   * again once it reconnects.
    */
-  private restoreLoadBackoff(member: string): void {
+  private restoreLoadBackoff(member: string, peer: string): void {
     if (this.loadBackoff === this.answeredLoadBackoff) return;
     const now = this.clock.now();
     const previous = this.backoffRestores.get(member);
-    if (previous !== undefined && previous.until > now) return;
+    if (previous !== undefined && previous.until > now && !previous.unreachable)
+      return;
     const restores = (previous?.restores ?? 0) + 1;
     remember(
       this.backoffRestores,
@@ -1261,6 +1286,8 @@ export class AntiEntropy {
             MAX_MEMBER_PENALTY_MS,
             MEMBER_PENALTY_MS * 2 ** Math.min(restores - 1, 16),
           ),
+        peer,
+        unreachable: false,
       },
       MAX_TRACKED_PEERS,
     );

@@ -80,6 +80,14 @@ fails, only after a whole idle window without progress or after a much longer
 cap, so a slow or loaded machine takes longer instead of failing.
 `--time-scale` multiplies every window.
 
+Load probes and load responses get 30 seconds, times the time scale, instead
+of the library's 5-second `loadQuorumTimeoutMs` default. This is only because
+the replicas share one event loop: while one responder spends several seconds
+in a synchronous snapshot before it answers a load probe, every other
+replica's timers wait too. With the default, probes on a slow runner kept
+timing out, and each timeout doubled the requester's load backoff until its
+next load came after the convergence window.
+
 ## Run
 
 Build the workspaces first.
@@ -170,5 +178,8 @@ The stand-in transport has no GossipSub mesh, scoring, IHAVE/IWANT, peer
 exchange, relay or backpressure, and delivers in one process. Schedules use at
 most three current members plus removed collaborators, the default document
 mode, and the Automerge and Yjs adapters; Loro, coordinated documents, browser storage, malicious peers and
-larger groups are outside this evidence. Real-network behavior is covered by
-the relay-backed suites described in the [feature audit](../../docs/feature-audit.md).
+larger groups are outside this evidence. Because load deadlines are
+calibrated as described under [Timing](#timing), the simulation does not show
+that loads complete within the library's 5-second default. Real-network
+behavior is covered by the relay-backed suites described in the
+[feature audit](../../docs/feature-audit.md).
