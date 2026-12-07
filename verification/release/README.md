@@ -147,3 +147,10 @@ TypeDoc 0.28.20 calls the `Minimatch.matchOne` method removed in minimatch 11.
 The repository's Yarn patch switches its directory traversal to the supported
 `match(path, true)` partial-match API. The site build validates package discovery
 and generated API output; remove the patch when TypeDoc supports minimatch 11.
+
+The workspace and relay also resolve [tar](https://github.com/advisories/GHSA-25mm-r35j-6hgm)
+to 8.1.3. Its only dependent is the `node-gyp` that Yarn adds for native-addon
+packages, and node-gyp 13.1.0 still requires tar 7. Under tar 8, node-gyp's
+`--tarball` header extraction works, but its header download path does not.
+No project builds a native addon: `@parcel/watcher` and `esbuild` have
+`built: false`. Remove the resolution when node-gyp supports tar 8.
