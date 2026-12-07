@@ -95,6 +95,7 @@ import {
 import { createInitialLoadChallenge, cloneInitialLoadChallenge, initialLoadChallengeEquals, initialLoadRequestSignaturePayload, validateInitialLoadResponder } from './initial-load-challenge.js';
 import { loadAdvertisementHash } from './load-advertisement-hash.js';
 import {
+  ADVERTISED_LOAD_RESPONSE_TTL_MS,
   AdvertisedLoadResponses,
   advertisedLoadResponseBudget,
   estimateLoadResponseBytes,
@@ -1136,6 +1137,10 @@ const MAX_COVERED_LOAD_NOTICES = 64;
 const LOAD_NOTICE_INTERVAL_MS = 2_000;
 const MAX_LOAD_NOTICES_PER_INTERVAL = 4;
 const MAX_LOAD_NOTICE_REQUESTERS = 64;
+const LOAD_COVERAGE_INLINE_MS = 1_000;
+const LOAD_COVERAGE_START_MARGIN_MS = 2_000;
+const LOAD_COVERAGE_MIN_SPACING_MS = 1_000;
+const LOAD_COVERAGE_SPACING_FACTOR = 4;
 
 /** Bound ordinary encrypted snapshot/document responses before decoding. */
 export const MAX_DOCUMENT_LOAD_RESPONSE_SIZE = 10 * 1024 * 1024;
@@ -1954,6 +1959,14 @@ export class PeerborneDocument<
   private _ownBlocks = new Set<string>();
   private _gcRequested = false;
   private _snapshotUnsupported = false;
+  private _lastSnapshotMs?: number;
+  // The snapshot that covers what load responses served without: asked for,
+  // waiting to start, or queued or running; and when the next may start.
+  private _loadCoverageRequestedAt?: number;
+  private _loadCoverage?: Promise<void>;
+  private _loadCoverageTimer?: ReturnType<typeof setTimeout>;
+  private _loadCoverageNotBefore = -Infinity;
+  private _loadResponsesInFlight = 0;
   // Counts only document-kind changes (excludes ACL reader/writer changes).
   // Used by _maybeCompact() for the minChangesBeforeSnapshot threshold.
   // Incremented for both local changes (in _makeChange) and remote changes
@@ -2898,9 +2911,12 @@ export class PeerborneDocument<
     context: SyncMessageContext,
     lastSyncMessage: CRDTSyncMessage<ChangesType> | undefined,
   ): CRDTSyncMessage<ChangesType> {
-    const { snapshot: _snapshot, ...retained } = lastSyncMessage || {
-      documentId: this.documentPath,
-    };
+    const {
+      snapshot: _snapshot,
+      tips: _tips,
+      tipsHash: _tipsHash,
+      ...retained
+    } = lastSyncMessage || { documentId: this.documentPath };
     return { ...retained, signatureContext: context };
   }
 
@@ -3162,6 +3178,121 @@ export class PeerborneDocument<
       // Reported by the count below.
     }
     return this._unservableChanges(complete);
+  }
+
+  /**
+   * Cover what load responses cannot serve with a snapshot in the caller's
+   * state transition. The next such snapshot waits four times as long as
+   * this one took, and at least 1 s, so requests cannot keep this replica
+   * snapshotting. The caller holds `_mutationQueue`.
+   */
+  private async _coverLoadResponsesUnlocked(): Promise<void> {
+    const started = Date.now();
+    try {
+      await this._coverUnservableChangesUnlocked(true);
+    } finally {
+      const finished = Date.now();
+      this._loadCoverageNotBefore = Math.max(
+        this._loadCoverageNotBefore,
+        finished +
+          Math.max(
+            LOAD_COVERAGE_MIN_SPACING_MS,
+            LOAD_COVERAGE_SPACING_FACTOR * (finished - started),
+          ),
+      );
+    }
+  }
+
+  /**
+   * Whether a load request that started at `startedAt` has time to take the
+   * snapshot that covers what it cannot serve: once the spacing after the
+   * last such snapshot has passed, when the time the request has already
+   * taken and this replica's last snapshot together come to at most 1 s,
+   * well within the load deadline.
+   */
+  private _coversLoadInline(startedAt: number): boolean {
+    const now = Date.now();
+    return (
+      now >= this._loadCoverageNotBefore &&
+      now - startedAt + (this._lastSnapshotMs ?? 0) <= LOAD_COVERAGE_INLINE_MS
+    );
+  }
+
+  /**
+   * Ask, if this replica is a writer that can snapshot, for the background
+   * snapshot that covers the `unservable` changes load responses cannot
+   * serve. The caller holds `_mutationQueue`.
+   */
+  private async _requestLoadCoverageUnlocked(
+    unservable: number,
+  ): Promise<void> {
+    if (
+      this._snapshotUnsupported ||
+      this._loadCoverageRequestedAt !== undefined ||
+      this._loadCoverage !== undefined ||
+      (await this._writers.check(this._userPublicKey).catch(() => false)) !==
+        true
+    )
+      return;
+    console.log(
+      `[${this.documentPath}] Load responses cannot serve ${unservable} held changes until a background snapshot covers them`,
+    );
+    this._loadCoverageRequestedAt = Date.now();
+  }
+
+  /**
+   * Queue, as a state transition of its own, the snapshot that covers what a
+   * load response served without. It starts once the spacing after the last
+   * one has passed and the loader has had the configured load timeout, and
+   * 2 s more, to finish its probes and fetch the response it was advertised,
+   * while no admitted load response is being prepared or sent, or regardless
+   * once an advertised response would have expired. One is waiting, queued
+   * or running at a time.
+   */
+  private _startLoadCoverage(): void {
+    const requestedAt = this._loadCoverageRequestedAt;
+    if (
+      requestedAt === undefined ||
+      this._loadCoverage !== undefined ||
+      this._gcClosed
+    )
+      return;
+    if (this._loadCoverageTimer !== undefined)
+      clearTimeout(this._loadCoverageTimer);
+    this._loadCoverageTimer = undefined;
+    const now = Date.now();
+    const ready = Math.max(
+      this._loadCoverageNotBefore,
+      requestedAt +
+        Math.min(
+          documentLoadResponseTimeoutMs(this.swarm.config?.loadQuorumTimeoutMs) +
+            LOAD_COVERAGE_START_MARGIN_MS,
+          ADVERTISED_LOAD_RESPONSE_TTL_MS,
+        ),
+    );
+    const latest = Math.max(ready, requestedAt + ADVERTISED_LOAD_RESPONSE_TTL_MS);
+    const at = this._loadResponsesInFlight > 0 ? latest : ready;
+    if (at > now) {
+      this._loadCoverageTimer = setTimeout(() => {
+        this._loadCoverageTimer = undefined;
+        this._startLoadCoverage();
+      }, at - now);
+      unrefTimer(this._loadCoverageTimer);
+      return;
+    }
+    this._loadCoverageRequestedAt = undefined;
+    const coverage: Promise<void> = this._runStateMutation(async () => {
+      if (this._gcClosed) return;
+      console.log(
+        `Taking a snapshot of ${this.documentPath} that covers changes its load responses cannot serve`,
+      );
+      await this._coverLoadResponsesUnlocked();
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this._loadCoverage === coverage) this._loadCoverage = undefined;
+      });
+    this._loadCoverage = coverage;
   }
 
   /** Whether this replica stores the block `cid` names, so peers can fetch it. */
@@ -4783,13 +4914,19 @@ export class PeerborneDocument<
 
   /**
    * Capture the state a load response serves between two state transitions,
-   * ahead of those still queued, covering with a snapshot first any change
-   * the captured tree cannot serve. Returns nothing, after warning, when that
-   * state alone exceeds the load limit.
+   * ahead of those still queued. When the captured tree and snapshot cannot
+   * convey every held change, a load whose request, started at `startedAt`,
+   * has no time for the snapshot that covers them, as `_coversLoadInline`
+   * decides, is served what this replica can serve now, and the snapshot is
+   * taken in the background for later loads. Otherwise the snapshot is taken
+   * first, once the spacing after the last one has passed; an invitation
+   * catch-up, which needs every change, takes it first regardless. Returns
+   * nothing, after warning, when that state alone exceeds the load limit.
    */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
     context: 'load-response-v4' | 'invitation-catch-up-v1',
+    startedAt = Date.now(),
     onCapture?: (
       footprint: { cids: string[]; estimate: number },
       revision: string | undefined,
@@ -4800,11 +4937,27 @@ export class PeerborneDocument<
     const { state, keychainChanges, unservable, bytes } =
       await this._runStateMutation(async () => {
         let captured = this._captureLoadResponseState();
-        let unservable = 0;
-        if ((await this._unservableChanges(true, captured)) > 0) {
-          await this._coverUnservableChangesUnlocked(true);
+        let unservable = await this._unservableChanges(true, captured);
+        if (
+          unservable > 0 &&
+          !complete &&
+          !this._coversLoadInline(startedAt) &&
+          (await this._unservableChanges(false, captured)) === 0
+        ) {
+          await this._requestLoadCoverageUnlocked(unservable);
+          unservable = 0;
+        }
+        if (
+          unservable > 0 &&
+          (complete || Date.now() >= this._loadCoverageNotBefore)
+        ) {
+          await this._coverLoadResponsesUnlocked();
           captured = this._captureLoadResponseState();
-          unservable = await this._unservableChanges(complete, captured);
+          unservable = await this._unservableChanges(true, captured);
+        }
+        if (unservable > 0 && !complete) {
+          await this._requestLoadCoverageUnlocked(unservable);
+          unservable = await this._unservableChanges(false, captured);
         }
         if (unservable > 0)
           return { state: captured, keychainChanges: undefined, unservable, bytes: 0 };
@@ -6846,6 +6999,8 @@ export class PeerborneDocument<
     admission?: SharedProtocolHandlerAdmission,
     beforeResponse?: () => Promise<void>,
   ): Promise<void> {
+    const startedAt = Date.now();
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -6862,6 +7017,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       const advertised =
@@ -6872,7 +7029,11 @@ export class PeerborneDocument<
       if (advertised !== undefined) {
         serializedLoad = advertised.plaintext;
       } else {
-        const loadMessage = await this._createLoadResponsePlan(message, context);
+        const loadMessage = await this._createLoadResponsePlan(
+          message,
+          context,
+          startedAt,
+        );
         if (loadMessage === undefined) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
@@ -6934,6 +7095,11 @@ export class PeerborneDocument<
       } catch {
         // The shared handler owns final stream teardown.
       }
+    } finally {
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
+      }
     }
   }
 
@@ -6952,6 +7118,8 @@ export class PeerborneDocument<
   ): Promise<void> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
+    const startedAt = Date.now();
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -6970,6 +7138,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       const advertised = await this._advertisedLoadResponse(message);
@@ -6985,7 +7155,11 @@ export class PeerborneDocument<
       if (advertised !== undefined) {
         serialized = advertised.plaintext;
       } else {
-        const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
+        const snapshotMessage = await this._createLoadResponsePlan(
+          message,
+          'load-response-v4',
+          startedAt,
+        );
         if (snapshotMessage === undefined) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
@@ -7040,6 +7214,11 @@ export class PeerborneDocument<
       } catch {
         // The shared handler owns final stream teardown.
       }
+    } finally {
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
+      }
     }
   }
 
@@ -7076,6 +7255,8 @@ export class PeerborneDocument<
   ): Promise<void> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
+    const startedAt = Date.now();
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -7104,6 +7285,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       const signer = await requireSerializePublicKey(
         this._authProvider,
         'Load requester',
@@ -7119,6 +7302,7 @@ export class PeerborneDocument<
         const responsePlan = await this._createLoadResponsePlan(
           message,
           'load-response-v4',
+          startedAt,
           ({ cids, estimate }, captured) => {
             if (preparation?.capture(cids, estimate) === true)
               revision = captured;
@@ -7212,6 +7396,11 @@ export class PeerborneDocument<
         }
       } catch {
         // The shared handler owns final stream teardown.
+      }
+    } finally {
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
       }
     }
   }
@@ -11853,6 +12042,8 @@ export class PeerborneDocument<
     this._redeliveryProgressTimer = undefined;
     if (this._catchUpTimer !== undefined) clearTimeout(this._catchUpTimer);
     this._catchUpTimer = undefined;
+    if (this._loadCoverageTimer !== undefined) clearTimeout(this._loadCoverageTimer);
+    this._loadCoverageTimer = undefined;
     const coordinatedClose = this._coordinated?.close();
     await this._gcInProgress?.catch(() => {});
     await coordinatedClose;
@@ -14288,6 +14479,7 @@ export class PeerborneDocument<
     depthBound = false,
     boundedKeepCount = CHANGE_TREE_COMPACTION_KEEP,
   ): Promise<CRDTSnapshotNode<ChangesType> | undefined> {
+    const started = Date.now();
     const gcLifecycle = this._gcLifecycle;
     await this._ensureCurrentUserCanWrite();
     throwIfLoadAborted(signal);
@@ -14396,6 +14588,7 @@ export class PeerborneDocument<
     console.log(
       `Created snapshot for ${this.documentPath}: ${snapshotNode.compactedCount} nodes compacted`,
     );
+    this._lastSnapshotMs = Date.now() - started;
 
     this._trimKnownChanges();
     return snapshotNode;

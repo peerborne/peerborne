@@ -68,7 +68,10 @@ fails the second check when the snapshot that covers the pruned changes never
 reached it. A checkpoint records which held changes the latest snapshot
 covers, so a writer restored from it does not fail the second check for
 history its snapshot already conveys. When a check fails, a writer takes a
-snapshot first, which recipients apply instead. A replica that still cannot
+snapshot first, which recipients apply instead. When that snapshot might not
+fit a load request's deadline, a writer serves the load without the uncovered
+changes and takes the snapshot in the background, at a bounded rate; see
+[large catch-up](../networking/#large-catch-up). A replica that still cannot
 serve a block its tree cites declines the load, and an inviter that still
 cannot convey every change rejects the invitation with an error, instead of
 leaving the recipient waiting or joining it with partial history. A snapshot

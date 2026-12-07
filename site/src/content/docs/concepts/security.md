@@ -468,7 +468,17 @@ A document keeps at most 16 responses, and one byte budget of
 64 MiB per node counts every document's retained responses and the estimated
 size of those in preparation, evicting the oldest retained responses first.
 Block GC keeps the blocks that retained responses and responses in
-preparation name, and keeps collecting every other block.
+preparation name, and keeps collecting every other block. A load request
+cannot keep a writer snapshotting: a snapshot that covers changes its load
+responses could not serve runs one at a time, no sooner than four times as
+long after the last one as that took, and at least 1 s. A writer takes it
+while answering a load request only when the time the request has already
+waited and the time its last snapshot took come to at most 1 s, or when it
+could not serve the load at all without it. An invitation catch-up takes it
+regardless, but only while other writers' frames have left the writer
+holding changes its tree and snapshot cannot convey, so repeated requests
+take no further snapshot; see
+[large catch-up](../networking/#large-catch-up).
 
 Before sending any load response or advertisement, the responder rechecks the
 requester against the reader and writer ACLs it has applied, without waiting
