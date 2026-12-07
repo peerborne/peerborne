@@ -3182,15 +3182,19 @@ export class PeerborneDocument<
   }
 
   /**
-   * Whether a load response takes the snapshot that covers what it cannot
-   * serve itself: only once the spacing after the last such snapshot has
-   * passed, and, outside an invitation catch-up, only when this replica's
-   * last snapshot took at most 1 s, well within the load deadline.
+   * Whether a load response that started at `startedAt` takes the snapshot
+   * that covers what it cannot serve itself: only once the spacing after the
+   * last such snapshot has passed, and, outside an invitation catch-up, only
+   * when the time the request has already taken and this replica's last
+   * snapshot together come to at most 1 s, well within the load deadline.
    */
-  private _coversLoadInline(complete: boolean): boolean {
+  private _coversLoadInline(complete: boolean, startedAt: number): boolean {
+    const now = Date.now();
     return (
-      Date.now() >= this._loadCoverageNotBefore &&
-      (complete || (this._lastSnapshotMs ?? 0) <= LOAD_COVERAGE_INLINE_MS)
+      now >= this._loadCoverageNotBefore &&
+      (complete ||
+        now - startedAt + (this._lastSnapshotMs ?? 0) <=
+          LOAD_COVERAGE_INLINE_MS)
     );
   }
 
@@ -4864,16 +4868,17 @@ export class PeerborneDocument<
    * Capture the state a load response serves between two state transitions,
    * ahead of those still queued. When the captured tree and snapshot cannot
    * convey every held change, a snapshot that covers them is taken first
-   * only if this replica's snapshots are quick enough for a request;
-   * otherwise the load is served what this replica can serve now, and the
-   * snapshot is taken in the background for later loads. An invitation
-   * catch-up, which needs every change, takes it first unless the last one
-   * was too recent. Returns nothing, after warning, when that state alone
-   * exceeds the load limit.
+   * only if it fits the request, which started at `startedAt`, as
+   * `_coversLoadInline` decides; otherwise the load is served what this
+   * replica can serve now, and the snapshot is taken in the background for
+   * later loads. An invitation catch-up, which needs every change, takes it
+   * first unless the last one was too recent. Returns nothing, after
+   * warning, when that state alone exceeds the load limit.
    */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
     context: 'load-response-v4' | 'invitation-catch-up-v1',
+    startedAt = Date.now(),
     onCapture?: (
       footprint: { cids: string[]; estimate: number },
       revision: string | undefined,
@@ -4885,7 +4890,7 @@ export class PeerborneDocument<
       await this._runStateMutation(async () => {
         let captured = this._captureLoadResponseState();
         let unservable = await this._unservableChanges(true, captured);
-        if (unservable > 0 && this._coversLoadInline(complete)) {
+        if (unservable > 0 && this._coversLoadInline(complete, startedAt)) {
           await this._coverLoadResponsesUnlocked();
           captured = this._captureLoadResponseState();
           unservable = await this._unservableChanges(true, captured);
@@ -6941,6 +6946,7 @@ export class PeerborneDocument<
     admission?: SharedProtocolHandlerAdmission,
     beforeResponse?: () => Promise<void>,
   ): Promise<void> {
+    const startedAt = Date.now();
     this._loadResponsesInFlight++;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
@@ -6968,7 +6974,11 @@ export class PeerborneDocument<
       if (advertised !== undefined) {
         serializedLoad = advertised.plaintext;
       } else {
-        const loadMessage = await this._createLoadResponsePlan(message, context);
+        const loadMessage = await this._createLoadResponsePlan(
+          message,
+          context,
+          startedAt,
+        );
         if (loadMessage === undefined) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
@@ -7051,6 +7061,7 @@ export class PeerborneDocument<
   ): Promise<void> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
+    const startedAt = Date.now();
     this._loadResponsesInFlight++;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
@@ -7085,7 +7096,11 @@ export class PeerborneDocument<
       if (advertised !== undefined) {
         serialized = advertised.plaintext;
       } else {
-        const snapshotMessage = await this._createLoadResponsePlan(message, 'load-response-v4');
+        const snapshotMessage = await this._createLoadResponsePlan(
+          message,
+          'load-response-v4',
+          startedAt,
+        );
         if (snapshotMessage === undefined) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
@@ -7179,6 +7194,7 @@ export class PeerborneDocument<
   ): Promise<void> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
+    const startedAt = Date.now();
     this._loadResponsesInFlight++;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
@@ -7223,6 +7239,7 @@ export class PeerborneDocument<
         const responsePlan = await this._createLoadResponsePlan(
           message,
           'load-response-v4',
+          startedAt,
           ({ cids, estimate }, captured) => {
             if (preparation?.capture(cids, estimate) === true)
               revision = captured;

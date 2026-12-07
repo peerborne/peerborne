@@ -473,7 +473,8 @@ cannot keep a writer snapshotting: a snapshot that covers changes its load
 responses could not serve runs one at a time, no sooner than four times as
 long after the last one as that took, and at least 1 s. Outside an
 invitation catch-up, a writer takes it while answering a request only when
-its last snapshot took at most 1 s; see
+the time the request has already waited and the time its last snapshot took
+come to at most 1 s; see
 [large catch-up](../networking/#large-catch-up).
 
 Before sending any load response or advertisement, the responder rechecks the

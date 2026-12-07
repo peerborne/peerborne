@@ -24,6 +24,7 @@ for (const method of ['log', 'info', 'debug', 'warn', 'error'])
 // The default load probe timeout and shared-protocol handler deadline.
 const DEADLINE_MS = 5_000;
 const FLOOD = 24;
+const INLINE_MS = 1_000;
 const MIN_SPACING_MS = 1_000;
 const SPACING_FACTOR = 4;
 
@@ -290,6 +291,34 @@ for (const adapter of ['automerge', 'yjs']) {
     assert.equal(pending(loader), false);
   });
 }
+
+test('a probe that waited for the state queue serves what it can instead of taking a snapshot', async (t) => {
+  const { holder, reader } = await adoptedTree(t, 'automerge');
+  const placeholder = await documentFixture({
+    adapter: 'automerge',
+    index: 9,
+    open: false,
+  });
+  t.after(() => placeholder.close().catch(() => {}));
+  linkLoads(placeholder, holder);
+  const { taken } = snapshots(holder);
+
+  const busy = holder.document._runStateMutation(() => delay(INLINE_MS + 500));
+  const digest = await advertise(holder, await loadRequest(holder, reader));
+  await busy;
+  assert.notEqual(digest, undefined);
+  assert.equal(taken.length, 0);
+  assert.equal(coverageSettled(holder), false);
+
+  await until('the covering snapshot', () => coverageSettled(holder));
+  assert.equal(taken.length, 1);
+  assert.equal(await holder.document._unservableChanges(true), 0);
+  assert.notEqual(
+    await advertise(holder, await loadRequest(holder, reader)),
+    digest,
+  );
+  assert.equal(taken.length, 1);
+});
 
 test('a flood of probes from a reader or an outsider cannot make a writer snapshot repeatedly', async (t) => {
   const adapter = 'automerge';

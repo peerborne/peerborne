@@ -492,12 +492,13 @@ A writer that adopts another writer's pruned tree, under a snapshot it never
 received, can hold changes that neither its tree nor its own latest snapshot
 conveys. Before it serves a load, a writer therefore checks that every change
 it holds is carried or cited by its tree or covered by its latest snapshot,
-and otherwise takes a snapshot first if its last snapshot took at most 1 s.
-A large document's snapshot can take longer than the 5 s a load request may,
-so a writer whose last snapshot took longer serves the probe and the load
-what it can serve without one and takes the snapshot in the background for
-later loads: 5 s after the request, once no load response is being prepared
-or sent, and 30 s after it at the latest. An invitation catch-up, which needs
+and otherwise takes a snapshot first if the time the request has already
+waited and the time its last snapshot took come to at most 1 s. A large
+document's snapshot can take longer than the 5 s a load request may, so
+otherwise the writer serves the probe and the load what it can serve without
+one and takes the snapshot in the background for later loads: 5 s after the
+request, once no load response is being prepared or sent, and 30 s after it
+at the latest. An invitation catch-up, which needs
 every change, still takes the snapshot first. However many requests arrive,
 a writer takes such a snapshot at most once at a time, and no sooner than
 four times as long after the last as that one took, and at least 1 s; an
