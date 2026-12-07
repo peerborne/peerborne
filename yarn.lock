@@ -280,7 +280,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@astrojs/sitemap@npm:^3.7.4":
+"@astrojs/sitemap@npm:^3.7.4, @astrojs/sitemap@npm:^3.7.6":
   version: 3.7.6
   resolution: "@astrojs/sitemap@npm:3.7.6"
   dependencies:
@@ -4396,6 +4396,7 @@ __metadata:
   resolution: "@peerborne/site@workspace:site"
   dependencies:
     "@astrojs/markdown-remark": "npm:^7.3.10"
+    "@astrojs/sitemap": "npm:^3.7.6"
     "@astrojs/starlight": "npm:^0.43.1"
     "@peerborne/core": "workspace:*"
     "@peerborne/yjs": "workspace:*"

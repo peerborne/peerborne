@@ -3,9 +3,11 @@ import { readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
+import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
 import starlightTypeDoc, { typeDocSidebarGroup } from 'starlight-typedoc';
 import rehypeDocsFigures from './scripts/rehype-docs-figures.mjs';
+import { apiReferenceOutput } from './src/lib/api-reference.mjs';
 
 const removeGeneratedApiLanding = {
   name: 'remove-generated-api-landing',
@@ -70,7 +72,7 @@ export default defineConfig({
             '../packages/loro',
             '../packages/tanstack-db',
           ],
-          output: 'reference/api',
+          output: apiReferenceOutput,
           sidebar: { label: 'Packages', collapsed: true },
           typeDoc: {
             entryPointStrategy: 'packages',
@@ -81,6 +83,7 @@ export default defineConfig({
           },
         }),
       ],
+      routeMiddleware: './src/route-data.ts',
       title: 'Peerborne',
       description: 'Local-first TypeScript state with end-to-end encryption.',
       logo: {
@@ -211,6 +214,10 @@ export default defineConfig({
           ],
         },
       ],
+    }),
+    sitemap({
+      filter: (page) =>
+        !new URL(page).pathname.startsWith(`/${apiReferenceOutput}/`),
     }),
     removeGeneratedApiLanding,
   ],
