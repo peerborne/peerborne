@@ -684,7 +684,7 @@ export class PeerborneNoteSession {
     this.networkListeners.clear();
     this.membershipListeners.clear();
     this.storageListeners.clear();
-    await this.peerborne.heliaNode.stop().catch(() => undefined);
+    await this.peerborne.stop().catch(() => undefined);
   }
 
   private startSharing(): void {

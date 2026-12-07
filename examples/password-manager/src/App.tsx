@@ -126,7 +126,7 @@ function App() {
     } catch (error) {
       release();
       try {
-        await peerborne.heliaNode.stop();
+        await peerborne.stop();
       } catch {}
       throw error;
     }

@@ -33,6 +33,11 @@ const config = defaultConfig(defaultBootstrapConfig(bootstrapPeers));
 await swarm.initialize(config);
 ```
 
+`swarm.stop()` closes the node's open documents, then stops Helia and libp2p
+and closes the stores that `initialize()` opened. Use it rather than
+`swarm.heliaNode.stop()`, which closes neither. `initialize()` can start a new
+node afterwards.
+
 In practice, browser peers typically use WebSocket to reach a relay, and may upgrade to WebRTC or WebTransport for direct peer connections when NAT traversal succeeds.
 
 `defaultConfig` is browser only: it stores blocks and data in IndexedDB, so
