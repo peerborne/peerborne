@@ -404,11 +404,15 @@ describe('membership call-boundary snapshots', () => {
     const held = await holdMutationQueue(document);
     const reader = { id: 'target' };
     const kem = kemPublicKey(4);
+    const retention = { request: 'request', untilMs: 1 };
 
     const bootstrap = document.buildInvitationBootstrap(
       reader,
       kem,
       'reader',
+      undefined,
+      undefined,
+      retention,
     );
     await held.operationEnqueued.promise;
     reader.id = 'local';
@@ -424,6 +428,7 @@ describe('membership call-boundary snapshots', () => {
       'reader',
       undefined,
       undefined,
+      retention,
     );
   });
 

@@ -403,8 +403,10 @@ Snapshots can reduce replay work, but:
 
 When `pruneAfterSnapshot` and the opt-in `gcAfterPrune` setting are both enabled,
 Peerborne asynchronously deletes eligible pruned blocks from the local Helia
-blockstore. It protects blocks still reachable from the retained tree and the
-snapshot boundary, but deletion is **destructive for that local copy**:
+blockstore. It protects blocks still reachable from the retained tree, the
+snapshot boundary, the recent tips, the load responses it advertised and the
+invitation bootstraps it built, but deletion is **destructive for that local
+copy**:
 
 - Deleted blocks disappear from that origin's IndexedDB-backed blockstore
 - Recovery then depends on another reachable provider still holding the bytes
@@ -417,6 +419,19 @@ application, so a pruned CID alone never makes its block deletable. Blocks
 fetched from peers, other documents' blocks and application data stay in the
 blockstore. The document remembers at most 32,768 stored blocks; when that
 record is full, it forgets the oldest one, which then stays in the blockstore.
+
+An invitation bootstrap can cite blocks of the founder's own changes without
+their changes, and the new member fetches them from the founder before it
+applies the acceptance. A later snapshot can prune those changes from the
+retained tree, so the founder keeps every block a bootstrap cites this way
+until it stops answering that acceptance's catch-up, 60 seconds after the
+offer expires, or until it removes a reader. The member's exact retry, which
+receives the same cached acceptance, can therefore still fetch them. A
+document keeps the blocks of its four newest bootstraps at most, and only
+blocks it stored itself; a bootstrap built again for the same join request
+replaces the earlier one. This record is held in memory only: an acceptance
+completes only against the founder process that produced it, so a restored
+founder deletes the blocks it still has waiting at its next collection.
 
 When the retained tree changes during a collection, the remaining blocks are
 checked again against the new tree and the collection continues, so a writer
