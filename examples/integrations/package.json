@@ -1,7 +1,7 @@
 {
   "name": "@peerborne/integration-examples",
   "overrides": {
-    "dompurify": "3.4.17"
+    "dompurify": "3.5.0"
   },
   "dependencies": {
     "@codemirror/state": "^6.7.6",
