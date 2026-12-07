@@ -197,6 +197,12 @@
       ]
     },
     {
+      "id": "load-transfer-deadline",
+      "formalBoundary": "Generated chunk schedules drive the runtime timer under fake time and compare its expiry with a reference model of the idle and minimum-rate rule. Timer scheduling, clock reads and the streams that report bytes are outside the current proof model.",
+      "evidence": ["packages/core/src/internal/transfer-deadline.test.ts"],
+      "sources": ["packages/core/src/internal/transfer-deadline.ts"]
+    },
+    {
       "id": "cache-and-buffer-state",
       "formalBoundary": "Mutable maps, WeakRef ownership, deferred finalizers and native byte storage are not established by the pure admission proofs.",
       "evidence": [

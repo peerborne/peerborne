@@ -6636,6 +6636,96 @@ describe('document load response boundaries', () => {
     }
   });
 
+  test('completes a load whose large response takes longer than the response timeout to arrive', async () => {
+    jest.useFakeTimers();
+    try {
+      const { document, stream } = signedLoadHarness(
+        async () => ['writer'], async () => true,
+      );
+      document._bootstrapLoadApplicationState = 'complete';
+      document._syncUnlocked = jest.fn(async () => true);
+      const chunk = new Uint8Array(64 * 1024);
+      stream[Symbol.asyncIterator] = async function* () {
+        yield new Uint8Array([1, 2]);
+        for (let sent = 0; sent < 128; sent++) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          yield chunk;
+        }
+      };
+
+      const load = document._sendLoadRequestAndSync(
+        await loadSessionFixture(document, undefined), stream, new Uint8Array([1]),
+      );
+      await jest.advanceTimersByTimeAsync(128 * 60);
+      await expect(load).resolves.toBe(true);
+      expect(document._authProvider.decrypt).toHaveBeenCalledWith(
+        expect.objectContaining({ byteLength: 128 * chunk.byteLength }),
+        expect.anything(),
+        new Uint8Array([2]),
+        expect.anything(),
+      );
+      expect(document._syncUnlocked).toHaveBeenCalledTimes(1);
+      expect(stream.abort).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test.each([
+    ['trickles its response below the minimum transfer rate', 900, Infinity, 2_000],
+    ['stalls partway through its response', 10, 64, 1_000 + 64 * 10],
+  ] as const)(
+    'stops reading a responder that %s and serves the next load',
+    async (_case, gapMs, chunks, boundMs) => {
+      jest.useFakeTimers();
+      try {
+        const { document, stream } = signedLoadHarness(
+          async () => ['writer'], async () => true,
+        );
+        document._bootstrapLoadApplicationState = 'complete';
+        document._syncUnlocked = jest.fn(async () => true);
+        let aborted = false;
+        stream.abort = jest.fn(() => {
+          aborted = true;
+        });
+        const chunk = new Uint8Array(4 * 1024);
+        stream[Symbol.asyncIterator] = async function* () {
+          yield new Uint8Array([1, 2]);
+          for (let sent = 0; sent < chunks && !aborted; sent++) {
+            await new Promise((resolve) => setTimeout(resolve, gapMs));
+            if (!aborted) yield chunk;
+          }
+          await new Promise<never>(() => {});
+        };
+
+        const load = document._sendLoadRequestAndSync(
+          await loadSessionFixture(document, undefined), stream, new Uint8Array([1]),
+        );
+        const rejected = expect(load).rejects.toThrow(/response deadline exceeded/);
+        await jest.advanceTimersByTimeAsync(boundMs);
+        await rejected;
+        expect(stream.abort).toHaveBeenCalledTimes(1);
+        expect(stream.abort).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Document load response deadline exceeded',
+          }),
+        );
+        expect(document._syncUnlocked).not.toHaveBeenCalled();
+
+        const next = signedLoadHarness(async () => ['writer'], async () => true);
+        await expect(
+          document._sendLoadRequestAndSync(
+            await loadSessionFixture(document, undefined), next.stream, new Uint8Array([1]),
+          ),
+        ).resolves.toBe(true);
+        expect(document._syncUnlocked).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
   test('fully aborts a completed probe even when the peer response ends early', async () => {
     const rawStream = {
       send: jest.fn(() => true),

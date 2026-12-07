@@ -107,6 +107,7 @@ import {
 } from './load-response-manifest.js';
 import type { SignerAttributedLoadQuorumVote } from './load-quorum-orchestrator.js';
 import { assertPositiveSafeByteLimit } from './internal/byte-limits.js';
+import { TransferDeadline } from './internal/transfer-deadline.js';
 import {
   findMemberSignatureKey,
   verifyMemberSignature,
@@ -1153,7 +1154,11 @@ function snapshotReaderKemPublicKey(value: Uint8Array): Uint8Array {
   );
 }
 
-/** Match the default per-peer load-quorum probe budget. */
+/**
+ * Time a loader waits for a load response's first bytes, which a responder
+ * sends within the same default budget, and then for each further chunk. The
+ * whole response may take longer: see `TransferDeadline`.
+ */
 const DEFAULT_DOCUMENT_LOAD_RESPONSE_TIMEOUT_MS = 5000;
 
 function documentLoadResponseTimeoutMs(configured: unknown): number {
@@ -7401,13 +7406,6 @@ export class PeerborneDocument<
     const responseTimeoutMs = documentLoadResponseTimeoutMs(
       configuredResponseTimeoutMs ?? this.swarm.config?.loadQuorumTimeoutMs,
     );
-    let responseDeadline: ReturnType<typeof setTimeout> | undefined;
-    const clearResponseDeadline = (): void => {
-      if (responseDeadline !== undefined) {
-        clearTimeout(responseDeadline);
-        responseDeadline = undefined;
-      }
-    };
     let responseAborted = false;
     const abortResponse = (error: Error): void => {
       if (responseAborted) return;
@@ -7427,33 +7425,40 @@ export class PeerborneDocument<
       abortResponse(new Error('Document load rejected on poisoned instance'));
       return false;
     }
+    let responseDeadline!: TransferDeadline;
     const deadline = new Promise<never>((_resolve, reject) => {
-      responseDeadline = setTimeout(() => {
+      responseDeadline = new TransferDeadline(responseTimeoutMs, () => {
         const error = new Error('Document load response deadline exceeded');
         abortResponse(error);
         reject(error);
-      }, responseTimeoutMs);
+      });
     });
     try {
       await Promise.race([writeStream(stream, [serializedRequest]), deadline]);
     } catch (error) {
-      clearResponseDeadline();
+      responseDeadline.clear();
       throw error;
     }
     return await pipe(
       stream,
       async (source: AsyncIterable<Uint8ArrayList | Uint8Array>) => {
         let assembled: Uint8Array;
-        const readResponse = readUint8Iterable(source, responseLimit).catch(
-          (error) => {
-            abortResponse(new Error('Document load response rejected'));
-            throw error;
-          },
-        );
+        const readResponse = readUint8Iterable(
+          (async function* () {
+            for await (const chunk of source) {
+              if (chunk) responseDeadline.read(chunk.byteLength);
+              yield chunk;
+            }
+          })(),
+          responseLimit,
+        ).catch((error) => {
+          abortResponse(new Error('Document load response rejected'));
+          throw error;
+        });
         try {
           assembled = await Promise.race([readResponse, deadline]);
         } finally {
-          clearResponseDeadline();
+          responseDeadline.clear();
         }
         throwIfLoadAborted(signal);
         if (!canUseCurrentBootstrapState()) return false;

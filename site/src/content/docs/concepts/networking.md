@@ -516,6 +516,20 @@ advertised the document sent an empty response. That replica cannot serve the
 document by load; see
 [limitations](../limitations/#networking-and-availability).
 
+A load response is not held to the quorum probe's fixed per-peer timeout. The
+loader waits `loadQuorumTimeoutMs`, 5 s by default, for the response's first
+bytes and again after each chunk, so a large response that keeps arriving
+completes. It stops reading once the bytes received fall behind 64 KiB/s:
+after the first bytes, the response may take `loadQuorumTimeoutMs` plus 1 s
+for each 64 KiB received. A responder that stalls is dropped
+`loadQuorumTimeoutMs` after its last bytes, and one that trickles bytes holds
+one load attempt for at most twice `loadQuorumTimeoutMs` plus 160 s, the time
+10 MiB takes at 64 KiB/s; the loader then tries the next responder. The
+responder bounds its work before the first response byte by its own
+`loadQuorumTimeoutMs`, and writing the response by the same allowance,
+`loadQuorumTimeoutMs` plus 1 s for each 64 KiB it sends, so a requester that
+stops reading releases the responder's stream.
+
 ### Configuration and status
 
 ```ts

@@ -561,6 +561,13 @@ export interface PeerborneConfig {
    * latency on a wide-area mesh, but small enough that a partitioned peer
    * does not stall document open by more than ~5 seconds.
    *
+   * A load response is not held to this fixed total. The loader waits this
+   * long for its first bytes and again after each chunk, and stops reading
+   * once the bytes received fall behind 64 KiB/s: after the first bytes, the
+   * response may take this long plus 1 s for each 64 KiB. A responder allows
+   * itself this long before its first response byte, and then this long plus
+   * 1 s for each 64 KiB it writes.
+   *
    * @default 5000
    */
   loadQuorumTimeoutMs?: number;
