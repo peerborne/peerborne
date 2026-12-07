@@ -1126,6 +1126,7 @@ const LOAD_NOTICE_INTERVAL_MS = 2_000;
 const MAX_LOAD_NOTICES_PER_INTERVAL = 4;
 const MAX_LOAD_NOTICE_REQUESTERS = 64;
 const LOAD_COVERAGE_INLINE_MS = 1_000;
+const LOAD_COVERAGE_START_MARGIN_MS = 2_000;
 const LOAD_COVERAGE_MIN_SPACING_MS = 1_000;
 const LOAD_COVERAGE_SPACING_FACTOR = 4;
 
@@ -2892,9 +2893,12 @@ export class PeerborneDocument<
     context: SyncMessageContext,
     lastSyncMessage: CRDTSyncMessage<ChangesType> | undefined,
   ): CRDTSyncMessage<ChangesType> {
-    const { snapshot: _snapshot, ...retained } = lastSyncMessage || {
-      documentId: this.documentPath,
-    };
+    const {
+      snapshot: _snapshot,
+      tips: _tips,
+      tipsHash: _tipsHash,
+      ...retained
+    } = lastSyncMessage || { documentId: this.documentPath };
     return { ...retained, signatureContext: context };
   }
 
@@ -3182,29 +3186,50 @@ export class PeerborneDocument<
   }
 
   /**
-   * Whether a load response that started at `startedAt` takes the snapshot
-   * that covers what it cannot serve itself: only once the spacing after the
-   * last such snapshot has passed, and, outside an invitation catch-up, only
-   * when the time the request has already taken and this replica's last
-   * snapshot together come to at most 1 s, well within the load deadline.
+   * Whether a load request that started at `startedAt` has time to take the
+   * snapshot that covers what it cannot serve: once the spacing after the
+   * last such snapshot has passed, when the time the request has already
+   * taken and this replica's last snapshot together come to at most 1 s,
+   * well within the load deadline.
    */
-  private _coversLoadInline(complete: boolean, startedAt: number): boolean {
+  private _coversLoadInline(startedAt: number): boolean {
     const now = Date.now();
     return (
       now >= this._loadCoverageNotBefore &&
-      (complete ||
-        now - startedAt + (this._lastSnapshotMs ?? 0) <=
-          LOAD_COVERAGE_INLINE_MS)
+      now - startedAt + (this._lastSnapshotMs ?? 0) <= LOAD_COVERAGE_INLINE_MS
     );
+  }
+
+  /**
+   * Ask, if this replica is a writer that can snapshot, for the background
+   * snapshot that covers the `unservable` changes load responses cannot
+   * serve. The caller holds `_mutationQueue`.
+   */
+  private async _requestLoadCoverageUnlocked(
+    unservable: number,
+  ): Promise<void> {
+    if (
+      this._snapshotUnsupported ||
+      this._loadCoverageRequestedAt !== undefined ||
+      this._loadCoverage !== undefined ||
+      (await this._writers.check(this._userPublicKey).catch(() => false)) !==
+        true
+    )
+      return;
+    console.log(
+      `[${this.documentPath}] Load responses cannot serve ${unservable} held changes until a background snapshot covers them`,
+    );
+    this._loadCoverageRequestedAt = Date.now();
   }
 
   /**
    * Queue, as a state transition of its own, the snapshot that covers what a
    * load response served without. It starts once the spacing after the last
-   * one has passed and the loader has had a load deadline to fetch the
-   * response it was advertised, while no load response is being prepared or
-   * sent, or regardless once an advertised response would have expired. One
-   * is waiting, queued or running at a time.
+   * one has passed and the loader has had the configured load timeout, and
+   * 2 s more, to finish its probes and fetch the response it was advertised,
+   * while no admitted load response is being prepared or sent, or regardless
+   * once an advertised response would have expired. One is waiting, queued
+   * or running at a time.
    */
   private _startLoadCoverage(): void {
     const requestedAt = this._loadCoverageRequestedAt;
@@ -3220,7 +3245,12 @@ export class PeerborneDocument<
     const now = Date.now();
     const ready = Math.max(
       this._loadCoverageNotBefore,
-      requestedAt + DEFAULT_DOCUMENT_LOAD_RESPONSE_TIMEOUT_MS,
+      requestedAt +
+        Math.min(
+          documentLoadResponseTimeoutMs(this.swarm.config?.loadQuorumTimeoutMs) +
+            LOAD_COVERAGE_START_MARGIN_MS,
+          ADVERTISED_LOAD_RESPONSE_TTL_MS,
+        ),
     );
     const latest = Math.max(ready, requestedAt + ADVERTISED_LOAD_RESPONSE_TTL_MS);
     const at = this._loadResponsesInFlight > 0 ? latest : ready;
@@ -4867,13 +4897,13 @@ export class PeerborneDocument<
   /**
    * Capture the state a load response serves between two state transitions,
    * ahead of those still queued. When the captured tree and snapshot cannot
-   * convey every held change, a snapshot that covers them is taken first
-   * only if it fits the request, which started at `startedAt`, as
-   * `_coversLoadInline` decides; otherwise the load is served what this
-   * replica can serve now, and the snapshot is taken in the background for
-   * later loads. An invitation catch-up, which needs every change, takes it
-   * first unless the last one was too recent. Returns nothing, after
-   * warning, when that state alone exceeds the load limit.
+   * convey every held change, a load whose request, started at `startedAt`,
+   * has no time for the snapshot that covers them, as `_coversLoadInline`
+   * decides, is served what this replica can serve now, and the snapshot is
+   * taken in the background for later loads. Otherwise the snapshot is taken
+   * first, once the spacing after the last one has passed; an invitation
+   * catch-up, which needs every change, takes it first regardless. Returns
+   * nothing, after warning, when that state alone exceeds the load limit.
    */
   private async _createLoadResponsePlan(
     request: CRDTLoadRequest,
@@ -4890,23 +4920,25 @@ export class PeerborneDocument<
       await this._runStateMutation(async () => {
         let captured = this._captureLoadResponseState();
         let unservable = await this._unservableChanges(true, captured);
-        if (unservable > 0 && this._coversLoadInline(complete, startedAt)) {
+        if (
+          unservable > 0 &&
+          !complete &&
+          !this._coversLoadInline(startedAt) &&
+          (await this._unservableChanges(false, captured)) === 0
+        ) {
+          await this._requestLoadCoverageUnlocked(unservable);
+          unservable = 0;
+        }
+        if (
+          unservable > 0 &&
+          (complete || Date.now() >= this._loadCoverageNotBefore)
+        ) {
           await this._coverLoadResponsesUnlocked();
           captured = this._captureLoadResponseState();
           unservable = await this._unservableChanges(true, captured);
         }
         if (unservable > 0 && !complete) {
-          if (
-            !this._snapshotUnsupported &&
-            this._loadCoverageRequestedAt === undefined &&
-            this._loadCoverage === undefined &&
-            (await this._writers.check(this._userPublicKey).catch(() => false)) === true
-          ) {
-            console.log(
-              `[${this.documentPath}] Serving loads without ${unservable} held changes until a snapshot covers them`,
-            );
-            this._loadCoverageRequestedAt = Date.now();
-          }
+          await this._requestLoadCoverageUnlocked(unservable);
           unservable = await this._unservableChanges(false, captured);
         }
         if (unservable > 0)
@@ -6947,7 +6979,7 @@ export class PeerborneDocument<
     beforeResponse?: () => Promise<void>,
   ): Promise<void> {
     const startedAt = Date.now();
-    this._loadResponsesInFlight++;
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -6964,6 +6996,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       const advertised =
@@ -7041,8 +7075,10 @@ export class PeerborneDocument<
         // The shared handler owns final stream teardown.
       }
     } finally {
-      this._loadResponsesInFlight--;
-      this._startLoadCoverage();
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
+      }
     }
   }
 
@@ -7062,7 +7098,7 @@ export class PeerborneDocument<
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
     const startedAt = Date.now();
-    this._loadResponsesInFlight++;
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -7081,6 +7117,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       if (!isSharedProtocolHandlerActive(admission)) return;
 
       const advertised = await this._advertisedLoadResponse(message);
@@ -7156,8 +7194,10 @@ export class PeerborneDocument<
         // The shared handler owns final stream teardown.
       }
     } finally {
-      this._loadResponsesInFlight--;
-      this._startLoadCoverage();
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
+      }
     }
   }
 
@@ -7195,7 +7235,7 @@ export class PeerborneDocument<
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
     const startedAt = Date.now();
-    this._loadResponsesInFlight++;
+    let admitted = false;
     try {
       const bootstrapRevision = this._captureBootstrapResponseRevision();
       if (!isSharedProtocolHandlerActive(admission)) return;
@@ -7224,6 +7264,8 @@ export class PeerborneDocument<
         }
         return;
       }
+      admitted = true;
+      this._loadResponsesInFlight++;
       const signer = await requireSerializePublicKey(
         this._authProvider,
         'Load requester',
@@ -7335,8 +7377,10 @@ export class PeerborneDocument<
         // The shared handler owns final stream teardown.
       }
     } finally {
-      this._loadResponsesInFlight--;
-      this._startLoadCoverage();
+      if (admitted) {
+        this._loadResponsesInFlight--;
+        this._startLoadCoverage();
+      }
     }
   }
 

@@ -206,17 +206,24 @@ async function loadRequest(holder, identity) {
   return { documentId: path, loadChallenge: challenge, responder, signature };
 }
 
-/** Ask `holder` for a security advertisement; its digest, or undefined. */
-async function advertise(holder, request) {
+/** Have `holder` answer `request` with `handler`; the response, or undefined. */
+async function respond(holder, handler, request) {
   const chunks = [];
-  await holder.document.handleSecurityAdvertiseRequestData(request, {
+  const stream = {
     send: (chunk) => {
       chunks.push(new Uint8Array(chunk));
       return true;
     },
     onDrain: async () => {},
     close: async () => {},
-  });
+  };
+  await handler.call(
+    holder.document,
+    request,
+    stream,
+    undefined,
+    async () => {},
+  );
   if (chunks.length === 0) return undefined;
   const bytes = new Uint8Array(Buffer.concat(chunks));
   const keyIDLength = holder.document._keychainProvider.keyIDLength;
@@ -228,10 +235,21 @@ async function advertise(holder, request) {
     bytes.slice(keyIDLength, header),
     holder.document._payloadAAD(keyID, 'response'),
   );
-  return Buffer.from(
-    holder.serializer.deserializeSyncMessage(plaintext).tipsHash,
-  ).toString('hex');
+  return holder.serializer.deserializeSyncMessage(plaintext);
 }
+
+/** Ask `holder` for a security advertisement; its digest, or undefined. */
+async function advertise(holder, request) {
+  const response = await respond(
+    holder,
+    holder.document.handleSecurityAdvertiseRequestData,
+    request,
+  );
+  return response && Buffer.from(response.tipsHash).toString('hex');
+}
+
+const catchUp = (holder, request) =>
+  respond(holder, holder.document.handleInvitationCatchUpRequestData, request);
 
 const flood = async (holder, identity) =>
   Promise.all(
@@ -318,6 +336,71 @@ test('a probe that waited for the state queue serves what it can instead of taki
     digest,
   );
   assert.equal(taken.length, 1);
+});
+
+test('an invitation catch-up right after a covering snapshot still takes the snapshot it needs', async (t) => {
+  const { holder, reader, adoptPrunedTree } = await adoptedTree(t, 'automerge');
+  const placeholder = await documentFixture({
+    adapter: 'automerge',
+    index: 9,
+    open: false,
+  });
+  t.after(() => placeholder.close().catch(() => {}));
+  linkLoads(placeholder, holder);
+  const { taken, hold, release } = snapshots(holder);
+
+  hold();
+  const probing = advertise(holder, await loadRequest(holder, reader));
+  await until('the covering snapshot to start', () => taken.length === 1);
+  await delay(1_500);
+  release();
+  assert.notEqual(await probing, undefined);
+  await adoptPrunedTree();
+  assert.ok(Date.now() < holder.document._loadCoverageNotBefore);
+
+  const reply = await catchUp(holder, await loadRequest(holder, reader));
+  assert.notEqual(reply, undefined);
+  assert.equal(
+    reply.snapshot?.lastChangeNodeCID,
+    holder.document._lastSyncMessage.changeId,
+  );
+  assert.equal(taken.length, 2);
+  assert.equal(await holder.document._unservableChanges(true), 0);
+  assert.equal(taken.length, 2);
+  assert.equal(await holder.document._unservableChanges(true), 0);
+});
+
+test('a probe whose tree cites blocks the writer does not store takes the snapshot, at most once per spacing', async (t) => {
+  const { holder, reader, adoptPrunedTree } = await adoptedTree(t, 'automerge');
+  const placeholder = await documentFixture({
+    adapter: 'automerge',
+    index: 9,
+    open: false,
+  });
+  t.after(() => placeholder.close().catch(() => {}));
+  linkLoads(placeholder, holder);
+  holder.document._lastSnapshotMs = DEADLINE_MS + 1_000;
+  holder.document._holdsBlock = async () => false;
+  assert.ok((await holder.document._unservableChanges(false)) > 0);
+  const { taken } = snapshots(holder, { before: () => delay(1_500) });
+
+  const covered = await advertise(holder, await loadRequest(holder, reader));
+  assert.notEqual(covered, undefined);
+  assert.equal(taken.length, 1);
+
+  await adoptPrunedTree();
+  assert.ok((await holder.document._unservableChanges(false)) > 0);
+  assert.equal(
+    await advertise(holder, await loadRequest(holder, reader)),
+    undefined,
+  );
+  assert.equal(taken.length, 1);
+  await until('the covering snapshot', () => coverageSettled(holder));
+  assert.equal(taken.length, 2);
+  const later = await advertise(holder, await loadRequest(holder, reader));
+  assert.notEqual(later, undefined);
+  assert.notEqual(later, covered);
+  assert.equal(taken.length, 2);
 });
 
 test('a flood of probes from a reader or an outsider cannot make a writer snapshot repeatedly', async (t) => {

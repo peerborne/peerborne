@@ -496,14 +496,21 @@ and otherwise takes a snapshot first if the time the request has already
 waited and the time its last snapshot took come to at most 1 s. A large
 document's snapshot can take longer than the 5 s a load request may, so
 otherwise the writer serves the probe and the load what it can serve without
-one and takes the snapshot in the background for later loads: 5 s after the
-request, once no load response is being prepared or sent, and 30 s after it
-at the latest. An invitation catch-up, which needs
-every change, still takes the snapshot first. However many requests arrive,
-a writer takes such a snapshot at most once at a time, and no sooner than
-four times as long after the last as that one took, and at least 1 s; an
-invitation catch-up that would need one sooner is declined. A load that is
-not a first load fetches and installs only the changes above the served
+one and takes the snapshot in the background for later loads. It starts the
+load timeout (5 s by default) and 2 s more after the request, once no
+authorized load response is being prepared or sent, and 30 s after the
+request at the latest. A load that the writer could not serve at all without
+the snapshot, because its tree cites blocks the writer does not store, still
+takes it first. However many requests arrive, a writer takes such a snapshot
+at most once at a time, and no sooner than four times as long after the last
+as that one took, and at least 1 s; a load that cannot be served without one
+sooner is declined until the background snapshot is taken. An invitation
+catch-up, which needs every change, takes the snapshot first regardless.
+That stays bounded because a writer takes one only while it holds changes
+that its tree and snapshot cannot convey, or its tree cites blocks it does
+not store, which only other writers' frames cause, and the first catch-up's
+snapshot covers them for the rest. A
+load that is not a first load fetches and installs only the changes above the served
 snapshot's boundary, which the agreed digest binds, and fails unless it
 applies or already holds that snapshot.
 
