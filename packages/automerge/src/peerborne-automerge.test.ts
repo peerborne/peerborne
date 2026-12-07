@@ -22,9 +22,11 @@ import {
   getActorId as getAutomergeActorId,
   getAllChanges as getAllAutomergeChanges,
   getChanges as getAutomergeChanges,
+  getChangesMetaSince,
   getHeads as getAutomergeHeads,
   init as automergeInit,
   merge as automergeMerge,
+  save as automergeSave,
 } from '@automerge/automerge';
 import {
   AutomergeProvider,
@@ -175,6 +177,108 @@ describe('AutomergeProvider', () => {
     const merged = provider.applySnapshot(other, snapshot);
     expect(merged).toMatchObject({ title: 'saved', count: 2 });
     expect(getAutomergeActorId(merged)).toBe('ee'.repeat(16));
+  });
+
+  describe('applySnapshot() with a snapshot that queues a change by an actor missing from its table', () => {
+    const provider = new AutomergeProvider<Record<string, unknown>>();
+    const base = automergeFrom<Record<string, unknown>>(
+      { text: 'x'.repeat(50) },
+      { actor: '01'.repeat(16) },
+    );
+    const writer = automergeChange(
+      automergeClone(base, { actor: '02'.repeat(16) }),
+      (doc) => {
+        doc.h = 1;
+      },
+    );
+    const dependency = getAutomergeChanges(base, writer);
+    const forger = automergeChange(
+      automergeClone(writer, { actor: '99'.repeat(16) }),
+      (doc) => {
+        doc.forged = true;
+      },
+    );
+    const orphan = getAutomergeChanges(writer, forger)[0]!;
+    const state = automergeChange(
+      automergeClone(base, { actor: '03'.repeat(16) }),
+      (doc) => {
+        for (let index = 0; index < 40; index++) doc[`k${index}`] = index;
+      },
+    );
+    const saved = automergeSave(state);
+    const snapshot = [new Uint8Array(saved.length + orphan.length)];
+    snapshot[0]!.set(saved);
+    snapshot[0]!.set(orphan, saved.length);
+
+    function expectHistoryOnly(doc: Record<string, unknown>): void {
+      expect(doc).toMatchObject({ h: 1, k39: 39 });
+      expect(doc.forged).toBeUndefined();
+      expect(
+        getChangesMetaSince(doc, []).some(
+          ({ actor }) => actor === '99'.repeat(16),
+        ),
+      ).toBe(false);
+      expect(provider.hasPendingChanges(doc)).toBe(false);
+    }
+
+    test('the snapshot declares only the actors of its history', () => {
+      expect(provider.actorBinding.stateActors(snapshot)).toEqual(
+        new Set(['01'.repeat(16), '03'.repeat(16)]),
+      );
+    });
+
+    test('a document holding the dependency takes the history and not the change', () => {
+      const [holder] = applyAutomergeChanges(
+        automergeClone(base, { actor: '0a'.repeat(16) }),
+        dependency,
+      );
+      expectHistoryOnly(provider.applySnapshot(holder, snapshot));
+    });
+
+    test('an empty document takes the history and no queue that the dependency completes', () => {
+      const loaded = provider.applySnapshot(provider.newDocument(), snapshot);
+      expect(provider.hasPendingChanges(loaded)).toBe(false);
+      expectHistoryOnly(applyAutomergeChanges(loaded, dependency)[0]);
+    });
+  });
+
+  test('a snapshot holds the history of a document and none of the changes it queues', () => {
+    const provider = new AutomergeProvider<Record<string, unknown>>();
+    const base = automergeFrom<Record<string, unknown>>(
+      { count: 0 },
+      { actor: '01'.repeat(16) },
+    );
+    const next = automergeChange(
+      automergeClone(base, { actor: '02'.repeat(16) }),
+      (doc) => {
+        doc.count = 1;
+      },
+    );
+    const after = automergeChange(automergeClone(next), (doc) => {
+      doc.count = 2;
+    });
+    const [queued] = applyAutomergeChanges(
+      automergeClone(base, { actor: '0b'.repeat(16) }),
+      getAutomergeChanges(next, after),
+    );
+    expect(provider.hasPendingChanges(queued)).toBe(true);
+
+    const snapshot = provider.getSnapshot(queued);
+    expect(snapshot).toEqual(provider.getSnapshot(base));
+    expect(provider.getChangesSinceSnapshot(queued, snapshot)).toEqual([]);
+    const restored = provider.applySnapshot(provider.newDocument(), snapshot);
+    expect(restored).toEqual({ count: 0 });
+    expect(provider.hasPendingChanges(restored)).toBe(false);
+
+    const saved = [automergeSave(queued)];
+    for (const target of [
+      provider.newDocument(),
+      automergeClone(base, { actor: '0c'.repeat(16) }),
+    ]) {
+      const applied = provider.applySnapshot(target, saved);
+      expect(applied).toEqual({ count: 0 });
+      expect(provider.hasPendingChanges(applied)).toBe(false);
+    }
   });
 
   test('getChangesSinceSnapshot returns a few changes a document added after a snapshot it holds', () => {

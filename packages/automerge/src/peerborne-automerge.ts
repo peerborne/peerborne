@@ -159,6 +159,17 @@ function readAutomergeChunk<T>(
   });
 }
 
+/** The length of the chunk that opens `bytes`, its header included. */
+function automergeChunkLength(bytes: Uint8Array): number {
+  let length = 0;
+  for (let offset = 9, shift = 0; offset < bytes.byteLength; shift += 7) {
+    const byte = bytes[offset++]!;
+    length += (byte & 0x7f) * 2 ** shift;
+    if ((byte & 0x80) === 0) return Math.min(offset + length, bytes.byteLength);
+  }
+  return bytes.byteLength;
+}
+
 /**
  * The author of an uncompressed change chunk, read from its header: the
  * actor follows the dependency hashes. Every operation in the change has
@@ -644,7 +655,7 @@ export class AutomergeProvider<T = any>
   }
   hasIntegrated(document: Doc<T>, changes: BinaryChange[]): boolean {
     // applyChanges() queues a change whose dependencies are missing, and
-    // getAllChanges() and save() leave the queue out. holdsChanges() looks up
+    // getAllChanges() leaves the queue out. holdsChanges() looks up
     // applied history only, so this costs the same however long the queue is.
     return holdsChanges(document, changes.map(automergeChangeHash));
   }
@@ -656,7 +667,16 @@ export class AutomergeProvider<T = any>
     // the full document state. This is much smaller than getAllChanges()
     // which returns every individual change. The save format is NOT
     // compatible with applyChanges(), so applySnapshot() must be used.
-    return [save(document) as unknown as BinaryChange];
+    // save() appends the changes queued for missing dependencies after the
+    // document chunk; applySnapshot() leaves them out, so the snapshot holds
+    // the history only.
+    const saved = save(document);
+    const length = automergeChunkLength(saved);
+    return [
+      (length === saved.byteLength
+        ? saved
+        : saved.slice(0, length)) as unknown as BinaryChange,
+    ];
   }
   getChangesSinceSnapshot(
     document: Doc<T>,
@@ -704,12 +724,18 @@ export class AutomergeProvider<T = any>
         'Automerge snapshot changes do not match its actor table',
       );
     }
+    // A save ends with the changes its document queued for missing
+    // dependencies, and load() queues them again without the actor table
+    // listing their actors. merge() takes only the history of its second
+    // document, so a loaded document with a queue only ever merges into the
+    // document.
+    if (getMissingDeps(loaded, []).length !== 0) return merge(document, loaded);
     const queued = getMissingDeps(document, []).length !== 0;
     if (!queued && getHeads(document).length === 0) return loaded;
     // merge() applies the operations of the changes only its second document
-    // holds, so merge the document with fewer operations into the other.
-    // Only the document holds changes queued for missing dependencies, and
-    // merge() refuses an outdated document or a view.
+    // holds, so merge the document with fewer operations into the other,
+    // unless the document holds a queue or merge() refuses it as an outdated
+    // document or a view.
     return !queued &&
       isWritable(document) &&
       stats(document).numOps <= stats(loaded).numOps

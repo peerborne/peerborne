@@ -352,6 +352,11 @@ describe('Automerge provider paths that neither decode nor rebuild changes', () 
             expect(provider.hasIntegrated(replica, changes)).toBe(
               hasHeads(replica, decodedHashes(changes)),
             );
+          const replicaSnapshot = provider.getSnapshot(replica);
+          const history = load<PropertyDocument>(replicaSnapshot[0]!);
+          expect(history).toEqual(replica);
+          expect(getHeads(history)).toEqual(getHeads(replica));
+          expect(getMissingDeps(history, [])).toEqual([]);
 
           const batch = framing.map((frame) => frame.map(packet));
           if (corrupt !== undefined && batch.length !== 0) {
@@ -377,7 +382,7 @@ describe('Automerge provider paths that neither decode nor rebuild changes', () 
             expect(batched[0]).toEqual(decoded[0]);
           }
 
-          for (const snapshot of snapshots) {
+          for (const snapshot of [...snapshots, replicaSnapshot]) {
             const heads = getHeads(load(snapshot[0]!));
             for (const document of [...authors, replica])
               expect(
@@ -399,6 +404,7 @@ describe('Automerge provider paths that neither decode nor rebuild changes', () 
             snapshots[0]!,
             snapshots[delivery.length % snapshots.length]!,
             snapshots.at(-1)!,
+            replicaSnapshot,
           ])
             for (const target of targets) {
               const applied = provider.applySnapshot(target(), wire(snapshot));

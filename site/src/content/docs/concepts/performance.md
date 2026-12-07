@@ -120,6 +120,10 @@ Automerge provider avoids them where it can:
   the changes of whichever of the two has fewer operations to the other. A
   document that holds changes queued for missing dependencies still receives
   the snapshot's changes.
+- A snapshot holds the document's history and not the changes it queued for
+  missing dependencies, which `save()` would append and the snapshot's actor
+  table would not list. A snapshot that holds such changes anyway gives the
+  document only its history, applied change by change.
 - When it checks whether the changes after a checkpoint's snapshot are small
   enough to store instead of a full save, it stops rebuilding them once they
   exceed an eighth of the snapshot.
@@ -127,7 +131,7 @@ Automerge provider avoids them where it can:
 Loading a snapshot, making a large local change, and encoding it for
 publication still take time in proportion to the operations involved.
 
-Source: [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`provider-properties.test.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/provider-properties.test.ts) compares these paths with decoding each change, rebuilding the changes and merging each snapshot into the document for generated histories, delivery orders and corrupted frames.
+Source: [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`provider-properties.test.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/provider-properties.test.ts) compares these paths with decoding each change, rebuilding the changes and merging each snapshot into the document for generated histories, delivery orders and corrupted frames. [`peerborne-automerge.test.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.test.ts) checks that a change queued in a snapshot under an actor its table does not list never reaches the document.
 
 ### Revocation latency
 
