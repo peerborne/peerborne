@@ -166,17 +166,34 @@ export async function oversizedFrames({ full }) {
     const target = await reader.swarm.acceptInvitation(offer, reader.kem);
     await until(() => text(target, 'body') === 'joined');
 
+    // The founder also publishes sync requests, load notices and replies in
+    // the background, so a frame is identified by the change it carries.
+    const topic = documentTopic(path, DEFAULT_DOCUMENT_TOPIC_PREFIX);
+    const serializer = new AutomergeJSONSerializer();
+    const changeIn = async (published, data) => {
+      if (published !== topic) return undefined;
+      try {
+        const raw = await source._decryptGossipFrame(data);
+        return serializer.deserializeSyncMessage(raw).changeId;
+      } catch {
+        return undefined;
+      }
+    };
     const frames = [];
     const pubsub = founder.swarm.libp2p.services.pubsub;
     const publish = pubsub.publish.bind(pubsub);
-    pubsub.publish = async (topic, data, options) => {
-      const result = await publish(topic, data, options);
+    pubsub.publish = async (published, data, options) => {
+      const change = changeIn(published, data);
+      const result = await publish(published, data, options);
       frames.push({
         bytes: data.byteLength,
         recipients: result.recipients.length,
+        change: await change,
       });
       return result;
     };
+    const publishedChanges = () =>
+      new Set(frames.flatMap(({ change }) => change ?? []));
 
     // History larger than one GossipSub frame: every frame still fits and
     // carries every retained change inline.
@@ -203,7 +220,7 @@ export async function oversizedFrames({ full }) {
     const removalStarted = performance.now();
     await source.removeReader(reader.identity.publicKey);
     const removalMs = performance.now() - removalStarted;
-    const framesBeforeRefusal = frames.length;
+    const changesBeforeRefusal = publishedChanges();
 
     // One change too large for a frame is refused with a typed error before
     // it reaches history, and the instance is retired.
@@ -216,7 +233,7 @@ export async function oversizedFrames({ full }) {
       refused = error;
     }
     assert(refused instanceof GossipFrameLimitError);
-    assert.equal(frames.length, framesBeforeRefusal);
+    assert.deepEqual(publishedChanges(), changesBeforeRefusal);
     await assert.rejects(
       source.change((draft) => {
         draft.body = 'after refusal';
