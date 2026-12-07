@@ -364,24 +364,59 @@ test('a batch settles to the one-by-one document before a frame compacts', async
 test('frames delivered through GossipSub ingress are batched with the one-by-one outcome', async (t) => {
   const { device, serial, batched } = await network(t);
   const deliveries = await edits(device, 8, typing);
+  const roots = await Promise.all(
+    deliveries.map(
+      async (delivery) => (await decode(device, delivery)).changeId,
+    ),
+  );
+  const { document } = batched;
+  // Frames decrypt concurrently, so they can reach the state queue out of
+  // publication order. They arrive while the queue is busy, as in a burst.
+  const arrived = [];
+  const sync = document._syncGossipMessage.bind(document);
+  document._syncGossipMessage = (message, ...rest) => {
+    const applied = sync(message, ...rest);
+    arrived.push({
+      delivery: deliveries[roots.indexOf(message.changeId)],
+      result: applied.then(
+        (value) => ({ applied: value }),
+        (error) => ({ error: error.name }),
+      ),
+    });
+    return applied;
+  };
+  let resume;
+  const busy = document._runStateMutation(
+    () => new Promise((resolve) => (resume = resolve)),
+  );
   const serialSeen = subscribe(serial);
   const batchedSeen = subscribe(batched);
   const calls = watch(batched);
-  await receive(serial, deliveries, false);
   const pubsub = batched.helia.libp2p.services.pubsub;
   for (const { frame } of deliveries)
     pubsub.dispatchEvent(
       new CustomEvent('message', {
-        detail: { topic: batched.document._topic, data: frame },
+        detail: { topic: document._topic, data: frame },
       }),
     );
   const deadline = Date.now() + 30_000;
-  while (batchedSeen.length < deliveries.length) {
-    assert.ok(Date.now() < deadline, 'frames were not applied');
+  while (arrived.length < deliveries.length) {
+    assert.ok(Date.now() < deadline, 'frames did not reach the state queue');
     await delay(10);
   }
+  resume();
+  await busy;
+  const results = await Promise.all(arrived.map(({ result }) => result));
+  assert.deepEqual(
+    results,
+    await receive(
+      serial,
+      arrived.map(({ delivery }) => delivery),
+      false,
+    ),
+  );
   assert.deepEqual(outcome(batched, batchedSeen), outcome(serial, serialSeen));
-  assert.ok(calls.batches.some((count) => count >= 2));
+  assert.deepEqual(calls, { batches: [8], single: 0 });
 });
 
 /** Run `callback` after each frame `fixture` passes to the sync path. */

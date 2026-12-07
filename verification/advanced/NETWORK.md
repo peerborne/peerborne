@@ -62,8 +62,8 @@ WebSocket Circuit Relay with production GossipSub, topic validators and
 Bitswap. Twelve (full: 24) 300 KB edits, each awaited by the reader, must reach it while every
 frame stays under the 4 MiB RPC limit and reaches a peer, and the founder must
 compact. A reader removal right after a 1.2 MB edit must succeed. A change
-larger than one frame must be refused with `GossipFrameLimitError` without a
-publish, and the retired instance must refuse the next change.
+larger than one frame must be refused with `GossipFrameLimitError` before any
+frame carries it, and the retired instance must refuse the next change.
 
 `author-offline-frames` runs three replicas of one writer identity over real
 TCP GossipSub. Fixture replicas cannot fetch blocks from one another. A writes
