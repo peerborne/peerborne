@@ -617,6 +617,17 @@ describe('invitation join retries', () => {
 
     expect(fromRequest).toBe(fromRetry);
     expect(buildInvitationBootstrap).toHaveBeenCalledTimes(1);
+    expect(buildInvitationBootstrap).toHaveBeenCalledWith(
+      expect.anything(),
+      request.recipientKemPublicKey,
+      'reader',
+      expect.any(Function),
+      expect.any(Function),
+      {
+        request: Buffer.from(fromRequest.requestDigest).toString('hex'),
+        untilMs: offer.expiresAtMs + 60_000,
+      },
+    );
     await expect(
       assertInvitationAcceptanceMatches(fromRequest, offer, request),
     ).resolves.toBeUndefined();

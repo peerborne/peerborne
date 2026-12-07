@@ -241,6 +241,14 @@ export function invitationAcceptanceExpiresAt(
   return offerExpiresAtMs;
 }
 
+/**
+ * @internal When a founder stops answering the catch-up of an acceptance for
+ * an offer that expires at `offerExpiresAtMs`.
+ */
+export function invitationCatchUpEndsAt(offerExpiresAtMs: number): number {
+  return offerExpiresAtMs + 2 * INVITATION_STREAM_TIMEOUT_MS;
+}
+
 /** @internal Reject near-expiry offers before any membership mutation. */
 export function assertInvitationProcessingWindow(
   offerExpiresAtMs: number,

@@ -32,7 +32,7 @@ import {
   invitationAcceptanceExpiresAt,
   assertInvitationProcessingWindow,
   INVITATION_BEFORE_ACCEPTANCE_TIMEOUT_MS,
-  INVITATION_STREAM_TIMEOUT_MS,
+  invitationCatchUpEndsAt,
   runInvitationBeforeAcceptance,
 } from './invitation-policy.js';
 import { withInvitationProtocolStream } from './invitation-catch-up.js';
@@ -1035,6 +1035,10 @@ export class Peerborne<
       offer.role,
       assertCanMutate,
       assertCanContinue,
+      {
+        request: bytesToHex(requestDigest),
+        untilMs: invitationCatchUpEndsAt(offer.expiresAtMs),
+      },
     );
     const covered = registration.document.invitationCheckpointMark();
     await runInvitationBeforeAcceptance(
@@ -1076,7 +1080,7 @@ export class Peerborne<
     assertRegistrationAvailable();
     this._invitationCheckpoints.set(registration.document, {
       beforeAcceptance: registration.beforeAcceptance,
-      catchUpUntilMs: expiresAtMs + 2 * INVITATION_STREAM_TIMEOUT_MS,
+      catchUpUntilMs: invitationCatchUpEndsAt(expiresAtMs),
       covered,
       settled: Promise.resolve(),
     });

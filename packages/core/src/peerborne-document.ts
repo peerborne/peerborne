@@ -101,6 +101,7 @@ import {
   loadResponseValueBytes,
   type AdvertisedLoadResponse,
 } from './advertised-load-responses.js';
+import { InvitationBootstrapRetention } from './invitation-bootstrap-retention.js';
 import {
   MAX_LOAD_RESPONSE_MANIFEST_PAYLOAD_BYTES,
   loadResponseManifestHash,
@@ -527,6 +528,13 @@ export interface InvitationBootstrapBundle {
   welcomeEpochId: Uint8Array;
   sealedWelcome: Uint8Array;
   encryptedBootstrap: Uint8Array;
+}
+
+/** @internal How long an invitation bootstrap's cited blocks stay stored. */
+export interface InvitationBootstrapBlockRetention {
+  /** The join request the bootstrap answers. */
+  readonly request: string;
+  readonly untilMs: number;
 }
 
 const documentReflectApply = Reflect.apply;
@@ -1391,6 +1399,8 @@ export class PeerborneDocument<
   // rotates the epoch key without removing an ACL row.
   private _loadResponseKeysVersion = 0;
   private _advertisedLoadResponseCache?: AdvertisedLoadResponses;
+  // Blocks that produced invitation bootstraps cite without their changes.
+  private _invitationBootstrapRetention?: InvitationBootstrapRetention;
 
   // List of document encryption keys. Lower index numbers mean more recent.
   // Since the document is created from change history, all keys are needed.
@@ -6763,6 +6773,9 @@ export class PeerborneDocument<
               ...(boundary ? [boundary] : []),
               ...tips.map((tip) => tip.cid),
               ...(this._advertisedLoadResponseCache?.protectedCids() ?? []),
+              ...(this._invitationBootstrapRetention?.protectedCids(
+                this._readerRevocationCount,
+              ) ?? []),
             ];
             const candidates = [...this._gcCandidates].filter((cid) =>
               this._ownBlocks.has(cid),
@@ -14960,6 +14973,9 @@ export class PeerborneDocument<
    * `assertCanMutate` guards the first membership mutation. `assertCanContinue`
    * guards the remaining checkpoints and defaults to `assertCanMutate`, so a
    * retry whose membership is already committed can use a weaker guard.
+   * `retention` keeps the stored blocks the bootstrap cites without their
+   * changes from garbage collection until `untilMs`, for the join request it
+   * answers, so the recipient can still fetch them after a later prune.
    *
    * @internal
    */
@@ -14969,6 +14985,7 @@ export class PeerborneDocument<
     role: 'reader' | 'editor',
     assertCanMutate?: () => void,
     assertCanContinue: (() => void) | undefined = assertCanMutate,
+    retention?: InvitationBootstrapBlockRetention,
   ): Promise<InvitationBootstrapBundle> {
     if (this._coordinated)
       throw new Error('Legacy document operations are unavailable in coordinated mode');
@@ -14991,6 +15008,7 @@ export class PeerborneDocument<
         role,
         assertCanMutate,
         assertCanContinue,
+        retention,
       );
     });
   }
@@ -15028,6 +15046,7 @@ export class PeerborneDocument<
     role: 'reader' | 'editor',
     assertCanMutate?: () => void,
     assertCanContinue?: () => void,
+    retention?: InvitationBootstrapBlockRetention,
   ): Promise<InvitationBootstrapBundle> {
     assertCanContinue?.();
     assertInitialInvitationHistoryVisibility(this._historyVisibility);
@@ -15159,6 +15178,20 @@ export class PeerborneDocument<
       'bootstrap',
       this.documentPath,
     );
+    if (retention !== undefined) {
+      (this._invitationBootstrapRetention ??=
+        new InvitationBootstrapRetention()).retain(
+        retention.request,
+        bootstrapMessage.changes === undefined
+          ? []
+          : citedWithoutChanges(
+              bootstrapMessage.changeId,
+              bootstrapMessage.changes,
+            ).filter((cid) => this._ownBlocks.has(cid)),
+        retention.untilMs,
+        this._readerRevocationCount,
+      );
+    }
 
     return {
       welcomeEpochId: new Uint8Array(welcomeEpochId),

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { PeerborneDocument } from './peerborne-document.js';
 import { InvitationMembershipQueue } from './invitation-membership.js';
 import { crdtDocumentChangeNode } from './crdt-change-node.js';
+import { InvitationBootstrapRetention } from './invitation-bootstrap-retention.js';
 
 jest.mock('it-pipe', () => ({ pipe: jest.fn() }), { virtual: true });
 jest.mock(
@@ -449,6 +450,43 @@ test('garbage collection never deletes a pending candidate the document did not 
   expect(deleted).toEqual(['stored']);
   await expect(document.collectGarbage()).resolves.toEqual({ pending: 1 });
   expect(deleted).toEqual(['stored']);
+});
+
+test('garbage collection keeps the blocks an invitation bootstrap cites until its acceptance can no longer complete', async () => {
+  const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    const { document, deleted } = fixture(new Set());
+    const clock = { now: 1_000 };
+    document._readerRevocationCount = 0;
+    document._invitationBootstrapRetention = new InvitationBootstrapRetention(
+      () => clock.now,
+    );
+    document._invitationBootstrapRetention.retain(
+      'expiring',
+      ['cited-a'],
+      2_000,
+      0,
+    );
+    document._invitationBootstrapRetention.retain(
+      'revoked',
+      ['cited-b'],
+      Number.MAX_SAFE_INTEGER,
+      0,
+    );
+    await document._gcPrunedBlocks(new Set(['cited-a', 'cited-b', 'pruned']));
+    expect(deleted).toEqual(['pruned']);
+
+    clock.now = 2_000;
+    await document._gcPrunedBlocks(new Set());
+    expect(deleted).toEqual(['pruned', 'cited-a']);
+
+    document._readerRevocationCount = 1;
+    await document._gcPrunedBlocks(new Set());
+    expect(deleted).toEqual(['pruned', 'cited-a', 'cited-b']);
+    expect(document._gcCandidates.size).toBe(0);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test('a writer cannot make garbage collection delete blocks the document did not store', async () => {
