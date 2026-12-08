@@ -1,7 +1,8 @@
 # `@peerborne/svelte`
 
-Svelte readable bindings over `@peerborne/store`. Alpha source workspace;
-unpublished. The binding uses only `readable` from `svelte/store` and supports
+Version 0.1.0 is alpha software, not production-ready. Packages ship one ESM build, with native CommonJS `require()` interoperability on Node.js 26.13.1 or newer.
+
+Svelte readable bindings over `@peerborne/store`. The binding uses only `readable` from `svelte/store` and supports
 Svelte 4 and 5. The example below uses Svelte 5 runes.
 
 ```svelte

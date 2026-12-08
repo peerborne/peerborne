@@ -17,7 +17,7 @@
     "test": "jest",
     "tsc-watch": "tsc -w -p tsconfig.json",
     "doc": "typedoc --excludePrivate --excludeProtected --excludeInternal",
-    "benchmark": "tsx src/__benchmarks__/run.ts",
+    "benchmark": "tsx --expose-gc src/__benchmarks__/run.ts",
     "test:coverage": "jest --coverage"
   },
   "main": "dist/esm/src/index.js",

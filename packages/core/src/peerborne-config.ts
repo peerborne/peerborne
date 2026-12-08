@@ -33,6 +33,7 @@ import {
   defaultDocumentPubsubConfig,
 } from './document-topic.js';
 import { hasBootstrapPeers } from './bootstrap-config.js';
+import { denyBrowserLocalNetworkDial } from './dial-policy.js';
 
 /**
  * Project-local ICE-server interface used in place of the DOM lib's
@@ -288,10 +289,12 @@ export const defaultConfig = (
             selectors: { ipns: ipnsSelector },
           }),
         },
-        connectionGater:
-          options.allowLocalNetworkDials === true
-            ? { denyDialMultiaddr: async () => false }
-            : {},
+        connectionGater: {
+          denyDialMultiaddr:
+            options.allowLocalNetworkDials === true
+              ? async () => false
+              : denyBrowserLocalNetworkDial,
+        },
       },
     },
 

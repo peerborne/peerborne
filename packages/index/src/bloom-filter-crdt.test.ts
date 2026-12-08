@@ -166,6 +166,14 @@ describe('BloomFilterCRDT', () => {
       expect(restored.has('hello')).toBe(true);
       expect(restored.has('world')).toBe(false); // should not have 'world'
     });
+
+    test('should mask unused trailing high bits when sizeInBits is not a multiple of 8', () => {
+      const dirty = new Uint8Array([0xff, 0xff]);
+      const filter = BloomFilterCRDT.deserialize(dirty, 10, 3);
+      const serialized = filter.serialize();
+      expect(serialized[1]).toBe(0x03);
+      expect(filter.fillRatio()).toBe(1);
+    });
   });
 
   describe('fillRatio', () => {

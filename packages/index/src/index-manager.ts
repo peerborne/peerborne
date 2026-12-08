@@ -487,6 +487,7 @@ export class IndexManager<DocType> {
           return name;
         }
       }
+      return undefined;
     }
     // Return the first defined index as fallback
     const first = this._definitions.keys().next();

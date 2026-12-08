@@ -467,9 +467,14 @@ export function changeDocumentAsync<
     const { documents } = requirePeerborneState(selectPeerborneState, getState());
     if (documents[documentId] && documents[documentId].documentRef) {
       const documentRef = documents[documentId].documentRef;
-      const changePromise = documentRef.change(changeFn, message);
-      dispatch(changeDocument(documentId, documentRef.document, captureTrace()));
-      await changePromise;
+      await documentRef.change(changeFn, message);
+      const latest = requirePeerborneState(
+        selectPeerborneState,
+        getState(),
+      ).documents[documentId];
+      if (latest?.documentRef === documentRef) {
+        dispatch(changeDocument(documentId, documentRef.document, captureTrace()));
+      }
       return documentRef.document;
     } else {
       throw new Error(

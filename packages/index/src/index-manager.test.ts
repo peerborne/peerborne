@@ -968,5 +968,24 @@ describe('IndexManager', () => {
       const result = await manager.query({ version: 2, count: 'exact', allowScan: true, indexName: 'articles-by-title' });
       expect(result.count).toEqual({ kind: 'verified', value: 1 });
     });
+
+    test('should not fall back to an unrelated collection index when collectionPrefix has no match', async () => {
+      await manager.updateIndex('/articles/1', {
+        title: 'Hello',
+        content: '',
+        author: 'Alice',
+        createdOn: '2024-01-01',
+        tags: [],
+      });
+
+      await expect(
+        manager.query({
+          version: 2,
+          collectionPrefix: '/notes/',
+          count: 'exact',
+          allowScan: true,
+        }),
+      ).rejects.toThrow('query does not resolve to a defined index');
+    });
   });
 });

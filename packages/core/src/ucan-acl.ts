@@ -176,6 +176,10 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
   >();
   private _backingStateUncertain = false;
   private _backingSyncContractViolated = false;
+
+  get actorBinding() {
+    return this._backing.actorBinding;
+  }
   private readonly _listingIdentityCache = new LRUCache<
     string,
     CachedListingIdentity<PublicKey>
@@ -1002,10 +1006,30 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
       return false;
     }
     const entry = this._entries.get(keyBase64);
-    return (
-      entry === undefined ||
-      entry.capabilities.some((held) => capabilityImplies(held, capability))
-    );
+    if (entry === undefined) {
+      return true;
+    }
+    if (entry.revoked || this._revokedKeys.has(entry.grantedBy)) {
+      return false;
+    }
+    const nowSeconds = Date.now() / 1000;
+    if (
+      entry.ucan.expiration !== null &&
+      (typeof entry.ucan.expiration !== 'number' ||
+        !Number.isFinite(entry.ucan.expiration) ||
+        nowSeconds > entry.ucan.expiration)
+    ) {
+      return false;
+    }
+    if (
+      entry.ucan.notBefore !== null &&
+      (typeof entry.ucan.notBefore !== 'number' ||
+        !Number.isFinite(entry.ucan.notBefore) ||
+        nowSeconds < entry.ucan.notBefore)
+    ) {
+      return false;
+    }
+    return entry.capabilities.some((held) => capabilityImplies(held, capability));
   }
 
   async add(publicKey: PublicKey): Promise<ChangesType> {
@@ -1079,6 +1103,8 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
 
       const committedRevokedKeys = new Set(this._revokedKeys);
       committedRevokedKeys.delete(keyBase64);
+      const committedEntries = new Map(this._entries);
+      committedEntries.delete(keyBase64);
       const committedBackingRevision = {};
       const finalizeBacking = this._runBackingClaim(
         backingClaimCommit,
@@ -1100,6 +1126,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
             throw error;
           }
           this._revokedKeys = committedRevokedKeys;
+          this._entries = committedEntries;
           this._backingRevision = committedBackingRevision;
           state = 'committed';
         },
@@ -1187,9 +1214,21 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
       }
 
       const committedRevokedKeys = new Set(this._revokedKeys);
-      committedRevokedKeys.add(keyBase64);
       const committedEntries = new Map(this._entries);
-      committedEntries.delete(keyBase64);
+      const revokeQueue: string[] = [keyBase64];
+      while (revokeQueue.length > 0) {
+        const target = revokeQueue.pop()!;
+        committedRevokedKeys.add(target);
+        committedEntries.delete(target);
+        for (const [delegateKey, entry] of committedEntries) {
+          if (
+            (entry.grantedBy === target || entry.ucan.issuer === target) &&
+            !committedRevokedKeys.has(delegateKey)
+          ) {
+            revokeQueue.push(delegateKey);
+          }
+        }
+      }
       const committedBackingRevision = {};
       const finalizeBacking = this._runBackingClaim(
         backingClaimCommit,
@@ -1459,6 +1498,12 @@ export class UCANACLProvider<ChangesType, PublicKey> implements ACLProvider<Chan
         'UCAN ACL provider requires a public-key deserializer',
       );
     }
+  }
+
+  get initialInvitationCapacityProfile(): unknown {
+    return (
+      this._backingAclProvider as { initialInvitationCapacityProfile?: unknown }
+    ).initialInvitationCapacityProfile;
   }
 
   initialize(): UCANACL<ChangesType, PublicKey> {

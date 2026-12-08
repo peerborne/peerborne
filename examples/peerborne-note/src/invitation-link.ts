@@ -19,18 +19,10 @@ export type ConsumedInvitationFragment =
   | { readonly kind: 'invite'; readonly bytes: Uint8Array }
   | { readonly kind: 'invalid' };
 
-export function consumeInvitationFragment(
+export function readInvitationFragment(
   location: FragmentLocation,
-  history: FragmentHistory,
 ): ConsumedInvitationFragment {
   const hash = location.hash;
-  if (hash.length > 0) {
-    history.replaceState(
-      history.state,
-      '',
-      `${location.origin}${location.pathname}${location.search}`,
-    );
-  }
   if (hash.length === 0) return { kind: 'none' };
   if (!hash.startsWith(INVITATION_FRAGMENT_PREFIX)) {
     return { kind: 'invalid' };
@@ -44,6 +36,28 @@ export function consumeInvitationFragment(
   } catch {
     return { kind: 'invalid' };
   }
+}
+
+export function clearInvitationFragment(
+  location: FragmentLocation,
+  history: FragmentHistory,
+): void {
+  if (location.hash.length > 0) {
+    history.replaceState(
+      history.state,
+      '',
+      `${location.origin}${location.pathname}${location.search}`,
+    );
+  }
+}
+
+export function consumeInvitationFragment(
+  location: FragmentLocation,
+  history: FragmentHistory,
+): ConsumedInvitationFragment {
+  const fragment = readInvitationFragment(location);
+  clearInvitationFragment(location, history);
+  return fragment;
 }
 
 export function encodeInvitationToken(bytes: Uint8Array): string {

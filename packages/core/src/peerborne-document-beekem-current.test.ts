@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { PeerborneDocument } from './peerborne-document.js';
 import { BeeKEM } from './beekem/beekem.js';
-import { generateEciesKeyPair } from './ecies.js';
+import { eciesSeal, exportEciesPublicKey, generateEciesKeyPair } from './ecies.js';
 import { deriveEpochIdFromRootSecret } from './derive-doc-key.js';
 import { serializePathUpdateV2ForWire } from './path-update-wire.js';
+import { encodeWelcomeSealedPayloadV2 } from './welcome-sealed-payload.js';
 import { JSONSerializer } from './json-serializer.js';
 
 jest.mock('it-pipe', () => ({ pipe: jest.fn() }), { virtual: true });
@@ -287,5 +288,144 @@ describe('document current BeeKEM delivery', () => {
     );
 
     expect(signed).toEqual(['beekem-path-update-v2', 'beekem-welcome-v2']);
+  });
+
+  test('records founder leaf 0 on BeeKEM Welcome so subsequent founder PathUpdateV2 is accepted', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const founderKeys = await generateEciesKeyPair();
+    const readerKeys = await generateEciesKeyPair();
+    const readerKemRaw = await exportEciesPublicKey(readerKeys.publicKey);
+
+    const founder = new BeeKEM();
+    await founder.initialize(founderKeys.privateKey, founderKeys.publicKey);
+    const { welcome } = await founder.addMember(readerKeys.publicKey);
+
+    const founderSigning = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      false,
+      ['sign', 'verify'],
+    );
+    const readerSigning = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      false,
+      ['sign', 'verify'],
+    );
+
+    const welcomeEpochId = new Uint8Array(32).fill(7);
+    const installedEpochs: Uint8Array[] = [];
+    const jsonSerializer = new JSONSerializer<Uint8Array>();
+    const sealedPayload = encodeWelcomeSealedPayloadV2({
+      keychainChanges: new Uint8Array([1, 2, 3]),
+      beekemWelcome: welcome,
+    });
+    const eciesSealed = await eciesSeal(sealedPayload, readerKeys.publicKey);
+
+    const welcomeMsg: any = {
+      documentId: '/welcome-pathupdate',
+      signatureContext: 'beekem-welcome-v2',
+      welcomeRecipient: 'reader',
+      welcomeRecipientKemPublicKey: readerKemRaw,
+      welcomeEpochId,
+      eciesSealed,
+    };
+    const rawWelcome = jsonSerializer.serializeSyncMessage(welcomeMsg);
+    const welcomeSig = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-384' },
+        founderSigning.privateKey,
+        rawWelcome as BufferSource,
+      ),
+    );
+    welcomeMsg.signature = Buffer.from(welcomeSig).toString('base64');
+
+    const document: any = Object.assign(
+      Object.create(PeerborneDocument.prototype),
+      {
+        documentPath: '/welcome-pathupdate',
+        _bootstrapLoadApplicationState: 'complete',
+        _userPublicKey: readerSigning.publicKey,
+        _kemKeyPair: readerKeys,
+        _kemPublicKeyRaw: readerKemRaw,
+        _beekem: null,
+        _beekemInitialized: false,
+        _invitationEpoch: undefined,
+        _writerKeysVersion: 0,
+        _syncMessageSerializer: jsonSerializer,
+        _changesSerializer: {
+          deserializeChanges: (b: Uint8Array) => b,
+          serializeChanges: (b: Uint8Array) => b,
+        },
+        _readers: {
+          check: async (pk: CryptoKey) => pk === readerSigning.publicKey,
+        },
+        _keychain: {
+          keys: async () => [],
+          prepareMerge: () => ({
+            currentKeyId: welcomeEpochId,
+            keyIds: [welcomeEpochId],
+            hydrateKeys: async () => [[welcomeEpochId, {}]],
+            getKey: () => ({}),
+            claimCommit: () => ({ finalize: () => {} }),
+          }),
+          prepareEpochKey: async (epoch: Uint8Array) => ({
+            claimCommit: () => ({
+              finalize: () => {
+                installedEpochs.push(new Uint8Array(epoch));
+              },
+            }),
+          }),
+        },
+        _getWriterKeys: async () => [founderSigning.publicKey],
+        _readerLeafIndices: new Map<string, number>(),
+        _deserializeSignature: (signature: string) =>
+          new Uint8Array(Buffer.from(signature, 'base64')),
+        _authProvider: {
+          serializePublicKey: async (key: CryptoKey) =>
+            key === founderSigning.publicKey ? 'founder' : 'reader',
+          verify: async (
+            data: Uint8Array,
+            key: CryptoKey,
+            sig: Uint8Array,
+          ) =>
+            crypto.subtle.verify(
+              { name: 'ECDSA', hash: 'SHA-384' },
+              key,
+              sig as BufferSource,
+              data as BufferSource,
+            ),
+        },
+        _serializedUserPublicKey: Promise.resolve('reader'),
+        _runStateMutation: <T>(fn: () => Promise<T> | T) => Promise.resolve(fn()),
+      },
+    );
+
+    const outcome = await document._evaluateAndApplyBeeKEMWelcome(welcomeMsg, {
+      fromBuffer: false,
+    });
+    expect(outcome).toBe('applied');
+    expect(document._readerLeafIndices.get('founder')).toBe(0);
+
+    const update = await founder.updatePath();
+    const pathMsg: any = {
+      documentId: '/welcome-pathupdate',
+      signatureContext: 'beekem-path-update-v2',
+      pathUpdate: serializePathUpdateV2ForWire(update.pathUpdate),
+      pathUpdateEpochId: await deriveEpochIdFromRootSecret(update.rootSecret),
+    };
+    const rawPath = jsonSerializer.serializeSyncMessage(pathMsg);
+    const pathSig = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-384' },
+        founderSigning.privateKey,
+        rawPath as BufferSource,
+      ),
+    );
+    pathMsg.signature = Buffer.from(pathSig).toString('base64');
+
+    await document._handleBeeKEMPathUpdateRequestDataUnlocked(
+      jsonSerializer.serializeSyncMessage(pathMsg),
+    );
+    expect(installedEpochs).toHaveLength(1);
+    expect(document._beekem.generation).toBe(update.pathUpdate.generation);
   });
 });

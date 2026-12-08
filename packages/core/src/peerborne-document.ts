@@ -5963,6 +5963,7 @@ export class PeerborneDocument<
   private async _verifyMembershipWriterSignature(
     raw: Uint8Array,
     signature: string,
+    verified?: { signer?: PublicKey },
   ): Promise<boolean> {
     const writerKeys = await this._getWriterKeys();
     if (writerKeys.length === 0) {
@@ -5974,13 +5975,15 @@ export class PeerborneDocument<
     } catch {
       return false;
     }
-    return verifyMemberSignature(writerKeys, (writerKey) =>
+    const signer = await findMemberSignatureKey(writerKeys, (writerKey) =>
       this._authProvider.verify(
         new Uint8Array(raw),
         writerKey,
         new Uint8Array(signatureBytes),
       ),
     );
+    if (verified !== undefined) verified.signer = signer;
+    return signer !== undefined;
   }
 
   /**
@@ -10733,6 +10736,9 @@ export class PeerborneDocument<
         ? undefined
         : copyUnsharedUint8Array(expectedCommitment, 32, 32, 'Checkpoint commitment');
     return this._runStateMutation(async () => {
+      if (this._gcClosed) {
+        throw new Error('Document is closed');
+      }
       if (
         this._activationInProgress ||
         this._subscribed ||
@@ -11655,6 +11661,18 @@ export class PeerborneDocument<
     return isSyncRequest(content) || isLoadNotice(content) ? 'request' : 'sync';
   }
 
+  private async _isCurrentEpochGossipFrame(
+    frame: Uint8Array,
+  ): Promise<boolean> {
+    const keyEnd = this._keychainProvider.keyIDLength;
+    const [currentKeyId] = await this._keychain.current();
+    return (
+      currentKeyId !== undefined &&
+      frame.byteLength > keyEnd &&
+      equalBytes(frame.subarray(0, keyEnd), currentKeyId)
+    );
+  }
+
   private _decryptGossipFrame(frame: Uint8Array) {
     const keyEnd = this._keychainProvider.keyIDLength;
     const nonceEnd = keyEnd + this._authProvider.nonceBytes;
@@ -11770,6 +11788,7 @@ export class PeerborneDocument<
       if (!rawContent || !receiveAdmission.active) return;
 
       if (isSyncRequest(rawContent)) {
+        if (!(await this._isCurrentEpochGossipFrame(frame))) return;
         const request = decodeSyncRequest(rawContent);
         if (request) {
           await this._handleSyncRequest(
@@ -11874,6 +11893,9 @@ export class PeerborneDocument<
                   }
 
                   if (isSyncRequest(rawContent)) {
+                    if (!(await this._isCurrentEpochGossipFrame(frame))) {
+                      return TopicValidatorResult.Ignore;
+                    }
                     const request = decodeSyncRequest(rawContent);
                     if (
                       !request ||
@@ -16074,7 +16096,16 @@ export class PeerborneDocument<
             ),
             signal,
           );
-          throwIfLoadAborted(signal);
+          if (typeof this._authProvider.serializePublicKey === 'function') {
+            const serializedIssuer = await awaitLoadWork(
+              this._authProvider.serializePublicKey(issuerPublicKey),
+              signal,
+            );
+            throwIfLoadAborted(signal);
+            this._readerLeafIndices?.set(serializedIssuer, 0);
+          } else {
+            throwIfLoadAborted(signal);
+          }
 
           this._invitationEpoch = invitationEpoch;
           this._loadResponseKeysVersion = (this._loadResponseKeysVersion ?? 0) + 1;
@@ -16396,6 +16427,7 @@ export class PeerborneDocument<
     });
     const localSerializedPublicKey = await this._serializedUserPublicKey;
     const writerKeysVersion = this._writerKeysVersion;
+    const verifiedWelcomeWriter: { signer?: PublicKey } = {};
     const decision = await evaluateBeeKEMWelcome(message, {
       documentPath: this.documentPath,
       localUserPublicKey: this._userPublicKey,
@@ -16406,7 +16438,11 @@ export class PeerborneDocument<
       // swarm-wide `enableSigning` toggle -- wire the unconditional
       // verifier so the validator can't be downgraded by config.
       verifyWriterSignature: (raw, signature) =>
-        this._verifyMembershipWriterSignature(raw, signature),
+        this._verifyMembershipWriterSignature(
+          raw,
+          signature,
+          verifiedWelcomeWriter,
+        ),
       syncMessageSerializer: this._syncMessageSerializer,
     });
     if (!isSharedProtocolHandlerActive(admission)) return 'retry';
@@ -16594,6 +16630,22 @@ export class PeerborneDocument<
     }
 
     throwIfLoadAborted(opts.signal);
+    let serializedWelcomeSigner: string | undefined;
+    if (
+      stagedBeeKEM.memberCount === 2 &&
+      stagedBeeKEM.myLeafIndex === 2 &&
+      verifiedWelcomeWriter.signer !== undefined &&
+      typeof this._authProvider.serializePublicKey === 'function'
+    ) {
+      try {
+        serializedWelcomeSigner = await this._authProvider.serializePublicKey(
+          verifiedWelcomeWriter.signer,
+        );
+      } catch {
+        serializedWelcomeSigner = undefined;
+      }
+    }
+    throwIfLoadAborted(opts.signal);
     try {
       const committed = await runSharedProtocolMutation(
         admission,
@@ -16619,6 +16671,9 @@ export class PeerborneDocument<
             );
             this._beekem = stagedBeeKEM;
             this._beekemInitialized = true;
+            if (serializedWelcomeSigner !== undefined) {
+              this._readerLeafIndices.set(serializedWelcomeSigner, 0);
+            }
             this._invitationEpoch = newEpochId;
             this._loadResponseKeysVersion = (this._loadResponseKeysVersion ?? 0) + 1;
           } catch (error) {

@@ -122,6 +122,8 @@ export interface RelayConfig {
    * configs. May be empty.
    */
   readonly extraTopics: string[]
+  /** Whether outbound dials to local/private networks are permitted. */
+  readonly allowLocalNetworkDials: boolean
   /** Circuit Relay v2 resource limits. */
   readonly relayLimits: {
     readonly maxReservations: number
@@ -275,6 +277,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     ),
     trustedProxyIps: parseTrustedProxyIps(env.TRUSTED_PROXY_IPS),
     extraTopics: parseCsv(env.EXTRA_TOPICS) ?? [],
+    allowLocalNetworkDials:
+      env.ALLOW_LOCAL_NETWORK_DIALS === '1' ||
+      env.ALLOW_LOCAL_NETWORK_DIALS === 'true',
     relayLimits: {
       maxReservations: parsePositiveSafeInteger(
         env.RELAY_MAX_RESERVATIONS,

@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.js';
-import { consumeInvitationFragment } from './invitation-link.js';
+import { readInvitationFragment } from './invitation-link.js';
 import './styles.css';
 
-const initialFragment = consumeInvitationFragment(window.location, window.history);
+const initialFragment = readInvitationFragment(window.location);
 const rootElement = document.getElementById('root');
 if (!rootElement) throw new Error('Missing #root element');
 

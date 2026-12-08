@@ -134,9 +134,18 @@ export class GatewayLimiter {
       }
     }
     let record = this.clients.get(client)
-    if (record) {
-      this.clients.delete(client)
-    } else {
+    if (now - this.newClients.start >= 60_000) {
+      this.newClients.start = now
+      this.newClients.clients.clear()
+    }
+    if (!record) {
+      if (
+        this.sessions.size >= this.limits.maxConnections ||
+        (!this.newClients.clients.has(client) &&
+          this.newClients.clients.size >= this.limits.newClientsPerMinute)
+      ) {
+        return undefined
+      }
       // A full registry must not lock out unseen clients: forget the least
       // recently seen client that holds no session instead.
       if (this.clients.size >= this.limits.maxTrackedClients && !this.evictIdleClient(active)) {
@@ -147,6 +156,8 @@ export class GatewayLimiter {
         burst: { start: now, count: 0 },
         share: this.windowBucket(this.limits.clientWindowBytes, now),
       }
+    } else {
+      this.clients.delete(client)
     }
     this.clients.set(client, record)
     const minute = this.increment(record.minute, 60_000)
@@ -163,10 +174,6 @@ export class GatewayLimiter {
     }
     // The new-client budget counts distinct clients, not sessions: reconnects are
     // bounded per client above, so a few clients cannot spend it by churning.
-    if (now - this.newClients.start >= 60_000) {
-      this.newClients.start = now
-      this.newClients.clients.clear()
-    }
     if (!this.newClients.clients.has(client)) {
       if (this.newClients.clients.size >= this.limits.newClientsPerMinute) return undefined
       this.newClients.clients.add(client)

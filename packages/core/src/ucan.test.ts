@@ -7,6 +7,9 @@ import {
   validateUCANChain,
   UCAN,
 } from './ucan.js';
+import { UCANACL, UCANACLProvider } from './ucan-acl.js';
+import type { ACL } from './acl.js';
+import type { ACLProvider } from './acl-provider.js';
 
 /** Generate an ECDSA P-384 key pair for testing. */
 async function generateKeyPair(): Promise<CryptoKeyPair> {
@@ -375,5 +378,248 @@ describe('validateUCANChain', () => {
     );
     expect(result.valid).toBe(false);
     expect(result.error).toBe('UCAN is not yet valid');
+  });
+
+  test('deserializeUCAN rejects malformed shapes and non-finite timestamps', () => {
+    expect(() => deserializeUCAN(JSON.stringify({}))).toThrow();
+    expect(() =>
+      deserializeUCAN(
+        JSON.stringify({
+          version: '0.1.0',
+          issuer: 'a',
+          audience: 'b',
+          capabilities: [{ resource: 'doc', ability: '/doc/read' }],
+          expiration: Number.NaN,
+          notBefore: null,
+          nonce: '1234',
+          proofs: [],
+          signature: 'sig',
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
+      deserializeUCAN(
+        JSON.stringify({
+          version: '0.1.0',
+          issuer: 'a',
+          audience: 'b',
+          capabilities: 'not-an-array',
+          expiration: null,
+          notBefore: null,
+          nonce: '1234',
+          proofs: [],
+          signature: 'sig',
+        }),
+      ),
+    ).toThrow();
+  });
+
+  test('verifyUCANSignature canonicalizes capability property key order', async () => {
+    const keyPair = await generateKeyPair();
+    const issuerBase64 = await publicKeyToBase64(keyPair.publicKey);
+    const ucan = await createUCAN(
+      keyPair.privateKey,
+      issuerBase64,
+      'audience',
+      [{ resource: 'doc-1', ability: '/doc/read' }],
+    );
+    const reordered: UCAN = {
+      ...ucan,
+      capabilities: [{ ability: '/doc/read', resource: 'doc-1' }],
+    };
+    await expect(verifyUCANSignature(reordered, keyPair.publicKey)).resolves.toBe(true);
+  });
+
+  test('validateUCANChain supports diamond proof DAGs and multi-proof capability union', async () => {
+    const root = await generateKeyPair();
+    const rootB64 = await publicKeyToBase64(root.publicKey);
+    const midA = await generateKeyPair();
+    const midAB64 = await publicKeyToBase64(midA.publicKey);
+    const midB = await generateKeyPair();
+    const midBB64 = await publicKeyToBase64(midB.publicKey);
+    const leaf = await generateKeyPair();
+    const leafB64 = await publicKeyToBase64(leaf.publicKey);
+
+    const rootToA = await createUCAN(root.privateKey, rootB64, midAB64, [
+      { resource: 'doc-1', ability: '/doc/read' },
+    ]);
+    const rootToB = await createUCAN(root.privateKey, rootB64, midBB64, [
+      { resource: 'doc-1', ability: '/doc/write' },
+    ]);
+    const aToLeaf = await createUCAN(
+      midA.privateKey,
+      midAB64,
+      leafB64,
+      [{ resource: 'doc-1', ability: '/doc/read' }],
+      [serializeUCAN(rootToA)],
+    );
+    const bToLeaf = await createUCAN(
+      midB.privateKey,
+      midBB64,
+      leafB64,
+      [{ resource: 'doc-1', ability: '/doc/write' }],
+      [serializeUCAN(rootToB)],
+    );
+    const combined = await createUCAN(
+      leaf.privateKey,
+      leafB64,
+      'final-aud',
+      [
+        { resource: 'doc-1', ability: '/doc/read' },
+        { resource: 'doc-1', ability: '/doc/write' },
+      ],
+      [serializeUCAN(aToLeaf), serializeUCAN(bToLeaf)],
+    );
+
+    const keyMap = new Map<string, CryptoKey>([
+      [rootB64, root.publicKey],
+      [midAB64, midA.publicKey],
+      [midBB64, midB.publicKey],
+      [leafB64, leaf.publicKey],
+    ]);
+    const result = await validateUCANChain(
+      combined,
+      root.publicKey,
+      makeKeyResolver(keyMap),
+    );
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe('UCANACL', () => {
+  function makeInMemoryBacking(): ACLProvider<string, CryptoKey> & {
+    initialInvitationCapacityProfile: string;
+  } {
+    const makeAcl = (): ACL<string, CryptoKey> => {
+      const members = new Map<string, CryptoKey>();
+      const serialize = async (k: CryptoKey) => publicKeyToBase64(k);
+      const acl: ACL<string, CryptoKey> = {
+        async add(user) {
+          const id = await serialize(user);
+          members.set(id, user);
+          return `add:${id}`;
+        },
+        async prepareAdd(user) {
+          const id = await serialize(user);
+          return {
+            changes: `add:${id}`,
+            commit() {
+              members.set(id, user);
+            },
+            claimCommit() {
+              return {
+                finalize() {
+                  members.set(id, user);
+                },
+              };
+            },
+          };
+        },
+        async remove(user) {
+          const id = await serialize(user);
+          members.delete(id);
+          return `remove:${id}`;
+        },
+        async prepareRemove(user) {
+          const id = await serialize(user);
+          return {
+            changes: `remove:${id}`,
+            commit() {
+              members.delete(id);
+            },
+            claimCommit() {
+              return {
+                finalize() {
+                  members.delete(id);
+                },
+              };
+            },
+          };
+        },
+        async check(user) {
+          return members.has(await serialize(user));
+        },
+        async users() {
+          return [...members.values()];
+        },
+        async merge() {},
+        async changes() {
+          return '';
+        },
+      };
+      return acl;
+    };
+    return {
+      initialInvitationCapacityProfile: 'test-profile',
+      initialize: () => makeAcl(),
+    };
+  }
+
+  test('enforces UCAN expiration, cascades downstream revocation, and forwards capacity profile', async () => {
+    const root = await generateKeyPair();
+    const rootB64 = await publicKeyToBase64(root.publicKey);
+    const alice = await generateKeyPair();
+    const aliceB64 = await publicKeyToBase64(alice.publicKey);
+    const bob = await generateKeyPair();
+    const bobB64 = await publicKeyToBase64(bob.publicKey);
+    const keyMap = new Map<string, CryptoKey>([
+      [rootB64, root.publicKey],
+      [aliceB64, alice.publicKey],
+      [bobB64, bob.publicKey],
+    ]);
+
+    const deserializePublicKey = async (base64Key: string): Promise<CryptoKey> => {
+      const bytes = Uint8Array.from(atob(base64Key), (c) => c.charCodeAt(0));
+      return crypto.subtle.importKey(
+        'raw',
+        bytes,
+        { name: 'ECDSA', namedCurve: 'P-384' },
+        true,
+        ['verify'],
+      );
+    };
+
+    const backingProvider = makeInMemoryBacking();
+    const provider = new UCANACLProvider(
+      backingProvider,
+      publicKeyToBase64,
+      deserializePublicKey,
+    );
+    expect(provider.initialInvitationCapacityProfile).toBe('test-profile');
+
+    const acl: UCANACL<string, CryptoKey> = provider.initialize();
+    await acl.add(root.publicKey);
+
+    await acl.grant(
+      alice.publicKey,
+      '/doc/read',
+      'doc-1',
+      root.privateKey,
+      rootB64,
+    );
+    const aliceEntry = await acl.getEntry(alice.publicKey);
+    expect(aliceEntry).toBeDefined();
+
+    await acl.grant(
+      bob.publicKey,
+      '/doc/read',
+      'doc-1',
+      alice.privateKey,
+      aliceB64,
+      [serializeUCAN(aliceEntry!.ucan)],
+    );
+
+    expect(await acl.check(alice.publicKey, '/doc/read')).toBe(true);
+    expect(await acl.check(bob.publicKey, '/doc/read')).toBe(true);
+
+    // Revoking Alice cascades to Bob who was delegated by Alice
+    await acl.revoke(alice.publicKey);
+    expect(await acl.check(alice.publicKey, '/doc/read')).toBe(false);
+    expect(await acl.check(bob.publicKey, '/doc/read')).toBe(false);
+    const listed = await acl.users('/doc/read');
+    const listedIds = await Promise.all(listed.map(publicKeyToBase64));
+    expect(listedIds).toContain(rootB64);
+    expect(listedIds).not.toContain(aliceB64);
+    expect(listedIds).not.toContain(bobB64);
   });
 });

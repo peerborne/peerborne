@@ -698,7 +698,7 @@ export class Peerborne<
    * Gets the current list of peer IDs that this peerborne node is connected to.
    */
   public get peerIds(): string[] {
-    return this._peerIds;
+    return [...this._peerIds];
   }
 
   /**
@@ -739,6 +739,40 @@ export class Peerborne<
     }
   }
 
+  /**
+   * Stops the peerborne node, closes open documents, cancels pending
+   * invitation rollback timers, and tears down Helia/libp2p and opened stores.
+   */
+  public async stop(): Promise<void> {
+    if (this._initializationInFlight) {
+      throw new Error('Cannot stop Peerborne while initialization is active');
+    }
+    const openDocs = [...this._documentRegistry.values()];
+    await Promise.allSettled(openDocs.map((doc) => doc.close()));
+    this._documentRegistry.clear();
+    this._invitationRegistry.clear();
+    for (const timer of this._unsentAcceptanceRollbacks) clearTimeout(timer);
+    this._unsentAcceptanceRollbacks.clear();
+    this._recipientInvitationReplayGuard =
+      new InMemoryInvitationReplayGuard();
+    this._outboundInvitationRequests.clear();
+    this._pendingInvitationDocuments.clear();
+    this._foundedDocumentPaths.clear();
+    if (this._heliaNode) {
+      try {
+        await this._heliaNode.stop();
+      } catch {
+        // best-effort teardown
+      }
+      await closeHeliaStores(this._openedStores);
+      this._openedStores = [];
+      this._heliaNode = undefined;
+      this._peerId = undefined;
+      this._peerIds = [];
+      this._sharedHandlersRegistration = undefined;
+    }
+  }
+
   private async _initializeUnlocked(config?: PeerborneConfig) {
     // Outstanding online invitations are bound to the current libp2p
     // endpoint and in-memory replay state. Reinitialization invalidates them.
@@ -749,6 +783,7 @@ export class Peerborne<
       new InMemoryInvitationReplayGuard();
     this._outboundInvitationRequests.clear();
     this._pendingInvitationDocuments.clear();
+    this._foundedDocumentPaths.clear();
 
     // Tear down the previous Helia/libp2p instance if reinitializing,
     // preventing leaked background resources (connections, timers, etc.).
@@ -814,7 +849,9 @@ export class Peerborne<
 
     this.libp2p.addEventListener('peer:connect', (event) => {
       const peerId = event.detail.toString();
-      this._peerIds.push(peerId);
+      if (!this._peerIds.includes(peerId)) {
+        this._peerIds.push(peerId);
+      }
       for (const [, handler] of this._peerConnectHandlers) {
         handler(peerId, event);
       }
@@ -829,6 +866,11 @@ export class Peerborne<
         handler(peerId, event);
       }
     });
+    const existingPeers =
+      typeof this.libp2p.getPeers === 'function' ? this.libp2p.getPeers() : [];
+    this._peerIds = [
+      ...new Set(existingPeers.map((peer) => peer.toString())),
+    ];
     this._peerId = this._heliaNode?.libp2p?.peerId;
 
     // Register shared protocol handlers that route incoming requests to
@@ -852,6 +894,9 @@ export class Peerborne<
     documentPath: string,
     document: PeerborneDocument<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
   ): void {
+    if (this._initializationInFlight) {
+      throw new Error('Cannot access documents while initialization is active');
+    }
     const pendingInvitation =
       this._pendingInvitationDocuments.get(documentPath);
     if (pendingInvitation && pendingInvitation !== document) {
@@ -875,6 +920,9 @@ export class Peerborne<
    * @internal
    */
   hasLocalDocument(documentPath: string): boolean {
+    if (this._initializationInFlight) {
+      throw new Error('Cannot access documents while initialization is active');
+    }
     return (
       this._foundedDocumentPaths.has(documentPath) ||
       this._documentRegistry.has(documentPath) ||
@@ -1204,11 +1252,14 @@ export class Peerborne<
         ) {
           return;
         }
-        void document.revokeUnacceptedInvitationMember(recipient).catch(() => {
-          console.warn(
-            'Unable to revoke an invitation member whose acceptance was never sent',
-          );
-        });
+        void document
+          .revokeUnacceptedInvitationMember(recipient)
+          .then(() => registration.beforeAcceptance())
+          .catch(() => {
+            console.warn(
+              'Unable to revoke an invitation member whose acceptance was never sent',
+            );
+          });
       },
       Math.max(0, offer.expiresAtMs - Date.now()) +
         UNSENT_ACCEPTANCE_ROLLBACK_GRACE_MS,
@@ -1999,6 +2050,9 @@ export class Peerborne<
     PublicKey,
     DocumentKey
   > {
+    if (this._initializationInFlight) {
+      throw new Error('Cannot access documents while initialization is active');
+    }
     // Return new document reference.
     return new PeerborneDocument(
       this,

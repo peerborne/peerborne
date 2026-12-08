@@ -1,9 +1,10 @@
 import React from "react";
-import { createEditor, Descendant } from 'slate';
+import { createEditor, Descendant, Transforms } from 'slate';
 import {
   Slate,
   Editable,
   withReact,
+  ReactEditor,
   type RenderElementProps,
   type RenderLeafProps,
 } from 'slate-react';
@@ -19,6 +20,15 @@ export function SlateInput({placeholder, disabled, value, onChange}: {
     const editor = React.useMemo(() => withHistory(withReact(createEditor())), []);
     const renderElement = React.useCallback((props: RenderElementProps) => <Element {...props} />, []);
     const renderLeaf = React.useCallback((props: RenderLeafProps) => <Leaf {...props} />, []);
+    const serializedValue = React.useMemo(() => JSON.stringify(value), [value]);
+
+    React.useEffect(() => {
+        if (JSON.stringify(editor.children) === serializedValue) return;
+        if (ReactEditor.isFocused(editor)) return;
+        Transforms.deselect(editor);
+        editor.children = value;
+        editor.onChange();
+    }, [editor, serializedValue, value]);
 
     return (
         <Slate

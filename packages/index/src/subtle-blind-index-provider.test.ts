@@ -166,4 +166,26 @@ describe('SubtleBlindIndexProvider', () => {
       expect(shortToken.length).toBeLessThan(longToken.length);
     });
   });
+
+  describe('input validation and domain separation', () => {
+    test('should reject non-finite numbers and normalize -0 to 0', async () => {
+      const fieldKey = await provider.deriveFieldKey(masterKey, 'score');
+      await expect(provider.computeToken(fieldKey, Number.NaN)).rejects.toThrow(RangeError);
+      await expect(provider.computeToken(fieldKey, Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError);
+      await expect(provider.computeToken(fieldKey, Number.NEGATIVE_INFINITY)).rejects.toThrow(RangeError);
+      const negZero = await provider.computeToken(fieldKey, -0);
+      const posZero = await provider.computeToken(fieldKey, 0);
+      expect(negZero).toBe(posZero);
+    });
+
+    test('should prevent compound token collisions with embedded null bytes and single-field tokens', async () => {
+      const fieldKey = await provider.deriveFieldKey(masterKey, 'pair');
+      const withNull = await provider.computeCompoundToken(fieldKey, ['a\x00b']);
+      const split = await provider.computeCompoundToken(fieldKey, ['a', 'b']);
+      const single = await provider.computeToken(fieldKey, 'a');
+      const singleCompound = await provider.computeCompoundToken(fieldKey, ['a']);
+      expect(withNull).not.toBe(split);
+      expect(singleCompound).not.toBe(single);
+    });
+  });
 });

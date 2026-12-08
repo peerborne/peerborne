@@ -16,7 +16,7 @@
     "prepublishOnly": "yarn tsc",
     "test": "jest",
     "tsc-watch": "tsc -w -p tsconfig.json",
-    "benchmark": "tsx src/__benchmarks__/run.ts"
+    "benchmark": "tsx --expose-gc src/__benchmarks__/run.ts"
   },
   "main": "dist/esm/src/index.js",
   "types": "dist/esm/src/index.d.ts",

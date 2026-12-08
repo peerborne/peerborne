@@ -245,11 +245,23 @@ export class RemoteBlockFetches {
         if (!(await abortedOrSettled(previous, scopeSignal, this.deadlineMs)))
           return blocks;
         let next = 0;
+        const activeReclaims = new Set<() => void>();
         const worker = async (): Promise<void> => {
           while (next < cids.length && !sealed) {
             const cid = cids[next++]!;
             let reserved = 0;
+            let reclaimed = false;
+            const reclaim = (): void => {
+              if (reclaimed) return;
+              reclaimed = true;
+              this.prefetchedBytes -= reserved;
+              reserved = 0;
+              activeReclaims.delete(reclaim);
+            };
+            activeReclaims.add(reclaim);
             const consumeBytes = (byteLength: number): void => {
+              if (sealed || scopeSignal.aborted || reclaimed)
+                throw new PrefetchedBlockBudgetError();
               if (this.prefetchedBytes + byteLength > this.maxPrefetchedBytes)
                 throw new PrefetchedBlockBudgetError();
               this.prefetchedBytes += byteLength;
@@ -259,7 +271,7 @@ export class RemoteBlockFetches {
               const block = await fetch(cid, (signal) =>
                 read(cid, signal, consumeBytes),
               );
-              if (block !== undefined && !sealed) {
+              if (block !== undefined && !sealed && !reclaimed) {
                 blocks.set(cid, block);
                 heldBytes += reserved;
                 reserved = 0;
@@ -267,7 +279,7 @@ export class RemoteBlockFetches {
             } catch {
               // The block stays a missing dependency of the message.
             } finally {
-              this.prefetchedBytes -= reserved;
+              reclaim();
             }
           }
         };
@@ -278,6 +290,8 @@ export class RemoteBlockFetches {
           ),
           whenAborted(scopeSignal),
         ]);
+        sealed = true;
+        for (const reclaim of [...activeReclaims]) reclaim();
         return blocks;
       } finally {
         sealed = true;

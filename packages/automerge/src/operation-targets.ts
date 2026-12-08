@@ -41,6 +41,7 @@ export class AutomergeOperationIndex {
   private static add(
     nodes: Map<string, Node>,
     change: ReturnType<typeof decodeChange>,
+    existing?: ReadonlyMap<string, Node>,
   ): void {
     if (!/^(?:[0-9a-f]{2}){1,64}$/.test(change.actor))
       throw new RangeError('Automerge authorization actor exceeds bounds');
@@ -54,7 +55,7 @@ export class AutomergeOperationIndex {
       )
         throw new RangeError('Automerge authorization ancestry exceeds bounds');
       const id = `${change.startOp + index}@${change.actor}`;
-      const previous = nodes.get(id);
+      const previous = nodes.get(id) ?? existing?.get(id);
       if (
         previous &&
         (previous.parent !== op.obj ||
@@ -87,8 +88,11 @@ export class AutomergeOperationIndex {
       .map((bytes) => decodeChange(bytes))
       .filter((change) => backend.getChangeByHash(change.hash) === null);
     const overlay = new Map<string, Node>();
-    for (const change of fresh) AutomergeOperationIndex.add(overlay, change);
-    if (this.nodes.size + overlay.size > MAX_OBJECTS)
+    for (const change of fresh)
+      AutomergeOperationIndex.add(overlay, change, this.nodes);
+    let added = 0;
+    for (const id of overlay.keys()) if (!this.nodes.has(id)) added++;
+    if (this.nodes.size + added > MAX_OBJECTS)
       throw new RangeError('Automerge authorization ancestry exceeds bounds');
     const node = (id: string) => overlay.get(id) ?? this.nodes.get(id);
     const target = (object: string, key: string): readonly string[] => {

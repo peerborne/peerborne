@@ -118,4 +118,35 @@ describe('Yjs editor bridge', () => {
     expect(bridge.document.isDestroyed).toBe(true);
     await bridge.destroy();
   });
+
+  test('releases reserved actor and destroys mirror when initial receive throws', async () => {
+    const { source } = fixture();
+    const releaseActor = jest.fn();
+    source.reserveActor = jest.fn(async () => '77');
+    source.releaseActor = releaseActor;
+    Object.defineProperty(source, 'document', {
+      get() {
+        throw new Error('Document retired');
+      },
+    });
+    await expect(createYjsEditorBridge(source)).rejects.toThrow(
+      'Document retired',
+    );
+    expect(releaseActor).toHaveBeenCalledWith('77');
+  });
+
+  test('detaches update and source listeners immediately after first write failure', async () => {
+    const { source, handlers } = fixture();
+    const error = new Error('Write rejected');
+    source.change = jest.fn(async () => {
+      throw error;
+    });
+    const bridge = await createYjsEditorBridge(source);
+    bridge.document.getText('body').insert(0, 'first');
+    await expect(bridge.flush()).rejects.toBe(error);
+    expect(handlers.size).toBe(0);
+    bridge.document.getText('body').insert(5, 'ignored');
+    expect(source.change).toHaveBeenCalledTimes(1);
+    await expect(bridge.destroy()).rejects.toBe(error);
+  });
 });

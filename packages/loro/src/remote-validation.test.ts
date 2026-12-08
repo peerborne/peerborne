@@ -859,4 +859,26 @@ describe('Loro remote payload validation', () => {
       }
     }
   }, 60_000);
+
+  test('accepts subsequent writes to child containers created at index > 0 in a batched list insert', () => {
+    const provider = new LoroProvider();
+    const author = provider.newDocument();
+    author.setPeerId('11');
+    const receiver = provider.newDocument();
+    receiver.setPeerId('12');
+
+    const [, createUpdate] = provider.localChange(author, 'batch-containers', (doc) => {
+      const list = doc.getList('items');
+      list.insertContainer(0, new LoroMap());
+      list.insertContainer(1, new LoroMap());
+    });
+    provider.remoteChange(receiver, createUpdate);
+
+    const [, childWrite] = provider.localChange(author, 'write-second-child', (doc) => {
+      const second = doc.getList('items').get(1) as LoroMap;
+      second.set('label', 'second');
+    });
+    provider.remoteChange(receiver, childWrite);
+    expect(receiver.toJSON()).toEqual(author.toJSON());
+  });
 });

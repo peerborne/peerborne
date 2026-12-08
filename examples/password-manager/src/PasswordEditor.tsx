@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { useVaultDocumentState as usePeerborneDocumentState } from './vault-session';
 import { Form } from 'react-bootstrap';
 import { PermissionsTable } from './PermissionsTable';
@@ -23,8 +24,29 @@ export function PasswordEditor({
   );
 
   const id = (doc && doc.getText('id').toString()) || passwordId;
-  const name = doc && doc.getText('name').toString();
-  const value = doc && doc.getText('value').toString();
+  const docName = (doc && doc.getText('name').toString()) || '';
+  const docValue = (doc && doc.getText('value').toString()) || '';
+
+  const [nameDraft, setNameDraft] = useState(docName);
+  const [valueDraft, setValueDraft] = useState(docValue);
+  const nameRef = useRef(docName);
+  const valueRef = useRef(docValue);
+  const nameInFlight = useRef(0);
+  const valueInFlight = useRef(0);
+
+  useEffect(() => {
+    if (nameInFlight.current === 0) {
+      nameRef.current = docName;
+      setNameDraft(docName);
+    }
+  }, [docName, passwordId]);
+
+  useEffect(() => {
+    if (valueInFlight.current === 0) {
+      valueRef.current = docValue;
+      setValueDraft(docValue);
+    }
+  }, [docValue, passwordId]);
 
   if (error)
     return (
@@ -41,21 +63,27 @@ export function PasswordEditor({
         <Form.Label column="sm">Name</Form.Label>
         <Form.Control
           placeholder="Enter a name here..."
-          value={name || ''}
+          value={nameDraft}
           onChange={(e) => {
-            // Skip making changes if `id` is missing (invalid state)
             if (!id) {
               return;
             }
+            const previous = nameRef.current;
+            const next = e.target.value;
+            nameRef.current = next;
+            setNameDraft(next);
 
-            // Calculate operations that were performed on the text.
-            const a = new Delta().insert(name || '');
-            const b = new Delta().insert(e.target.value);
+            const a = new Delta().insert(previous);
+            const b = new Delta().insert(next);
             const diff = a.diff(b);
 
-            // Apply diffs calculated on text.
-            changeDoc((current) => {
-              current.getText('name').applyDelta(diff.ops);
+            nameInFlight.current++;
+            Promise.resolve(
+              changeDoc((current) => {
+                current.getText('name').applyDelta(diff.ops);
+              }),
+            ).finally(() => {
+              nameInFlight.current = Math.max(0, nameInFlight.current - 1);
             });
             changePasswords((currentIndex) => {
               currentIndex
@@ -82,18 +110,27 @@ export function PasswordEditor({
           as="textarea"
           rows={3}
           placeholder="Enter a secret here..."
-          value={value || ''}
+          value={valueDraft}
           onChange={(e) => {
             if (!id) {
               return;
             }
+            const previous = valueRef.current;
+            const next = e.target.value;
+            valueRef.current = next;
+            setValueDraft(next);
 
-            const a = new Delta().insert(value || '');
-            const b = new Delta().insert(e.target.value);
+            const a = new Delta().insert(previous);
+            const b = new Delta().insert(next);
             const diff = a.diff(b);
 
-            changeDoc((current) => {
-              current.getText('value').applyDelta(diff.ops);
+            valueInFlight.current++;
+            Promise.resolve(
+              changeDoc((current) => {
+                current.getText('value').applyDelta(diff.ops);
+              }),
+            ).finally(() => {
+              valueInFlight.current = Math.max(0, valueInFlight.current - 1);
             });
           }}
         />

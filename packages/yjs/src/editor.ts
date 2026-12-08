@@ -43,6 +43,10 @@ let nextBridge = 0;
  * under an actor the source reserves for its signer. Remote updates do not
  * echo. After a write failure, recreate the bridge from authoritative state.
  * Presence/awareness transport is not provided.
+ *
+ * Coordinated `YjsProvider` sessions validate `Y.Map`, `Y.Array`, and `Y.Text`
+ * shared roots; editors that bind `Y.XmlFragment` (such as Tiptap) require
+ * uncoordinated `PeerborneDocument` mode unless mapped onto those root types.
  */
 export async function createYjsEditorBridge<PublicKey>(
   source: YjsEditorSource<PublicKey>,
@@ -59,17 +63,16 @@ export async function createYjsEditorBridge<PublicKey>(
   let destroying: Promise<void> | undefined;
 
   const receive = () => {
+    if (failed || destroying !== undefined) return;
     applyUpdateV2(
       document,
       encodeStateAsUpdateV2(source.document, encodeStateVector(document)),
       origin,
     );
   };
-  source.subscribe(id, receive);
-  receive();
 
   const send = (update: Uint8Array, updateOrigin: unknown) => {
-    if (updateOrigin === origin) return;
+    if (updateOrigin === origin || failed || destroying !== undefined) return;
     const bytes = new Uint8Array(update);
     pending = pending
       .then(async () => {
@@ -82,13 +85,26 @@ export async function createYjsEditorBridge<PublicKey>(
         if (!failed) {
           failed = true;
           failure = error;
+          document.off('updateV2', send);
+          source.unsubscribe(id);
           options.onError?.(error);
         }
         throw error;
       });
     void pending.catch(() => {});
   };
-  document.on('updateV2', send);
+
+  try {
+    source.subscribe(id, receive);
+    receive();
+    document.on('updateV2', send);
+  } catch (error) {
+    source.unsubscribe(id);
+    document.off('updateV2', send);
+    if (actor !== undefined) source.releaseActor(actor);
+    document.destroy();
+    throw error;
+  }
 
   return {
     document,

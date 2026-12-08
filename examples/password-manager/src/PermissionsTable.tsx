@@ -139,7 +139,7 @@ export function PermissionsTable({
                           switch (permission.permissions) {
                             case 'r': {
                               await removeReader(permission.key);
-                              console.log('Removed reader: ', permission);
+                              console.log('Removed reader');
                               break;
                             }
                             case 'rw': {
@@ -150,14 +150,11 @@ export function PermissionsTable({
                                 keepAnotherEditor,
                               );
                               await removeReader(permission.key);
-                              console.log('Removed editor: ', permission);
+                              console.log('Removed editor');
                               break;
                             }
                             default: {
-                              console.warn(
-                                'Found unrecognized permission type: ',
-                                permission,
-                              );
+                              console.warn('Found unrecognized permission type');
                             }
                           }
                         } catch (error) {

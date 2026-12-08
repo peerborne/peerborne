@@ -16,6 +16,7 @@ import { getOrCreateIdentity, identityFingerprint } from './identity-store.js';
 import {
   assertRelayMultiaddrForOrigin,
   assertTrustedRendezvous,
+  clearInvitationFragment,
   type ConsumedInvitationFragment,
 } from './invitation-link.js';
 import {
@@ -284,6 +285,7 @@ export default function App({ initialFragment }: AppProps) {
           setScreen('blocked');
           return;
         }
+        clearInvitationFragment(window.location, window.history);
         if (!lease.supported) {
           setNotice(
             'This browser cannot enforce the single-tab safety check. Keep only one Peerborne Note tab open.',

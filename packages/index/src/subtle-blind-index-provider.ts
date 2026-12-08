@@ -50,7 +50,12 @@ export class SubtleBlindIndexProvider implements BlindIndexProvider {
         'Master key must be a raw-exportable secret key (extractable, with raw export supported by the key type).',
       );
     }
-    return this._deriveFromRawBytes(new Uint8Array(rawMaster), fieldPath);
+    const rawBytes = new Uint8Array(rawMaster);
+    try {
+      return await this._deriveFromRawBytes(rawBytes, fieldPath);
+    } finally {
+      rawBytes.fill(0);
+    }
   }
 
   /**
@@ -86,20 +91,24 @@ export class SubtleBlindIndexProvider implements BlindIndexProvider {
     // and copies the bytes, yielding a `Uint8Array<ArrayBuffer>` that
     // satisfies `importKey`'s BufferSource typing under this tsconfig.
     const copy = new Uint8Array(raw);
-    const hkdfKey = await crypto.subtle.importKey('raw', copy, 'HKDF', false, ['deriveKey']);
-    const encoder = new TextEncoder();
-    return crypto.subtle.deriveKey(
-      {
-        name: 'HKDF',
-        hash: 'SHA-256',
-        salt: new Uint8Array(32),
-        info: encoder.encode(fieldPath),
-      },
-      hkdfKey,
-      { name: 'HMAC', hash: 'SHA-256', length: 256 },
-      false,
-      ['sign'],
-    );
+    try {
+      const hkdfKey = await crypto.subtle.importKey('raw', copy, 'HKDF', false, ['deriveKey']);
+      const encoder = new TextEncoder();
+      return await crypto.subtle.deriveKey(
+        {
+          name: 'HKDF',
+          hash: 'SHA-256',
+          salt: new Uint8Array(32),
+          info: encoder.encode(fieldPath),
+        },
+        hkdfKey,
+        { name: 'HMAC', hash: 'SHA-256', length: 256 },
+        false,
+        ['sign'],
+      );
+    } finally {
+      copy.fill(0);
+    }
   }
 
   /**
@@ -128,7 +137,11 @@ export class SubtleBlindIndexProvider implements BlindIndexProvider {
    * @returns A base64url-encoded compound token string.
    */
   async computeCompoundToken(fieldKey: CryptoKey, values: (string | number)[]): Promise<string> {
-    const normalized = values.map(v => this._normalize(v)).join('\x00');
+    const encodedParts = values.map((v) => {
+      const s = this._normalize(v);
+      return `${s.length}:${s}`;
+    });
+    const normalized = `compound:${values.length}:${encodedParts.join(':')}`;
     const encoder = new TextEncoder();
     const signature = await crypto.subtle.sign('HMAC', fieldKey, encoder.encode(normalized));
     return this._truncateAndEncode(new Uint8Array(signature));
@@ -136,7 +149,10 @@ export class SubtleBlindIndexProvider implements BlindIndexProvider {
 
   private _normalize(value: string | number): string {
     if (typeof value === 'number') {
-      return `n:${value}`;
+      if (!Number.isFinite(value)) {
+        throw new RangeError('Blind index number must be finite');
+      }
+      return `n:${Object.is(value, -0) ? 0 : value}`;
     }
     return `s:${value.toLowerCase().trim()}`;
   }

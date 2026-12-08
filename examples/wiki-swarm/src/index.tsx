@@ -22,10 +22,37 @@ if (!rootElement) {
   throw new Error('Missing #root element');
 }
 
+async function acquireWikiTabLease(): Promise<boolean> {
+  if (!navigator.locks?.request) return true;
+  return new Promise<boolean>((resolve) => {
+    void navigator.locks
+      .request(
+        'peerborne-wiki-swarm-tab',
+        { ifAvailable: true },
+        (lock) => {
+          if (!lock) {
+            resolve(false);
+            return;
+          }
+          resolve(true);
+          return new Promise<void>(() => {
+            // Hold the single-tab lock until the page unloads.
+          });
+        },
+      )
+      .catch(() => {
+        resolve(true);
+      });
+  });
+}
+
 if (!window.crypto?.subtle || !window.indexedDB) {
   const message = 'Web Crypto and IndexedDB require HTTPS or localhost';
   console.warn(message);
   rootElement.textContent = message;
+} else if (!(await acquireWikiTabLease())) {
+  rootElement.textContent =
+    'Wiki Swarm is already open in another tab. Close the other tab and reload this page to avoid conflicting IndexedDB writes.';
 } else {
   try {
     const identity = await getWikiIdentity();

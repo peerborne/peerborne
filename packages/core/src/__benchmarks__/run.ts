@@ -24,8 +24,14 @@ function parseIterations(): number {
   return 100;
 }
 
+function parseOutput(): string | undefined {
+  const idx = process.argv.indexOf('--output');
+  return idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : undefined;
+}
+
 async function main() {
   const iterations = parseIterations();
+  const outPath = parseOutput();
   console.log(`Running core benchmarks with ${iterations} iterations...\n`);
 
   const allSuites: BenchmarkSuiteResult[] = [];
@@ -51,10 +57,10 @@ async function main() {
   console.log(PaperBenchmarkRunner.formatTable(convergence.results));
   console.log();
 
-  // Write JSON results
-  const outPath = join(__dirname, 'results.json');
-  fs.writeFileSync(outPath, JSON.stringify(allSuites, null, 2));
-  console.log(`Results written to ${outPath}`);
+  if (outPath) {
+    fs.writeFileSync(outPath, JSON.stringify(allSuites, null, 2));
+    console.log(`Results written to ${outPath}`);
+  }
 }
 
 main().catch((error) => {

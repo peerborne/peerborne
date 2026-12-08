@@ -39,6 +39,11 @@ for (const artifact of release.artifacts) {
 
 for (const artifact of release.artifacts) {
   run(['dist-tag', 'add', `${artifact.name}@${artifact.version}`, targetTag]);
+  spawnSync('npm', ['dist-tag', 'rm', artifact.name, stagingTag], {
+    encoding: 'utf8',
+    stdio: 'inherit',
+    env: process.env,
+  });
 }
 
 function registryIntegrity(name, version) {

@@ -61,4 +61,16 @@ describe('mergeCompactionConfig', () => {
 
     expect(mergeCompactionConfig(overrides)).toEqual(overrides);
   });
+
+  test('rejects NaN, negative, fractional, non-safe integer, and non-boolean overrides', () => {
+    expect(() =>
+      mergeCompactionConfig({ snapshotInterval: Number.NaN }),
+    ).toThrow();
+    expect(() => mergeCompactionConfig({ snapshotInterval: -1 })).toThrow();
+    expect(() => mergeCompactionConfig({ snapshotInterval: 1.5 })).toThrow();
+    expect(() => mergeCompactionConfig({ snapshotInterval: 1e20 })).toThrow();
+    expect(() =>
+      mergeCompactionConfig({ enabled: 'yes' as unknown as boolean }),
+    ).toThrow();
+  });
 });

@@ -61,6 +61,14 @@ for (const entry of packages) {
     throw new Error(`${filename} has unexpected package metadata`);
   }
   assertProvenanceRepository(packedManifest);
+  if (typeof packedManifest.bugs?.url !== 'string' || !packedManifest.bugs.url.startsWith('https://github.com/')) {
+    throw new Error(`${filename} is missing a valid bugs.url`);
+  }
+  const readmeExtract = spawnSync('tar', ['-xOzf', path, 'package/README.md'], { encoding: 'utf8' });
+  if (readmeExtract.error) throw readmeExtract.error;
+  if (readmeExtract.status !== 0 || /not published to npm|\bunpublished\b/i.test(readmeExtract.stdout)) {
+    throw new Error(`${filename} README still describes the package as unpublished`);
+  }
   if (JSON.stringify(packedManifest).includes('workspace:')) throw new Error(`${filename} leaks a workspace protocol`);
 
   const bytes = await readFile(path);

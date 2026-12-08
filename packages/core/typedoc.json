@@ -2,7 +2,8 @@
   "entryPoints": [
     "src/index.ts",
     "src/peerborne-node.ts",
-    "src/browser-primitives.ts"
+    "src/browser-primitives.ts",
+    "src/wire-protocols.ts"
   ],
   "readme": "none"
 }

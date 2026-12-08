@@ -7,12 +7,23 @@ export function peerborneReadable<Doc, Change, PublicKey>(
 ): Readable<DocumentSnapshot<Doc, PublicKey>> {
   return readable(store.getServerSnapshot(), (set) => {
     if (typeof window === 'undefined') return;
+    let active = true;
+    let release: (() => void) | undefined;
     const unsubscribe = store.subscribe(() => set(store.getSnapshot()));
-    set(store.getSnapshot());
-    const release = store.connect();
+    const current = store.getSnapshot();
+    set(current);
+    if (current.status === 'idle') {
+      queueMicrotask(() => {
+        if (!active) return;
+        release = store.connect();
+      });
+    } else {
+      release = store.connect();
+    }
     return () => {
+      active = false;
       unsubscribe();
-      release();
+      release?.();
     };
   });
 }

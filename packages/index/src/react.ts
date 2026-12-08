@@ -1,6 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { IndexManager } from './index-manager.js';
+import { hashIndexDefinition } from './query-ast.js';
 import { IndexDefinition, QueryAst, QueryAstResult } from './types.js';
+
+const managerDefinitionQueues = new WeakMap<
+  IndexManager<unknown>,
+  Map<string, Promise<void>>
+>();
+
+function enqueueManagerIndexOp(
+  manager: IndexManager<unknown>,
+  indexName: string,
+  operation: () => Promise<void>,
+): Promise<void> {
+  let byName = managerDefinitionQueues.get(manager);
+  if (!byName) {
+    byName = new Map();
+    managerDefinitionQueues.set(manager, byName);
+  }
+  const previous = byName.get(indexName) ?? Promise.resolve();
+  const next = previous.then(operation, operation);
+  const settled = next.then(() => undefined, () => undefined);
+  byName.set(indexName, settled);
+  void settled.then(() => {
+    if (byName?.get(indexName) === settled) {
+      byName.delete(indexName);
+    }
+  });
+  return next;
+}
 
 /**
  * React hook that subscribes to live index query results.
@@ -45,7 +73,10 @@ export function useDefineIndexes(
   definitions: IndexDefinition[],
 ): boolean {
   const [ready, setReady] = useState(false);
-  const serializedDefs = useMemo(() => JSON.stringify(definitions), [definitions]);
+  const serializedDefs = useMemo(
+    () => definitions.map((def) => `${def.name}:${hashIndexDefinition(def)}`).join('|'),
+    [definitions],
+  );
 
   useEffect(() => {
     const names: string[] = [];
@@ -57,8 +88,13 @@ export function useDefineIndexes(
       for (const def of definitions) {
         if (cancelled) return;
         try {
-          await manager.defineIndex(def);
-          names.push(def.name);
+          await enqueueManagerIndexOp(manager, def.name, async () => {
+            if (cancelled) return;
+            await manager.defineIndex(def);
+          });
+          if (!cancelled) {
+            names.push(def.name);
+          }
         } catch (err) {
           allSucceeded = false;
           console.warn(`useDefineIndexes: failed to define index "${def.name}"`, err);
@@ -72,7 +108,9 @@ export function useDefineIndexes(
     return () => {
       cancelled = true;
       for (const name of names) {
-        manager.removeIndex(name).catch((err) => {
+        void enqueueManagerIndexOp(manager, name, async () => {
+          await manager.removeIndex(name);
+        }).catch((err) => {
           console.warn(`useDefineIndexes: failed to remove index "${name}"`, err);
         });
       }

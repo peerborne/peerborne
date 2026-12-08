@@ -96,6 +96,10 @@ try {
     .join('\n');
   await writeFile(resolve(consumer, 'imports.mjs'), `${imports}\n`);
   run('node', ['imports.mjs'], consumer);
+  for (const bin of ['peerborne-automerge-d', 'peerborne-yjs-d']) {
+    run('npx', ['--no-install', bin, '--help'], consumer);
+    run('npx', ['--no-install', bin, '--version'], consumer);
+  }
 
   await writeFile(
     resolve(consumer, 'requires.mjs'),

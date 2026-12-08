@@ -291,10 +291,24 @@ export class YjsJSONSerializer extends JSONSerializer<Uint8Array> {
         );
       }
       snapshot = { ...(raw.snapshot as Record<string, unknown>) };
-      if (typeof snapshot.state === 'string') {
+      if (snapshot.state !== undefined) {
+        if (typeof snapshot.state !== 'string') {
+          throw new Error(
+            `Invalid sync message: 'snapshot.state' must be a string when present (got ${describeValue(
+              snapshot.state,
+            )})`,
+          );
+        }
         snapshot.state = Base64.toUint8Array(snapshot.state);
       }
-      if (typeof snapshot.signature === 'string') {
+      if (snapshot.signature !== undefined) {
+        if (typeof snapshot.signature !== 'string') {
+          throw new Error(
+            `Invalid sync message: 'snapshot.signature' must be a string when present (got ${describeValue(
+              snapshot.signature,
+            )})`,
+          );
+        }
         snapshot.signature = Base64.toUint8Array(snapshot.signature);
       }
     }
