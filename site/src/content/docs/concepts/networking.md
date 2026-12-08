@@ -365,8 +365,11 @@ topic, so one request repairs every replica that is behind in the same way.
   closes as `abandoned`, not `repaired`, and the member's advertisements are
   then ignored for 5 minutes, doubling to 2 hours. An advertisement expires
   without that penalty while the last catch-up load from its peer reached no
-  responder or failed only on transport or its deadline, or when it came
-  from a sole writer that is disconnected when it expires.
+  responder or failed only on transport or its deadline, or when its peer is
+  disconnected when it expires. Time during which the replica's catch-up
+  timer is overdue, because its event loop is blocked or its process is
+  suspended, does not count toward the three intervals, so a replica that
+  could not ask for a head does not penalize the member that advertised it.
 - A periodic request is postponed once when another member asks with the same
   head, since writers' replies reach every subscriber.
 - All documents of one Peerborne instance share a request bucket of 16,
