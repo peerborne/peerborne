@@ -160,6 +160,7 @@ also enabled. In particular:
 - In-memory pruning can limit the history included in later sync messages
 - Opt-in block GC deletes eligible local copies, so recovery then depends on another provider
 - A quorum-bound first load rejects a snapshot-only response because it lacks a prior writer set for snapshot authentication
+- Peers verify a snapshot against the current writers, so one signed by a since-removed writer no longer verifies. A writer whose latest snapshot is such a one takes its own before it serves an invitation or a load; a reader declines the load
 - Applications can call `snapshot()` manually even when automatic compaction is disabled
 
 ## Quorum loading

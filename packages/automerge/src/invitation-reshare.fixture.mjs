@@ -318,6 +318,54 @@ test('a founder re-shares after revoking its only collaborator', async (t) => {
   );
 });
 
+test('a founder re-shares with its own snapshot after revoking the collaborator that signed its latest', async (t) => {
+  const path = `/reshare/revoked-snapshot-${crypto.randomUUID()}`;
+  const [founder, removed, replacement] = await network(t, path, 3);
+  const document = await founded(founder, path, 'before removal');
+  const former = await removed.swarm.acceptInvitation(
+    await document.createInvitation({
+      role: 'editor',
+      rendezvous: [founder.circuit],
+      beforeAcceptance: unstored,
+    }),
+    removed.kem,
+  );
+  await until(
+    'collaborator state',
+    () => former.document?.body === 'before removal',
+  );
+  await former.change((draft) => {
+    draft.fromRemoved = 'joined';
+  });
+  await until(
+    'collaborator edit',
+    () => document.document.fromRemoved === 'joined',
+  );
+  const signed = hex((await former.snapshot()).signature);
+  await until('founder adopts the collaborator snapshot', async () => {
+    await document.requestSync().catch(() => {});
+    return hex(document._latestSnapshot?.signature ?? []) === signed;
+  });
+
+  await document.removeWriter(removed.identity.publicKey);
+  await document.removeReader(removed.identity.publicKey);
+  const joined = await replacement.swarm.acceptInvitation(
+    await document.createInvitation({
+      role: 'reader',
+      rendezvous: [founder.circuit],
+      beforeAcceptance: unstored,
+    }),
+    replacement.kem,
+  );
+  const served = hex(document._latestSnapshot.signature);
+  assert.notEqual(served, signed);
+  assert.equal(hex(joined._latestSnapshot?.signature ?? []), served);
+  assert.deepEqual(
+    { ...joined.document },
+    { body: 'before removal', fromRemoved: 'joined' },
+  );
+});
+
 test('a collaborator cannot plant its own key or ratchet tree in the founder', async (t) => {
   const path = `/reshare/forged-welcome-${crypto.randomUUID()}`;
   const [founder, mallory, replacement] = await network(t, path, 3);

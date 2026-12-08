@@ -247,6 +247,7 @@ describe('serving a tree that cites a block this replica does not store', () => 
       _lastSyncMessage: served,
       _holdsBlock: jest.fn(async (cid: string) => cid === 'KNOWN'),
       _writers: { check: jest.fn(async () => true) },
+      _isSnapshotServable: jest.fn(async () => true),
     });
     document._snapshotUnlocked = jest.fn(async () => {
       document._latestSnapshot = { lastChangeNodeCID: 'ROOT' };
@@ -263,6 +264,7 @@ describe('serving a tree that cites a block this replica does not store', () => 
       },
       _holdsBlock: jest.fn(async () => false),
       _writers: { check: jest.fn(async () => true) },
+      _isSnapshotServable: jest.fn(async () => true),
     });
     document._hashes.add('ROOT');
     document._hashes.add('LOST');
@@ -276,6 +278,42 @@ describe('serving a tree that cites a block this replica does not store', () => 
       0,
     );
     expect(document._snapshotUnlocked).toHaveBeenCalledTimes(1);
+  });
+
+  test('a writer replaces a latest snapshot that the current writers do not verify', async () => {
+    const revoked = { lastChangeNodeCID: 'ROOT' };
+    const document = fakeDocument({
+      _lastSyncMessage: {
+        ...served,
+        changes: { kind: crdtDocumentChangeNode, change: ['root'] },
+      },
+      _writers: { check: jest.fn(async () => true) },
+      _latestSnapshot: revoked,
+      _isSnapshotServable: jest.fn(
+        async (snapshot: unknown) => snapshot !== revoked,
+      ),
+    });
+    await expect(document._unservableChanges()).resolves.toBe(1);
+    document._snapshotUnlocked = jest.fn(async () => {
+      document._latestSnapshot = { lastChangeNodeCID: 'ROOT' };
+    });
+    await expect(document._coverUnservableChangesUnlocked()).resolves.toBe(0);
+    expect(document._snapshotUnlocked).toHaveBeenCalledTimes(1);
+  });
+
+  test('checks a latest snapshot once per writer list', async () => {
+    const snapshot = { lastChangeNodeCID: 'ROOT' };
+    let writers = ['writer', 'removed'];
+    const document = fakeDocument({
+      _getWriterKeys: jest.fn(async () => writers),
+      _servedSnapshotVerifies: jest.fn(async () => writers.includes('removed')),
+    });
+    await expect(document._isSnapshotServable(snapshot)).resolves.toBe(true);
+    await expect(document._isSnapshotServable(snapshot)).resolves.toBe(true);
+    expect(document._servedSnapshotVerifies).toHaveBeenCalledTimes(1);
+    writers = ['writer'];
+    await expect(document._isSnapshotServable(snapshot)).resolves.toBe(false);
+    expect(document._servedSnapshotVerifies).toHaveBeenCalledTimes(2);
   });
 
   test('a replica that cannot take a snapshot declines the load', async () => {
