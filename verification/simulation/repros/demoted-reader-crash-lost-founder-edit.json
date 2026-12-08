@@ -1,0 +1,108 @@
+{
+  "seed": 501046,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "off",
+    "gc": false,
+    "validators": true,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 4,
+    "snapshotInterval": 11,
+    "churn": false,
+    "late": false,
+    "inviteRole": "editor"
+  },
+  "ops": [
+    {
+      "op": "partition",
+      "groups": [["F"], ["C"]]
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_c1",
+      "size": 0,
+      "seed": 1
+    },
+    {
+      "op": "acl",
+      "action": "demote"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f2",
+      "size": 550502,
+      "seed": 2
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f3",
+      "size": 666325,
+      "seed": 3
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f4",
+      "size": 677816,
+      "seed": 4
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f5",
+      "size": 424064,
+      "seed": 5
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f6",
+      "size": 732112,
+      "seed": 6
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f7",
+      "size": 884552,
+      "seed": 7
+    },
+    {
+      "op": "persist",
+      "replica": "F",
+      "kind": "plaintext"
+    },
+    {
+      "op": "faults",
+      "drop": 0,
+      "dup": 0,
+      "maxDelay": 0,
+      "reset": 1
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_f8",
+      "size": 0,
+      "seed": 8
+    },
+    {
+      "op": "wait",
+      "ms": 300
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": true,
+      "kind": "plaintext"
+    }
+  ]
+}

@@ -72,7 +72,8 @@ are not configured, the run reports `L-large-catch-up-needs-load` instead.
 `L-reader-held-frames` also covers an edit that its crash-restored author still
 lacks when the only other member that holds it becomes a reader through a
 demotion or a rolled-back promotion. A run reports both when the demoted
-collaborator holds its raced edits and such an edit.
+collaborator holds its raced edits and such an edit, or an edit that no member
+held when its author crashed and that the collaborator applied only afterwards.
 `L-writer-held-frames` covers an edit that no member held when its author
 crashed, and one that every member holding it restored from its own
 checkpoint and has not edited since, so none keeps the edit's delivered

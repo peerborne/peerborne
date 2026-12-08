@@ -1575,8 +1575,9 @@ export class Simulation {
   }
 
   // Every key the raced collaborator holds beyond the other members' state is
-  // its own edit or, while it is a reader, a reader-held edit their author
-  // lacks. Returns those reader-held keys. A collaborator promoted again can
+  // its own edit or, while it is a reader, an edit their author lacks that
+  // only readers held or that no member held when the author crashed.
+  // Returns those reader-held keys. A collaborator promoted again can
   // still send the raced edits the others never received, so when a large
   // catch-up needs a load the race does not explain why they lack them.
   demotionRace() {
@@ -1595,11 +1596,10 @@ export class Simulation {
     for (const key of collaborator.keys()) {
       if (keys.has(key) || key.startsWith('e_C_')) continue;
       const entry = this.expected.get(key);
-      if (
-        collaborator.role !== 'reader' ||
-        !entry?.readerHeld ||
-        !others.includes(entry.device)
-      )
+      const author = entry
+        ? entry.readerHeld && entry.device
+        : this.crashLost.get(key);
+      if (collaborator.role !== 'reader' || !others.includes(author))
         return undefined;
       readerHeld.push(key);
     }
