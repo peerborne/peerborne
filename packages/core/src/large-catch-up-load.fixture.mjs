@@ -240,7 +240,8 @@ const snapshotHint = async (snapshot) =>
     await crypto.subtle.digest('SHA-256', snapshot.signature),
   ).toString('hex');
 
-// The doc-load handler's default budget after the request is read.
+// The doc-load handler's default budget from reading the request to writing
+// the response.
 const LOAD_HANDLER_BUDGET_MS = 5_000;
 
 test('a founder whose merged snapshot exceeds a catch-up reply serves the editor that missed it by a load within the handler budget', async (t) => {

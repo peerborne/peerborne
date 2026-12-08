@@ -2,6 +2,10 @@ import { fixtureLoadChallenge, fixtureLoadResponder } from './__testutils__/load
 import { writeStream, type ProtocolWriteStream } from './stream-write.js';
 import { describe, expect, jest, test } from '@jest/globals';
 import { JSONSerializer } from './json-serializer.js';
+import {
+  MIN_LOAD_TRANSFER_BYTES_PER_SECOND,
+  loadTransferAllowanceMs,
+} from './internal/transfer-deadline.js';
 import { Peerborne } from './peerborne.js';
 import {
   beekemPathUpdateV2,
@@ -52,6 +56,11 @@ const jsonProtocols = [
   ['doc-load', documentLoadV4, 'handleLoadRequestData'],
   ['snapshot-load', snapshotLoadV4, 'handleSnapshotLoadRequestData'],
   ['security-advertise', securityAdvertiseV1, 'handleSecurityAdvertiseRequestData'],
+] as const;
+
+const loadResponseProtocols = [
+  ['doc-load', documentLoadV4, 'handleLoadRequestData'],
+  ['snapshot-load', snapshotLoadV4, 'handleSnapshotLoadRequestData'],
 ] as const;
 
 const rawProtocols = [
@@ -274,7 +283,11 @@ describe('shared protocol request boundaries', () => {
         expect(resource.inboundQuota).toBe(1);
         expect(jest.getTimerCount()).toBe(1);
 
-        await jest.advanceTimersByTimeAsync(25);
+        await jest.advanceTimersByTimeAsync(
+          25 + loadTransferAllowanceMs(response.byteLength) - 1,
+        );
+        expect(stream.abort).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
         await result;
         expect(documentHandler).toHaveBeenCalledTimes(1);
         expect(stream.abort).toHaveBeenCalledTimes(1);
@@ -293,6 +306,131 @@ describe('shared protocol request boundaries', () => {
       } finally {
         warn.mockRestore();
         error.mockRestore();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  test.each(loadResponseProtocols)(
+    'keeps writing a large %s response past the request timeout within its transfer allowance',
+    async (_handlerName, protocol, documentMethod) => {
+      jest.useFakeTimers();
+      const flushed = Promise.withResolvers<void>();
+      const { peerborne, handlers } = await registerHandlers(undefined, 25);
+      const response = new Uint8Array(MIN_LOAD_TRANSFER_BYTES_PER_SECOND * 4);
+      (peerborne as any)._documentRegistry.set('/large', {
+        [documentMethod]: async (_request: unknown, stream: ProtocolWriteStream) =>
+          writeStream(stream, [response]),
+      });
+      const { resource, stream } = streamFromChunks([requestBytes('/large')], {
+        close: () => flushed.promise,
+      });
+
+      try {
+        const result = handlers.get(protocol)!(stream);
+        await waitForCall(stream.close);
+        await jest.advanceTimersByTimeAsync(3_000);
+        expect(stream.abort).not.toHaveBeenCalled();
+        expect(resource.inboundQuota).toBe(1);
+
+        flushed.resolve();
+        await result;
+        expect(stream.send).toHaveBeenCalledWith(response);
+        expect(stream.abort).toHaveBeenCalledTimes(1);
+        expect(stream.abort).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Shared protocol request completed',
+          }),
+        );
+        expect(resource.inboundQuota).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        flushed.resolve();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  test.each(loadResponseProtocols)(
+    'releases a %s stream whose requester stops reading once the response allowance passes',
+    async (handlerName, protocol, documentMethod) => {
+      jest.useFakeTimers();
+      const { peerborne, handlers } = await registerHandlers(undefined, 25);
+      const response = new Uint8Array(MIN_LOAD_TRANSFER_BYTES_PER_SECOND * 4);
+      (peerborne as any)._documentRegistry.set('/stalled', {
+        [documentMethod]: async (_request: unknown, stream: ProtocolWriteStream) =>
+          writeStream(stream, [response]),
+      });
+      const { resource, stream } = streamFromChunks(
+        [requestBytes('/stalled')],
+        { close: () => new Promise<void>(() => {}) },
+      );
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+
+      try {
+        const result = handlers.get(protocol)!(stream);
+        await waitForCall(stream.close);
+        await jest.advanceTimersByTimeAsync(
+          25 + loadTransferAllowanceMs(response.byteLength) - 1,
+        );
+        expect(stream.abort).not.toHaveBeenCalled();
+
+        await jest.advanceTimersByTimeAsync(1);
+        await result;
+        expect(stream.abort).toHaveBeenCalledTimes(1);
+        expect(stream.abort).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Shared protocol handler timed out',
+          }),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `Shared ${handlerName} handler: post-read processing timed out, dropping`,
+        );
+        expect(resource.inboundQuota).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  test.each(loadResponseProtocols)(
+    'bounds %s work before the first response byte by the request timeout',
+    async (handlerName, protocol, documentMethod) => {
+      jest.useFakeTimers();
+      const { peerborne, handlers } = await registerHandlers(undefined, 25);
+      const documentHandler = jest.fn(() => new Promise<void>(() => {}));
+      (peerborne as any)._documentRegistry.set('/slow', {
+        [documentMethod]: documentHandler,
+      });
+      const { resource, stream } = streamFromChunks([requestBytes('/slow')]);
+      const warn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+
+      try {
+        const result = handlers.get(protocol)!(stream);
+        await waitForCall(documentHandler);
+        await jest.advanceTimersByTimeAsync(24);
+        expect(stream.abort).not.toHaveBeenCalled();
+
+        await jest.advanceTimersByTimeAsync(1);
+        await result;
+        expect(stream.send).not.toHaveBeenCalled();
+        expect(stream.abort).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Shared protocol handler timed out',
+          }),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `Shared ${handlerName} handler: post-read processing timed out, dropping`,
+        );
+        expect(resource.inboundQuota).toBe(0);
+      } finally {
+        warn.mockRestore();
         jest.useRealTimers();
       }
     },

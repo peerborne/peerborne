@@ -73,7 +73,8 @@ import {
 } from './shared-protocol-request.js';
 
 export { MAX_DOCUMENT_PATH_LENGTH } from './shared-protocol-request.js';
-import { writeStream } from './stream-write.js';
+import { writeStream, type ProtocolWriteStream } from './stream-write.js';
+import { TransferDeadline } from './internal/transfer-deadline.js';
 import { closeHeliaStores } from './store-lifecycle.js';
 import type { OpenableStore } from './store-lifecycle.js';
 import { createAndStartHeliaNode } from './helia-node.js';
@@ -292,22 +293,22 @@ async function withSharedProtocolRequestDeadline<T>(
 }
 
 async function withSharedProtocolHandlerDeadline<T>(
-  operation: () => Promise<T>,
+  operation: (deadline: TransferDeadline) => Promise<T>,
   timeoutMs: number,
   admission: SharedProtocolHandlerAdmissionController,
 ): Promise<T> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  let handlerDeadline!: TransferDeadline;
   const deadline = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
+    handlerDeadline = new TransferDeadline(timeoutMs, () => {
       timedOut = true;
       admission.expire();
       reject(new SharedProtocolHandlerTimeoutError());
-    }, timeoutMs);
+    });
   });
   try {
     try {
-      const result = await Promise.race([operation(), deadline]);
+      const result = await Promise.race([operation(handlerDeadline), deadline]);
       if (timedOut) throw new SharedProtocolHandlerTimeoutError();
       return result;
     } catch (error) {
@@ -317,8 +318,23 @@ async function withSharedProtocolHandlerDeadline<T>(
       throw error;
     }
   } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
+    handlerDeadline.clear();
   }
+}
+
+/** Give each response byte written its share of the handler deadline. */
+function sharedProtocolResponseStream(
+  stream: ProtocolStream,
+  deadline: TransferDeadline,
+): ProtocolWriteStream {
+  return {
+    send: (data) => {
+      deadline.written(data.byteLength);
+      return stream.send(data);
+    },
+    onDrain: (options) => stream.onDrain(options),
+    close: (options) => stream.close(options),
+  };
 }
 
 async function boundedSharedProtocolCleanup(
@@ -381,10 +397,14 @@ async function abortRejectedSharedProtocolStream(
 
 /**
  * Apply a deadline to all work after request framing, including provider
- * calls, backpressure, and the write-side close that flushes a response. At
- * the deadline, new state commits are denied; a commit already admitted is
- * given one bounded grace period to settle before the stream is reset, so a
- * hung provider cannot retain an inbound stream slot indefinitely. A
+ * calls, backpressure, and the write-side close that flushes a response.
+ * Work before the first response byte has `timeoutMs`. Bytes written through
+ * the operation's response stream extend the deadline to `timeoutMs` after
+ * the first of them plus the time they take at
+ * `MIN_LOAD_TRANSFER_BYTES_PER_SECOND`. At the deadline, new state commits
+ * are denied; a commit already admitted is given one bounded grace period to
+ * settle before the stream is reset, so a hung provider or a requester that
+ * stops reading cannot retain an inbound stream slot indefinitely. A
  * completed response is reset only after its close resolves; every other
  * outcome gets its own fixed reset classification. Full reset, rather than
  * read half-close, releases the inbound stream slot when the remote withholds
@@ -394,14 +414,18 @@ async function runSharedProtocolHandlerPhase(
   stream: ProtocolStream,
   timeoutMs: number,
   protocolName: SharedProtocolName,
-  operation: (admission: SharedProtocolHandlerAdmission) => Promise<void>,
+  operation: (
+    admission: SharedProtocolHandlerAdmission,
+    response: ProtocolWriteStream,
+  ) => Promise<void>,
 ): Promise<void> {
   const admission = new SharedProtocolHandlerAdmissionController();
   let classification: SharedProtocolAbortClassification =
     SHARED_PROTOCOL_HANDLER_FAILED;
   try {
     await withSharedProtocolHandlerDeadline(
-      () => operation(admission),
+      (deadline) =>
+        operation(admission, sharedProtocolResponseStream(stream, deadline)),
       timeoutMs,
       admission,
     );
@@ -1249,7 +1273,7 @@ export class Peerborne<
               ? requestTimeoutMs + INVITATION_BEFORE_ACCEPTANCE_TIMEOUT_MS
               : requestTimeoutMs,
             'doc-load',
-            async (admission) => {
+            async (admission, response) => {
               const doc = this._documentRegistry.get(request.documentId);
               if (!doc) {
                 console.warn(
@@ -1261,12 +1285,12 @@ export class Peerborne<
               if (invitationCatchUp) {
                 await doc.handleInvitationCatchUpRequestData(
                   request,
-                  stream,
+                  response,
                   admission,
                   () => this._checkpointInvitationCatchUp(doc),
                 );
               } else {
-                await doc.handleLoadRequestData(request, stream, admission);
+                await doc.handleLoadRequestData(request, response, admission);
               }
             },
           );
@@ -1311,7 +1335,7 @@ export class Peerborne<
             stream,
             requestTimeoutMs,
             'snapshot-load',
-            async (admission) => {
+            async (admission, response) => {
               const doc = this._documentRegistry.get(request.documentId);
               if (!doc) {
                 console.warn(
@@ -1322,7 +1346,7 @@ export class Peerborne<
               }
               await doc.handleSnapshotLoadRequestData(
                 request,
-                stream,
+                response,
                 admission,
               );
             },

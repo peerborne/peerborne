@@ -170,7 +170,11 @@ reason: the fix is still in an open pull request, the failure is an open bug,
 or the schedule runs into a documented limitation. When a fix merges, remove
 its entry. Add a minimized schedule when a fix lands for a failure the
 simulation found. A repro's config can set `editDuringAcceptance`, which makes
-the founder edit right after each invitation's `beforeAcceptance` checkpoint.
+the founder edit right after each invitation's `beforeAcceptance` checkpoint,
+`keepDelay`, the largest delivery delay in milliseconds once the run heals the
+network, 10 by default, and `loadTimeoutMs`, which sets every replica's
+`loadQuorumTimeoutMs`. Each 64 KiB stream chunk waits up to `keepDelay`, so a
+larger value keeps a slow link while the run converges.
 
 ## Evidence boundary
 

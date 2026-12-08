@@ -690,6 +690,9 @@ export class Simulation {
         LOAD_QUORUM_TIMEOUT_MS_MAX,
       ),
       ...(c.quorum === false && { loadQuorumEnabled: false }),
+      ...(c.loadTimeoutMs !== undefined && {
+        loadQuorumTimeoutMs: c.loadTimeoutMs,
+      }),
       ...(c.loads && {
         resolveLoadSecurityCommitments: commitments,
         resolveTrustedDocumentWriters: () => [this.founderIdentity.publicKey],
@@ -1361,7 +1364,12 @@ export class Simulation {
 
   async quiesce(result) {
     this.net.heal();
-    Object.assign(this.net.faults, { drop: 0, dup: 0, maxDelay: 10, reset: 0 });
+    Object.assign(this.net.faults, {
+      drop: 0,
+      dup: 0,
+      maxDelay: this.schedule.config.keepDelay ?? 10,
+      reset: 0,
+    });
     this.net.faults.blockOutageUntil = Math.min(
       this.net.faults.blockOutageUntil,
       Date.now() + 1,
