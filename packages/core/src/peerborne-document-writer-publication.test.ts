@@ -860,6 +860,7 @@ describe('writer ACL publication boundary', () => {
       state: { stable: true },
       signature: new Uint8Array([1]),
     };
+    document._isSnapshotServable = jest.fn(async () => true);
     const loadSend = jest.fn(() => true);
     const snapshotSend = jest.fn(() => true);
 

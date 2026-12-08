@@ -1950,6 +1950,13 @@ export class PeerborneDocument<
   // Changes the latest snapshot is known to cover: every held change when this
   // replica took it, or the delivered history beneath an adopted one.
   private _snapshotCovered?: Set<string>;
+  // Whether the current writers verify the latest snapshot, for the writer
+  // list it was checked against.
+  private _snapshotServable?: {
+    snapshot: object;
+    writers: ReadonlyArray<PublicKey>;
+    verifies: boolean;
+  };
   private _changesSinceSnapshot = 0;
   private _compactionInProgress = false;
   private _gcLifecycle: object = {};
@@ -3112,6 +3119,8 @@ export class PeerborneDocument<
    * without their content above the snapshot that this replica does not
    * store, and with `complete`, held changes that the tree neither carries
    * nor cites as stored blocks and that the snapshot is not known to cover.
+   * A snapshot the current writers do not verify conveys nothing, since
+   * recipients reject it, so the change at its boundary counts as well.
    */
   private async _unservableChanges(
     complete = false,
@@ -3134,7 +3143,10 @@ export class PeerborneDocument<
       cid === boundary ||
       inline.has(cid) ||
       (cited.has(cid) && (await this._holdsBlock(cid)));
-    let unservable = 0;
+    let unservable =
+      snapshot !== undefined && !(await this._isSnapshotServable(snapshot))
+        ? 1
+        : 0;
     for (const cid of cited) if (!(await servable(cid))) unservable++;
     if (complete)
       for (const cid of hashes)
@@ -5713,6 +5725,24 @@ export class PeerborneDocument<
       throwIfLoadAborted(signal);
       return false;
     }
+  }
+
+  /**
+   * Whether a recipient would accept `snapshot` from this replica: the
+   * current writers verify it. One that a since-removed writer signed no
+   * longer verifies, though this replica adopted it while that writer could
+   * sign.
+   */
+  private async _isSnapshotServable(
+    snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
+  ): Promise<boolean> {
+    const writers = await this._getWriterKeys();
+    const checked = this._snapshotServable;
+    if (checked?.snapshot === snapshot && checked.writers === writers)
+      return checked.verifies;
+    const verifies = await this._servedSnapshotVerifies(snapshot);
+    this._snapshotServable = { snapshot, writers, verifies };
+    return verifies;
   }
 
   private async _isServedSnapshotSignedByServedWriter(
