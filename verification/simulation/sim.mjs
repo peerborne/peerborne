@@ -982,6 +982,7 @@ export class Simulation {
     this.racedCollaborators.add(collaborator);
     this.note('founder restart rolled back the collaborator promotion');
     this.excludeUnobserved(collaborator);
+    this.markReaderHeld(collaborator);
   }
 
   async acl({ action, role }) {
@@ -1004,6 +1005,7 @@ export class Simulation {
       await founder.doc.removeWriter(key, { requireRemainingWriter: true });
       collaborator.role = 'reader';
       this.excludeUnobserved(collaborator);
+      this.markReaderHeld(collaborator);
       await founder.persist('plaintext');
       return 'demoted';
     }
@@ -1045,6 +1047,32 @@ export class Simulation {
         this.racedCollaborators.add(collaborator);
         this.expected.delete(key);
         this.note(`acl change excludes ${key} not yet at founder`);
+      }
+    }
+  }
+
+  // Mark edits that their crash-restored author lacks and that, now that
+  // `collaborator` is a reader, only readers hold.
+  markReaderHeld(collaborator) {
+    for (const [key, entry] of this.expected) {
+      const author = entry.device;
+      if (
+        author === collaborator ||
+        !author.doc ||
+        author.get(key) !== undefined ||
+        collaborator.get(key) === undefined
+      )
+        continue;
+      if (
+        this.members().every(
+          (device) =>
+            device === author ||
+            device.role === 'reader' ||
+            device.get(key) === undefined,
+        )
+      ) {
+        entry.readerHeld = true;
+        this.note(`${key} is now held only by readers`);
       }
     }
   }
@@ -1420,12 +1448,20 @@ export class Simulation {
       }
     }
     await this.zombieEdit('final');
+    let readerHeld = [];
     if (!converged) {
-      if (this.aclRace && this.onlyDemotionRace()) {
+      const raced = this.aclRace ? this.demotionRace() : undefined;
+      if (raced) {
         result.known.push({
           id: 'L-demotion-race',
           detail: this.divergenceReport(),
         });
+        if (raced.length)
+          result.known.push({
+            id: 'L-reader-held-frames',
+            detail: `only the demoted collaborator holds ${raced.join(',')}`,
+          });
+        readerHeld = raced;
         converged = true;
       } else if (this.onlyReaderHeldFrames()) {
         result.known.push({
@@ -1467,7 +1503,7 @@ export class Simulation {
       }
     }
     if (converged) {
-      const lost = this.lostEdits();
+      const lost = this.lostEdits(readerHeld);
       if (lost.length)
         result.failures.push({
           kind: 'lost-edit',
@@ -1525,23 +1561,33 @@ export class Simulation {
     }
   }
 
-  onlyDemotionRace() {
-    if (this.schedule.config.adapter !== 'automerge') return false;
+  // Every key the raced collaborator holds beyond the other members' state is
+  // its own edit or, while it is a reader, a reader-held edit their author
+  // lacks. Returns those reader-held keys.
+  demotionRace() {
+    if (this.schedule.config.adapter !== 'automerge') return undefined;
     const collaborator = this.device('C');
-    if (!this.racedCollaborators.has(collaborator)) return false;
+    if (!this.racedCollaborators.has(collaborator)) return undefined;
     const others = this.members().filter((device) => device !== collaborator);
-    if (!collaborator?.doc || others.length === 0) return false;
+    if (!collaborator?.doc || others.length === 0) return undefined;
     const reference = others[0].heads().join();
     if (!others.every((device) => device.heads().join() === reference))
-      return false;
+      return undefined;
     const keys = new Set(others[0].keys());
-    if (
-      !collaborator
-        .keys()
-        .every((key) => keys.has(key) || key.startsWith('e_C_'))
-    )
-      return false;
-    return A.hasHeads(collaborator.state(), others[0].heads());
+    const readerHeld = [];
+    for (const key of collaborator.keys()) {
+      if (keys.has(key) || key.startsWith('e_C_')) continue;
+      const entry = this.expected.get(key);
+      if (
+        collaborator.role !== 'reader' ||
+        !entry?.readerHeld ||
+        !others.includes(entry.device)
+      )
+        return undefined;
+      readerHeld.push(key);
+    }
+    if (!A.hasHeads(collaborator.state(), others[0].heads())) return undefined;
+    return readerHeld;
   }
 
   onlyReaderHeldFrames() {
@@ -1612,11 +1658,17 @@ export class Simulation {
     return members.every((device) => device.projection().json === json);
   }
 
-  lostEdits() {
+  lostEdits(readerHeld = []) {
     const lost = [];
     for (const [key, entry] of this.expected) {
       for (const device of this.members()) {
         const value = device.get(key);
+        if (
+          value === undefined &&
+          device === entry.device &&
+          readerHeld.includes(key)
+        )
+          continue;
         const actual =
           entry.large && typeof value === 'string' ? digest(value) : value;
         if (actual !== entry.value)
