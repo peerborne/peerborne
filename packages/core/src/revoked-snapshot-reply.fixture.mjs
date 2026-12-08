@@ -106,7 +106,8 @@ const edits = Array.from({ length: 10 }, (_, index) => `e${index}`);
 /**
  * A founder whose latest snapshot its editor signed over the founder's own
  * pruned history, after which the founder removed that editor as a writer.
- * The reader joined at the start and has missed everything since.
+ * The editor has applied its removal, so it no longer answers a request as a
+ * writer. The reader joined at the start and has missed everything since.
  */
 async function revokedSnapshot(t, adapter) {
   const path = `/revoked-snapshot-reply/${adapter}-${crypto.randomUUID()}`;
@@ -187,6 +188,12 @@ async function revokedSnapshot(t, adapter) {
       founder.document._latestSnapshot,
     ),
     false,
+  );
+  await until(
+    'the editor applies its removal',
+    async () =>
+      (await editor.document._writers.check(editorIdentity.publicKey)) ===
+      false,
   );
   mesh.join(reader);
   return { founder, editor, reader, mesh, editorSnapshot };
