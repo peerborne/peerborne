@@ -1489,15 +1489,21 @@ export class Simulation {
         });
       } else {
         const before = this.divergenceReport();
+        const raced = this.racedReaderEdits();
         const limited =
-          oversizedReplies.has(this.path) && this.loadLimitBlocksCatchUp();
+          oversizedReplies.has(this.path) && this.loadLimitBlocksCatchUp(raced);
         const repaired = await this.repairProbe();
-        if (limited)
+        if (limited) {
           result.known.push({
             id: 'L-load-response-size',
             detail: `repaired=${repaired} ${before}`,
           });
-        else
+          if (raced.length)
+            result.known.push({
+              id: 'L-demotion-race',
+              detail: `only the demoted collaborator holds ${raced.join(',')}`,
+            });
+        } else
           result.failures.push({
             kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:${repaired ? 'until-next-edit' : 'permanent'}`,
             detail: `${before}${repaired ? '' : ` || after probe: ${this.divergenceReport()}`}`,
@@ -1752,14 +1758,40 @@ export class Simulation {
     }
   }
 
+  // The collaborator's own edits that raced its demotion and that, now that
+  // it is a reader, only it holds.
+  racedReaderEdits() {
+    const collaborator = this.device('C');
+    if (
+      !collaborator?.doc ||
+      collaborator.role !== 'reader' ||
+      !this.racedCollaborators.has(collaborator)
+    )
+      return [];
+    return collaborator
+      .keys()
+      .filter(
+        (key) =>
+          key.startsWith('e_C_') &&
+          !this.expected.has(key) &&
+          this.members().every(
+            (device) =>
+              device === collaborator || device.get(key) === undefined,
+          ),
+      );
+  }
+
   // Every replica still behind failed its last load while a responder
-  // reported a load response over the load limit.
-  loadLimitBlocksCatchUp() {
+  // reported a load response over the load limit. A replica that lacks only
+  // `raced` edits is not behind.
+  loadLimitBlocksCatchUp(raced = []) {
     const members = this.members().filter((device) => device.doc);
     const all = new Set(members.flatMap((device) => device.keys()));
-    const behind = members.filter(
-      (device) => new Set(device.keys()).size < all.size,
-    );
+    for (const key of raced) all.delete(key);
+    const behind = members.filter((device) => {
+      const own = new Set(device.keys());
+      return [...all].some((key) => !own.has(key));
+    });
     const refusals = oversizedLoads.get(this.path) ?? [];
     // A member whose state exceeds the limit cannot serve a load, whether or
     // not its responder warned with the size.

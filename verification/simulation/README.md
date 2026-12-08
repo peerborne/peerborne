@@ -80,7 +80,10 @@ history or frame, as
 [local checkpoints](../../site/src/content/docs/concepts/storage.md#local-checkpoints)
 describes.
 `L-load-response-size` is reported even when a later edit repairs the
-divergence, and `L-writer-held-frames` only when one does.
+divergence, and `L-writer-held-frames` only when one does. A replica that
+lacks only edits a collaborator made in the race, and that it never accepts
+while the collaborator is a reader, is not behind for `L-load-response-size`,
+and the run reports `L-demotion-race` as well.
 
 ## Timing
 
