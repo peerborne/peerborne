@@ -789,6 +789,98 @@ describe('anti-entropy after loads that reached no responder', () => {
     });
   });
 
+  test('an advertisement that expires during a load from its peer waits for the load to decide', async () => {
+    const { time, state, antiEntropy } = setup();
+    state.connected = new Set(['c', 'd']);
+    state.pending = true;
+    let finish!: () => void;
+    state.load = () =>
+      new Promise<boolean>((_resolve, reject) => {
+        finish = () => reject(quorumFailure('insufficient-responses'));
+      });
+    antiEntropy.start();
+    await time.to(1_000);
+    expect(antiEntropy.admitAdvertisement('n', 'head-x')).toBe(true);
+    antiEntropy.advertisement('n', 'd', 'head-x', true);
+    expect(antiEntropy.admitAdvertisement('m', 'head-1')).toBe(true);
+    antiEntropy.advertisement('m', 'c', 'head-1', true);
+    await time.to(16_000);
+    expect(state.loads).toEqual([{ peer: 'c', at: 16_000 }]);
+    await time.to(150_000);
+    antiEntropy.remoteStateApplied();
+    await time.to(160_000);
+    finish();
+    await time.to(161_000);
+    expect(antiEntropy.status().lastLoad).toMatchObject({
+      peer: 'c',
+      outcome: 'failed',
+    });
+    expect(antiEntropy.admitAdvertisement('m', 'head-2')).toBe(true);
+    expect(antiEntropy.admitAdvertisement('n', 'head-y')).toBe(false);
+  });
+
+  test("a member's advertisement that expires while it is disconnected earns no penalty", async () => {
+    const { time, state, antiEntropy } = setup();
+    state.connected = new Set(['c']);
+    state.pending = true;
+    state.load = async () => state.connected.has('c');
+    antiEntropy.start();
+    await time.to(1_000);
+    expect(antiEntropy.admitAdvertisement('m', 'head-1')).toBe(true);
+    antiEntropy.advertisement('m', 'c', 'head-1', true);
+    await time.to(10_000);
+    state.connected.delete('c');
+    await time.to(250_000);
+    expect(state.loads).toEqual([{ at: 16_000 }, { at: 136_000 }]);
+
+    state.connected.add('c');
+    expect(antiEntropy.admitAdvertisement('m', 'head-2')).toBe(true);
+  });
+
+  test('a member that reconnects within its restore window restores the backoff again', async () => {
+    const { time, host, state, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    state.pending = true;
+    let answering = false;
+    state.load = async () => {
+      if (!state.connected.has('c')) return false;
+      if (!answering) throw quorumFailure('insufficient-responses');
+      state.pending = false;
+      state.known.add('head-3');
+      return true;
+    };
+    const advertise = (head: number, at: number) => {
+      expect(antiEntropy.admitAdvertisement('m', `head-${head}`)).toBe(true);
+      antiEntropy.advertisement('m', 'c', `head-${head}`, true, {
+        writerVersion: 1,
+        issuedAtMs: START + at,
+      });
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    advertise(1, 1_000);
+    await time.to(40_000);
+    advertise(2, 40_000);
+    state.connected.delete('c');
+    await time.to(300_000);
+    expect(state.loads).toEqual([
+      { peer: 'c', at: 16_000 },
+      { at: 76_000 },
+      { at: 196_000 },
+    ]);
+
+    state.connected.add('c');
+    answering = true;
+    advertise(3, 300_000);
+    await time.to(330_000);
+    expect(state.loads.at(-1)).toEqual({ peer: 'c', at: 300_000 });
+    expect(antiEntropy.status()).toMatchObject({
+      gap: false,
+      lastLoad: { peer: 'c', outcome: 'loaded' },
+    });
+  });
+
   test('a member whose loads never answer restores the backoff at most once per window, which doubles', async () => {
     const { time, host, state, antiEntropy } = setup();
     host.canLoadFromSoleWriter = () => true;
