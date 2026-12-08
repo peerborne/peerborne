@@ -56,6 +56,10 @@ function fakeClock(random: () => number = () => 0.5) {
     setRandom(value: () => number) {
       random = value;
     },
+    /** Advance to `START + at` without running timers, as a blocked loop does. */
+    stall(at: number): void {
+      now = Math.max(now, START + at);
+    },
     /** Advance to `START + at`, running due timers in order. */
     async to(at: number): Promise<void> {
       const end = START + at;
@@ -948,6 +952,62 @@ describe('anti-entropy after loads that reached no responder', () => {
       { at: 4_216_000 },
     ]);
     antiEntropy.close();
+  });
+});
+
+describe('anti-entropy while its timer is overdue', () => {
+  test("a sole writer's advertisement and notice outlast a blocked event loop and are then asked for and loaded", async () => {
+    const { time, host, state, events, antiEntropy } = setup();
+    host.canLoadFromSoleWriter = () => true;
+    state.connected = new Set(['c']);
+    let held = false;
+    state.load = async (peer) => {
+      if (peer !== 'c') return false;
+      held = true;
+      state.known.add('head-1');
+      return true;
+    };
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'c', 'head-1', true, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    antiEntropy.loadNotice('m', 'c', () => held, {
+      writerVersion: 1,
+      issuedAtMs: START + 1_000,
+    });
+    time.stall(200_000);
+    antiEntropy.remoteStateApplied();
+    await time.to(200_000);
+    expect(state.requestTimes.at(-1)).toBe(200_000);
+    expect(antiEntropy.status().gap).toBe(true);
+    expect(antiEntropy.admitAdvertisement('m', 'head-2')).toBe(true);
+
+    await time.to(215_000);
+    expect(state.loads).toEqual([{ peer: 'c', at: 215_000 }]);
+    expect(antiEntropy.status()).toMatchObject({
+      gap: false,
+      lastLoad: { peer: 'c', outcome: 'loaded' },
+    });
+    expect(events.some((event) => event.type === 'abandoned')).toBe(false);
+  });
+
+  test('an unresolved advertisement still expires with a penalty once it is open for three intervals outside overdue time', async () => {
+    const { time, state, events, antiEntropy } = setup();
+    state.connected = new Set(['w']);
+    antiEntropy.start();
+    await time.to(1_000);
+    antiEntropy.advertisement('m', 'w', 'fake-1', true);
+    time.stall(200_000);
+    await time.to(329_000);
+    expect(events.some((event) => event.type === 'abandoned')).toBe(false);
+
+    await time.to(400_000);
+    const abandoned = events.find((event) => event.type === 'abandoned')!;
+    expect(abandoned.at - START).toBeGreaterThanOrEqual(330_000);
+    expect(antiEntropy.admitAdvertisement('m', 'fake-2')).toBe(false);
+    expect(state.loads).toEqual([]);
   });
 });
 
