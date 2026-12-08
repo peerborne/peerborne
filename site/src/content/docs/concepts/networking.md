@@ -398,7 +398,12 @@ topic, so one request repairs every replica that is behind in the same way.
 ### Large catch-up
 
 A reply carries the responder's retained tree and, when the requester lacks
-it, the snapshot. When a reply that carries the snapshot does not fit a
+it, the snapshot, but only a snapshot the current writers verify. A writer
+whose latest snapshot a since-removed writer signed takes its own first,
+within the spacing between covering snapshots described below, and
+otherwise replies without a snapshot; a requester that lacks the history
+beneath the reply's changes then holds them waiting, a gap that a later
+reply or a load closes. When a reply that carries the snapshot does not fit a
 GossipSub frame, the writer answers the request with a load notice instead.
 The notice names the request, the writer's PeerId and the snapshot, and, when
 the CRDT provider can encode one in 16 KiB, the writer's state version:

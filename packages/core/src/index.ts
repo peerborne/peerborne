@@ -20,6 +20,7 @@ import {
   PeerborneDocumentDeliveryFailureHandler,
   PeerborneDocumentDeliveryStateHandler,
   HistoryVisibility,
+  InvitationStateIncompleteError,
   LastWriterRemovalError,
   RemoveWriterOptions,
 } from './peerborne-document.js';
@@ -206,6 +207,7 @@ export {
   PeerborneDocumentDeliveryFailureHandler,
   PeerborneDocumentDeliveryStateHandler,
   HistoryVisibility,
+  InvitationStateIncompleteError,
   LastWriterRemovalError,
   RemoveWriterOptions,
   CRDTChangeNodeKind,

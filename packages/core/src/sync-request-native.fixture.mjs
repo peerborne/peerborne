@@ -88,6 +88,7 @@ function harness(identity = writer, writers = [writer]) {
     _syncRequestClock: 0,
     _writerKeysVersion: 1,
     _writerMutationsInFlight: 0,
+    _isSnapshotServable: async () => true,
     _writers: {
       users: async () => writers.map(({ publicKey }) => publicKey),
       check: async (key) => writers.some(({ publicKey }) => publicKey === key),

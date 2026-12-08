@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { PeerborneDocument } from './peerborne-document.js';
+import {
+  InvitationStateIncompleteError,
+  PeerborneDocument,
+} from './peerborne-document.js';
 
 jest.mock(
   'it-pipe',
@@ -156,6 +159,7 @@ function invitationHarness(
       verify,
     },
     _syncMessageSerializer: serializer,
+    _crdtProvider: { hasPendingChanges: jest.fn(() => false) },
     _syncUnlocked: syncValidated,
     _assertAcceptedInvitationMembership: jest.fn(async () => undefined),
     _open: jest.fn(async () => true),
@@ -735,5 +739,74 @@ describe('invitation-bootstrap V1 confinement', () => {
     expect(harness.close).toHaveBeenCalledTimes(1);
     expect(harness.document._invitationBootstrapReady).toBe(false);
     expect(harness.document._compactionInProgress).toBe(false);
+  });
+
+  const waiting = () => ({
+    entries: new Map([['WAITING', { kind: 'document', changes: {} }]]),
+    order: ['WAITING'],
+    start: 0,
+  });
+
+  test('refuses and discards a candidate whose catch-up leaves delivered changes waiting', async () => {
+    const harness = invitationHarness();
+    harness.document._waiting = waiting();
+    harness.document._missingChanges = new Set(['MISSING']);
+
+    const accepted = harness.document.acceptInvitationBootstrap(
+      bundle(),
+      {},
+      'reader',
+      '/ip4/127.0.0.1/tcp/1',
+    );
+    await expect(accepted).rejects.toBeInstanceOf(
+      InvitationStateIncompleteError,
+    );
+    await expect(accepted).rejects.toMatchObject({
+      name: 'InvitationStateIncompleteError',
+      documentPath,
+      waiting: 2,
+    });
+
+    expect(harness.document._loadInvitationCatchUp).toHaveBeenCalledTimes(1);
+    expect(harness.close).toHaveBeenCalledTimes(1);
+    expect(harness.document._invitationBootstrapReady).toBe(false);
+    expect(harness.document._bootstrapLoadApplicationState).not.toBe(
+      'complete',
+    );
+  });
+
+  test('refuses a candidate whose CRDT still holds changes pending on missing dependencies', async () => {
+    const harness = invitationHarness();
+    harness.document._crdtProvider.hasPendingChanges.mockReturnValue(true);
+
+    await expect(
+      harness.document.acceptInvitationBootstrap(
+        bundle(),
+        {},
+        'reader',
+        '/ip4/127.0.0.1/tcp/1',
+      ),
+    ).rejects.toBeInstanceOf(InvitationStateIncompleteError);
+    expect(harness.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('completes a bootstrap whose waiting changes the catch-up integrates', async () => {
+    const harness = invitationHarness();
+    harness.document._waiting = waiting();
+    harness.document._loadInvitationCatchUp.mockImplementation(async () => {
+      harness.document._waiting.entries.clear();
+      return true;
+    });
+
+    await expect(
+      harness.document.acceptInvitationBootstrap(
+        bundle(),
+        {},
+        'reader',
+        '/ip4/127.0.0.1/tcp/1',
+      ),
+    ).resolves.toBeUndefined();
+    expect(harness.close).not.toHaveBeenCalled();
+    expect(harness.document._bootstrapLoadApplicationState).toBe('complete');
   });
 });

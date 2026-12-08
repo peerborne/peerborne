@@ -1002,6 +1002,31 @@ export class LastWriterRemovalError extends Error {
   }
 }
 
+/**
+ * Thrown by `Peerborne.acceptInvitation()` when the founder's bootstrap and
+ * catch-up leave delivered changes waiting for history that neither carried,
+ * as when the recipient rejects the snapshot beneath them. The document is
+ * not opened. `waiting` counts the distinct waiting or missing changes; it is
+ * 0 when only the CRDT reports pending changes. Retry with the same offer
+ * and KEM key pair before the offer expires: the founder serves its cached
+ * acceptance and a fresh catch-up. With a durable `beekemForkStore`, the
+ * refused candidate keeps its fork anchor, so a retry on that store cannot
+ * activate the document.
+ */
+export class InvitationStateIncompleteError extends Error {
+  constructor(
+    readonly documentPath: string,
+    readonly waiting: number,
+  ) {
+    super(
+      `Invitation state for "${documentPath}" is incomplete: delivered ` +
+        'changes wait for history the founder did not convey. ' +
+        'Retry the invitation.',
+    );
+    this.name = 'InvitationStateIncompleteError';
+  }
+}
+
 interface DocumentUpdateNotification<DocType, PublicKey> {
   readonly handlers: PeerborneDocumentChangeHandler<DocType, PublicKey>[];
   readonly document: DocType;
@@ -9822,7 +9847,7 @@ export class PeerborneDocument<
       }
       if (!isCurrent()) return;
       const covered = this._deliveryFailure;
-      const previous = this._lastSyncMessage,
+      let previous = this._lastSyncMessage,
         snapshot = this._latestSnapshot;
       const hasChange = !!previous?.changeId && !!previous.changes;
       const changeKnown =
@@ -9851,11 +9876,16 @@ export class PeerborneDocument<
         await this._serveHeldFrame(request, await role(), isCurrent);
         return;
       }
-      const snapshotKnown =
+      let snapshotKnown =
         !snapshot ||
         request.knownSnapshots.includes(
           await syncSnapshotHint(snapshot.signature),
         );
+      if (!snapshotKnown && !(await this._isSnapshotServable(snapshot!))) {
+        snapshot = await this._servableLatestSnapshotUnlocked();
+        previous = this._lastSyncMessage;
+        snapshotKnown = snapshot === undefined;
+      }
       const tip =
         changeKnown && snapshotKnown
           ? this._unheldTip(request, previous!.changeId!)
@@ -9942,6 +9972,25 @@ export class PeerborneDocument<
         if (settled !== undefined) this._lastSyncResponseAt = settled;
       }
     });
+  }
+
+  /**
+   * The latest snapshot, once the current writers verify it. A sync reply
+   * carries no other, since its requester would reject it. One they do not
+   * verify is replaced with this writer's own when the spacing after the
+   * last snapshot that covered what load responses could not serve has
+   * passed, and that spacing then applies to the next. The caller holds
+   * `_mutationQueue`.
+   */
+  private async _servableLatestSnapshotUnlocked(): Promise<
+    CRDTSnapshotNode<ChangesType> | undefined
+  > {
+    if (Date.now() >= this._loadCoverageNotBefore)
+      await this._coverLoadResponsesUnlocked();
+    const snapshot = this._latestSnapshot;
+    return snapshot !== undefined && (await this._isSnapshotServable(snapshot))
+      ? snapshot
+      : undefined;
   }
 
   /**
@@ -15603,6 +15652,24 @@ export class PeerborneDocument<
     );
   }
 
+  /**
+   * Refuse to open an invitation whose bootstrap and catch-up together left
+   * delivered changes waiting for history, which only a snapshot this
+   * replica rejected or a founder withheld would convey. The bootstrap alone
+   * may wait on history its catch-up delivers, so this runs after both.
+   */
+  private _assertInvitationStateComplete(): void {
+    const waiting = new Set([
+      ...(this._waiting?.entries.keys() ?? []),
+      ...(this._missingChanges ?? []),
+    ]).size;
+    if (
+      waiting > 0 ||
+      this._crdtProvider.hasPendingChanges?.(this._document) === true
+    )
+      throw new InvitationStateIncompleteError(this.documentPath, waiting);
+  }
+
   private async _activateAcceptedInvitationBootstrap(
     founderAddress: string,
     issuerPublicKey: PublicKey,
@@ -15624,6 +15691,7 @@ export class PeerborneDocument<
       ) {
         throw new Error('Invitation bootstrap catch-up load failed');
       }
+      this._assertInvitationStateComplete();
       // The catch-up stream deadline has ended. Bound the remaining ACL and
       // finalization awaits separately so a hung provider cannot retain the
       // invitation transaction's `_mutationQueue` slot indefinitely.

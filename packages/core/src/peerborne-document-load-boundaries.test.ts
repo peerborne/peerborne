@@ -79,6 +79,7 @@ function fakeDocument(fields: Record<string, unknown>): any {
     _hashes: new Set(),
     _writerKeysVersion: 0,
     _writerMutationsInFlight: 0,
+    _crdtProvider: {},
     ...fields,
   });
   if ((document._writers || Object.hasOwn(document, '_getWriterKeys')) && !document._writers?.check) {
