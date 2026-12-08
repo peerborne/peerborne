@@ -101,6 +101,38 @@ Yjs and Loro apply each frame on its own.
 
 Source: [`peerborne-document.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/core/src/peerborne-document.ts) and [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`batched-remote-changes.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes.fixture.mjs) compares batched and one-by-one replicas for forged, unauthorized, out-of-order, removed-writer, conflicting-actor, failing, trimmed, compacting and stopped frames, the batch caps and the document getter, and [`batched-remote-changes-properties.fixture.mjs`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/batched-remote-changes-properties.fixture.mjs) does so for generated frame sequences.
 
+### Large Automerge documents
+
+Automerge 3 keeps a document's operations rather than its encoded changes, so
+it rebuilds a change from the operations whenever one is requested, and
+`decodeChange()` turns every operation of a change into a JavaScript object.
+On a document of several megabytes, each such call can block for seconds. The
+Automerge provider avoids them where it can:
+
+- It reads a change's hash and dependencies from the header of an uncompressed
+  change chunk and hashes the chunk with SHA-256, as Automerge does, accepting
+  the hash only when it matches the chunk's checksum. It decodes other chunks.
+  A batch of remote frames still ends before a frame whose change Automerge
+  cannot decode.
+- It looks up a change's metadata, not the change, to test whether a document
+  holds it.
+- It merges a snapshot into a document that has changes of its own by applying
+  the changes of whichever of the two has fewer operations to the other. A
+  document that holds changes queued for missing dependencies still receives
+  the snapshot's changes.
+- A snapshot holds the document's history and not the changes it queued for
+  missing dependencies, which `save()` would append and the snapshot's actor
+  table would not list. A snapshot that holds such changes anyway gives the
+  document only its history, applied change by change.
+- When it checks whether the changes after a checkpoint's snapshot are small
+  enough to store instead of a full save, it stops rebuilding them once they
+  exceed an eighth of the snapshot.
+
+Loading a snapshot, making a large local change, and encoding it for
+publication still take time in proportion to the operations involved.
+
+Source: [`peerborne-automerge.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.ts). [`provider-properties.test.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/provider-properties.test.ts) compares these paths with decoding each change, rebuilding the changes and merging each snapshot into the document for generated histories, delivery orders and corrupted frames. [`peerborne-automerge.test.ts`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/src/peerborne-automerge.test.ts) checks that a change queued in a snapshot under an actor its table does not list never reaches the document.
+
 ### Revocation latency
 
 Focused BeeKEM tests show that a removed reader's leaf (blanked in the tree) cannot derive the root

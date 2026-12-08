@@ -242,7 +242,9 @@ prevent this by binding every actor to the signer that owns it:
   entry to derive a distinct actor that is present in the state, verifies its
   registration signature, and checks it against its own bindings before
   applying the snapshot, including on a first load. A snapshotter therefore
-  cannot bind an actor to a signer that did not register it. Load and
+  cannot bind an actor to a signer that did not register it. An Automerge
+  loader takes a snapshot's history and drops any change queued after it for
+  missing dependencies, whose actor the state does not list. Load and
   advertisement digests cover the snapshot state without its manifest, so
   honest writers that remember different bindings still agree. Local
   checkpoints carry the remembered bindings.
