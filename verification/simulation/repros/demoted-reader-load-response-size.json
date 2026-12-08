@@ -1,0 +1,135 @@
+{
+  "seed": 300114,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "off",
+    "gc": true,
+    "validators": false,
+    "loads": true,
+    "persistOnUpdate": false,
+    "keepRecent": 6,
+    "snapshotInterval": 8,
+    "churn": false,
+    "late": false,
+    "inviteRole": "editor"
+  },
+  "ops": [
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_0",
+      "size": 0,
+      "seed": 334569839
+    },
+    { "op": "partition", "groups": [["C"], ["F"]] },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_1",
+      "size": 0,
+      "seed": 633072006
+    },
+    { "op": "acl", "action": "demote", "role": "editor" },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_2",
+      "size": 560739,
+      "seed": 504210257
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_4",
+      "size": 775083,
+      "seed": 857883912
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_5",
+      "size": 873192,
+      "seed": 151267339
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_6",
+      "size": 452921,
+      "seed": 124122236
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_7",
+      "size": 820938,
+      "seed": 337905797
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_9",
+      "size": 588292,
+      "seed": 753604106
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_10",
+      "size": 649376,
+      "seed": 423058929
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_12",
+      "size": 793981,
+      "seed": 953488769
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_13",
+      "size": 1063253,
+      "seed": 664843969
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_14",
+      "size": 704730,
+      "seed": 923124424
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_15",
+      "size": 520412,
+      "seed": 657642137
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_17",
+      "size": 822604,
+      "seed": 913207975
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_18",
+      "size": 775620,
+      "seed": 669548251
+    },
+    { "op": "snapshot", "replica": "F" },
+    { "op": "heal" },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_19",
+      "size": 0,
+      "seed": 84492589
+    }
+  ]
+}
