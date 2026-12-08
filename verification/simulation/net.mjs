@@ -207,6 +207,7 @@ export class SimNet {
           const current = this.links.get(this.key(from.id, to.id));
           const acrossRestart =
             this.faults.lateAcrossRestart &&
+            current !== link &&
             current?.open &&
             this.nodes.get(to.id) === to &&
             (current.a === to || current.b === to);
