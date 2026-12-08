@@ -87,6 +87,9 @@ function measured(fn) {
 
 const BUSY_UTILIZATION = 0.5;
 const LOAD_RESPONSE_LIMIT = 10 * 1024 * 1024;
+// Replicas share one event loop; see Timing in README.md.
+const LOAD_DEADLINE_MS = 30_000;
+const LOAD_QUORUM_TIMEOUT_MS_MAX = 5 * 60_000;
 
 class Progress {
   constructor(marker) {
@@ -644,6 +647,7 @@ export class Simulation {
     this.zombies = [];
     this.zombieKeys = new Set();
     this.aclRace = false;
+    this.racedCollaborators = new Set();
     this.crashLoss = false;
     this.crashLost = new Map();
     this.aclEpoch = 0;
@@ -681,6 +685,10 @@ export class Simulation {
         loadAfterMs: 3_000,
         loadIntervalMs: 5_000,
       },
+      loadQuorumTimeoutMs: Math.min(
+        Math.round(LOAD_DEADLINE_MS * this.timeScale),
+        LOAD_QUORUM_TIMEOUT_MS_MAX,
+      ),
       ...(c.quorum === false && { loadQuorumEnabled: false }),
       ...(c.loads && {
         resolveLoadSecurityCommitments: commitments,
@@ -876,7 +884,10 @@ export class Simulation {
         this.aclEpoch !== aclEpoch &&
         device.role !== 'founder')
     ) {
-      if (this.device('F')?.get(key) === undefined) this.aclRace = true;
+      if (this.device('F')?.get(key) === undefined) {
+        this.aclRace = true;
+        this.racedCollaborators.add(device);
+      }
       this.note(`${key} raced an ACL change`);
       return 'acl-race';
     }
@@ -965,6 +976,7 @@ export class Simulation {
     if (ids.includes(key)) return;
     collaborator.role = 'reader';
     this.aclRace = true;
+    this.racedCollaborators.add(collaborator);
     this.note('founder restart rolled back the collaborator promotion');
     this.excludeUnobserved(collaborator);
   }
@@ -1027,6 +1039,7 @@ export class Simulation {
       if (entry.device !== collaborator) continue;
       if (founder.get(key) === undefined) {
         this.aclRace = true;
+        this.racedCollaborators.add(collaborator);
         this.expected.delete(key);
         this.note(`acl change excludes ${key} not yet at founder`);
       }
@@ -1368,6 +1381,8 @@ export class Simulation {
           kind: 'invite-retry-after-heal',
           detail: errorText(error),
         });
+        pending.active = false;
+        pending.role = 'never-joined';
       }
     }
     let converged = await this.waitUntil(
@@ -1505,6 +1520,7 @@ export class Simulation {
   onlyDemotionRace() {
     if (this.schedule.config.adapter !== 'automerge') return false;
     const collaborator = this.device('C');
+    if (!this.racedCollaborators.has(collaborator)) return false;
     const others = this.members().filter((device) => device !== collaborator);
     if (!collaborator?.doc || others.length === 0) return false;
     const reference = others[0].heads().join();
