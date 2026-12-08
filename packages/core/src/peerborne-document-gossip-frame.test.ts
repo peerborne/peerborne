@@ -66,6 +66,7 @@ function writerDocument(name: string, inPlace = false) {
     _mutationQueue: new InvitationMembershipQueue(),
     _ensureCurrentUserCanWrite: jest.fn(async () => undefined),
     _writers: { check: jest.fn(async () => true) },
+    _isSnapshotServable: jest.fn(async () => true),
     _verifySyncRequest: jest.fn(async () => true),
     _syncRequestsSeen: new Map(),
     _syncRequestClock: 0,

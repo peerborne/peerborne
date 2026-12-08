@@ -138,6 +138,7 @@ function harness(
         held.version &&
         Base64.fromUint8Array(bytes) === Base64.fromUint8Array(version),
     },
+    _isSnapshotServable: async () => true,
     _writers: {
       users: async () => writers.map(({ publicKey }) => publicKey),
       check: async (key) => writers.some(({ publicKey }) => publicKey === key),

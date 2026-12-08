@@ -160,7 +160,8 @@ also enabled. In particular:
 - In-memory pruning can limit the history included in later sync messages
 - Opt-in block GC deletes eligible local copies, so recovery then depends on another provider
 - A quorum-bound first load rejects a snapshot-only response because it lacks a prior writer set for snapshot authentication
-- Peers verify a snapshot against the current writers, so one signed by a since-removed writer no longer verifies. A writer whose latest snapshot is such a one takes its own before it serves an invitation or a load; a reader declines the load
+- Peers verify a snapshot against the current writers, so one signed by a since-removed writer no longer verifies. A writer whose latest snapshot is such a one takes its own before it serves an invitation, a load or a `requestSync()` reply; a reader declines the load and never sends a snapshot in a reply. A reply sent before the spacing between such snapshots has passed leaves the snapshot out, as a requester would reject it, so a requester that lacks the pruned history beneath the reply's changes holds them waiting until a later reply or a load conveys it
+- An invitation recipient whose bootstrap and catch-up leave changes waiting for history neither conveyed, as when it rejects a stale or forged snapshot or the founder withholds one over pruned history, rejects the acceptance with the retryable `InvitationStateIncompleteError` instead of opening an incomplete document
 - Applications can call `snapshot()` manually even when automatic compaction is disabled
 
 ## Quorum loading

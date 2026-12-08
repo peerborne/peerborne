@@ -81,8 +81,19 @@ The initial online invitation protocol binds three signed envelopes:
    is encrypted under the document key.
 
 Accepting an invitation verifies every binding and the resulting ACL before
-opening the document. Failure never falls back to new-document creation. See
-[Invite a collaborator](../../cookbook/invitations/) for the API and its
+opening the document. Failure never falls back to new-document creation. Nor
+does acceptance open a document the founder did not fully convey. A bootstrap
+change may wait for history that the catch-up delivers, but when the bootstrap
+and catch-up together leave any delivered change waiting for history neither
+carried, acceptance rejects with `InvitationStateIncompleteError`. This happens
+when the recipient rejects the snapshot beneath those changes, for example one
+that a since-removed writer signed or one with a forged signature, or when the
+founder withholds the snapshot over pruned history. A stale or malicious
+founder therefore cannot make a recipient report a join with an empty
+document. The error is retryable: calling `acceptInvitation()` again with the
+same offer from the same process reuses the founder's cached acceptance and
+runs a fresh catch-up, which an honest founder serves with its own snapshot.
+See [Invite a collaborator](../../cookbook/invitations/) for the API and its
 founder-plus-one, online-only trust boundary. Invitations require the attested
 Automerge capacity profile, so Yjs and Loro documents are founder-only: they
 cannot be shared with another identity.
@@ -434,9 +445,14 @@ one of its writers signed the snapshot, the same rule the apply-time check
 uses. An agreeing responder can substitute neither other snapshot bytes nor a
 snapshot that would fail after application began; it is skipped instead. A
 later load ignores a snapshot that does not verify against the current writer
-ACL. A snapshot signature covers a versioned domain tag and the document path
-as well as the state, boundary CID, timestamp and compacted count, so a
-writer's snapshot of one document does not verify for another. The snapshot's
+ACL, and so does a `requestSync()` reply's requester. A writer therefore never
+serves a latest snapshot that its current writers do not verify, such as one
+a since-removed writer signed: it takes its own first for an invitation, a
+load or a reply. A reply sent while the spacing below has not passed carries
+no snapshot. A reader never sends one in a reply. A snapshot signature covers
+a versioned domain tag and the document path as well as the state, boundary
+CID, timestamp and compacted count, so a writer's snapshot of one document does
+not verify for another. The snapshot's
 compacted count is signed advisory metadata: snapshot
 creation clamps it to the 32-bit limit, so an inflated count cannot stop a
 writer from compacting. One credential contributes only one vote, even

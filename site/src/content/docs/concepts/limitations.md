@@ -34,7 +34,7 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
 
 - **No replication factor guarantee.** Peerborne does not ensure encrypted payloads are stored on at least N origins. No peer can serve a local copy while every holder is offline, and data is lost if every copy is cleared or otherwise unrecoverable.
 - **Quorum-bound loads need every block from a reachable peer.** A replica stores the blocks of its own changes and of those it fetched, not of changes it received inline. A load with the quorum enabled discards inline changes and fetches each change of the served tree as a block, so it fails, at the first block no reachable peer stores, while the author of a served change is offline. Catch-up replies, invitations and loads with the quorum disabled use the inline history and a responder's snapshot instead.
-- **Some history reaches peers only through a snapshot.** A replica that restored a checkpoint, or recorded a change only once a later message supplied its dependency, no longer has that change's delivered history and covers it with a snapshot instead of carrying it. A catch-up reply that would not fit a frame with that snapshot is replaced by a load notice, and a requester that lacks some of the writer's state loads the document; see [large catch-up](../networking/#large-catch-up). A reader or writer change in such history is not in the snapshot, so it does not reach a member who joins afterwards. See [which blocks a replica can serve](../storage/#which-blocks-a-replica-can-serve).
+- **Some history reaches peers only through a snapshot.** A replica that restored a checkpoint, or recorded a change only once a later message supplied its dependency, no longer has that change's delivered history and covers it with a snapshot instead of carrying it. A catch-up reply that would not fit a frame with that snapshot is replaced by a load notice, and a requester that lacks some of the writer's state loads the document; see [large catch-up](../networking/#large-catch-up). A reader or writer change in such history is not in the snapshot, so it does not reach a member who joins afterwards. A latest snapshot that a since-removed writer signed no longer verifies, so a writer replaces it with its own before serving it; a `requestSync()` reply sent before the spacing between such snapshots has passed carries no snapshot, and a requester that lacks the history beneath its changes waits for a later reply or a load. See [which blocks a replica can serve](../storage/#which-blocks-a-replica-can-serve).
 - **Pinning is not implemented.** There is no authenticated pin-request protocol or core pinning publisher. No generic IPFS pinning client exists. See [pinning cookbook](../../cookbook/pinning/).
 - **Automatic compaction is off by default.** When enabled, snapshots can prune the in-memory shadow tree; stored blocks are deleted only with opt-in `gcAfterPrune`. A writer still snapshots and prunes once its retained tree reaches 256 levels, so a peer that misses more than about 128 consecutive changes cannot recover them from later messages and needs `requestSync()` or a reload.
 - **A forgotten change is applied again if it is redelivered.** A document forgets the CID of a change outside its retained tree, snapshot boundary, recent tips and newest 1,024 heads once about 1,024 to 2,048 newer CIDs arrive. If that change is delivered again, for example in a replayed GossipSub frame, it is merged again. CRDT, membership and key merges are idempotent, so content, access and what the document serves stay the same. Its change counters, remote-update notifications, recent tips and local frontier treat the change as new, as they already do for a peer that loaded the same snapshot.
@@ -157,6 +157,15 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
   address gets a 30-second attempt before its stream is fully aborted and the
   next address is tried. There is no background retry after
   `acceptInvitation()` returns an error.
+- **An incomplete invitation state is refused, not repaired.** When a
+  founder's bootstrap and catch-up leave delivered changes waiting for history
+  neither carried, as when the recipient rejects the snapshot beneath them or
+  the founder withholds it over pruned history, `acceptInvitation()` rejects
+  with `InvitationStateIncompleteError` and opens nothing. The founder has
+  already committed the membership. Only a retry with the same offer from the
+  same process before the offer expires can complete it, and it completes only
+  once the founder's catch-up conveys that history. A founder that keeps
+  serving such a snapshot cannot onboard the recipient.
 - **Invitation onboarding is not transactional.** A founder starts fresh work
   only while at least 30 seconds remain, but ACL publication, Welcome sealing,
   signing, encryption, stream, or expiry failure after mutation begins can
