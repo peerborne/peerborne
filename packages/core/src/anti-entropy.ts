@@ -497,7 +497,9 @@ function remember<V>(
  * doubles the backoff. Until a load from the peer it tried is answered, an
  * advertisement or notice from that peer expires without a penalty, as does
  * one whose peer is disconnected. Neither expires while a load that may
- * reach its peer runs, so that load's outcome decides first. A member's next
+ * reach its peer runs, so that load's outcome decides first. Time this
+ * replica's timer spends overdue, while its event loop is blocked or its
+ * process suspended, does not count toward either expiry. A member's next
  * verified advertisement or notice undoes those doublings, at most once per
  * member per window unless a load ran while that member was disconnected.
  * This replica's own key is never penalized.
@@ -506,6 +508,8 @@ export class AntiEntropy {
   private closed = false;
   private timer: unknown;
   private timerAt?: number;
+  /** When the armed timer is due: `timerAt`, or when it was armed if later. */
+  private timerDueAt?: number;
   private phase: AntiEntropyStatus['phase'] = 'idle';
   private readonly triggers = new Set<AntiEntropyTrigger>();
   private triggerReadyAt = 0;
@@ -907,6 +911,7 @@ export class AntiEntropy {
    */
   private refreshGap(): boolean {
     const now = this.clock.now();
+    this.excuseOverdueTime(now);
     const expires = ({ at, peer }: Advertisement | LoadNoticeRecord) =>
       now - at >= this.advertisementTtl() &&
       (this.loading === undefined ||
@@ -1012,6 +1017,26 @@ export class AntiEntropy {
     if (this.timer !== undefined) this.clock.clearTimeout(this.timer);
     this.timer = undefined;
     this.timerAt = undefined;
+    this.timerDueAt = undefined;
+  }
+
+  /**
+   * Move the recorded time of each open advertisement and notice later by
+   * the part of its age during which the armed timer was overdue, when this
+   * replica could neither ask for nor load the state it describes.
+   */
+  private excuseOverdueTime(now: number): void {
+    const due = this.timerDueAt;
+    if (this.timer === undefined || due === undefined || now <= due) return;
+    this.timerDueAt = now;
+    const excused = (at: number): number => at + now - Math.max(at, due);
+    for (const [member, advertisement] of this.advertised)
+      this.advertised.set(member, {
+        ...advertisement,
+        at: excused(advertisement.at),
+      });
+    for (const [member, notice] of this.noticed)
+      this.noticed.set(member, { ...notice, at: excused(notice.at) });
   }
 
   private arm(): void {
@@ -1020,17 +1045,22 @@ export class AntiEntropy {
     const loadAt = this.nextLoadAt();
     const at = loadAt === undefined ? requestAt : Math.min(requestAt, loadAt);
     if (this.timer !== undefined && this.timerAt === at) return;
+    const now = this.clock.now();
+    this.excuseOverdueTime(now);
     this.clearTimer();
     this.timerAt = at;
+    this.timerDueAt = Math.max(at, now);
     this.timer = this.clock.setTimeout(
       () => void this.fire(),
-      Math.max(0, at - this.clock.now()),
+      Math.max(0, at - now),
     );
   }
 
   private async fire(): Promise<void> {
+    this.excuseOverdueTime(this.clock.now());
     this.timer = undefined;
     this.timerAt = undefined;
+    this.timerDueAt = undefined;
     if (this.closed || this.phase !== 'idle') return;
     try {
       if (this.gapSince !== undefined) this.refreshGap();

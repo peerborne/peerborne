@@ -1,0 +1,327 @@
+{
+  "seed": 161,
+  "config": {
+    "adapter": "automerge",
+    "founderDevices": 1,
+    "compactionMode": "founder",
+    "gc": false,
+    "validators": false,
+    "loads": true,
+    "persistOnUpdate": true,
+    "keepRecent": 2,
+    "snapshotInterval": 11,
+    "churn": false,
+    "late": true
+  },
+  "ops": [
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_0",
+          "size": 0,
+          "seed": 246592833
+        },
+        {
+          "replica": "C",
+          "key": "e_C_1",
+          "size": 0,
+          "seed": 136058031
+        }
+      ]
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_2",
+      "size": 1265554,
+      "seed": 707447555
+    },
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_3",
+          "size": 0,
+          "seed": 323321044
+        },
+        {
+          "replica": "C",
+          "key": "e_C_4",
+          "size": 0,
+          "seed": 979785415
+        }
+      ]
+    },
+    {
+      "op": "requestSync",
+      "replica": "C"
+    },
+    {
+      "op": "persist",
+      "replica": "F",
+      "kind": "plaintext"
+    },
+    {
+      "op": "wait",
+      "ms": 151
+    },
+    {
+      "op": "requestSync",
+      "replica": "C"
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "partition",
+      "groups": [["C"], ["F"]]
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_5",
+      "size": 834714,
+      "seed": 684192143
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_6",
+      "size": 456251,
+      "seed": 472836839
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_7",
+      "size": 682075,
+      "seed": 849735
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_8",
+      "size": 607974,
+      "seed": 286095226
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_9",
+      "size": 499103,
+      "seed": 453645260
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_10",
+      "size": 402993,
+      "seed": 813905270
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_11",
+      "size": 0,
+      "seed": 423672589
+    },
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_12",
+          "size": 1088543,
+          "seed": 21032719
+        },
+        {
+          "replica": "C",
+          "key": "e_C_13",
+          "size": 0,
+          "seed": 103686422
+        }
+      ]
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_14",
+      "size": 2150,
+      "seed": 809631808
+    },
+    {
+      "op": "acl",
+      "action": "promote",
+      "role": "editor"
+    },
+    {
+      "op": "partition",
+      "groups": [[], ["F", "C"]]
+    },
+    {
+      "op": "restart",
+      "replica": "C",
+      "crash": true,
+      "kind": "encrypted"
+    },
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_15",
+          "size": 0,
+          "seed": 93517559
+        },
+        {
+          "replica": "C",
+          "key": "e_C_16",
+          "size": 15576,
+          "seed": 833009048
+        }
+      ]
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_17",
+      "size": 0,
+      "seed": 818871670
+    },
+    {
+      "op": "requestSync",
+      "replica": "F"
+    },
+    {
+      "op": "restart",
+      "replica": "F",
+      "crash": false,
+      "kind": "encrypted"
+    },
+    {
+      "op": "edit",
+      "replica": "C",
+      "key": "e_C_18",
+      "size": 0,
+      "seed": 373653479
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_19",
+      "size": 15373,
+      "seed": 230352177
+    },
+    {
+      "op": "partition",
+      "groups": [["F"], ["C"]]
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_20",
+      "size": 471808,
+      "seed": 922073577
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_21",
+      "size": 770930,
+      "seed": 258363189
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_22",
+      "size": 822037,
+      "seed": 387701043
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "requestSync",
+      "replica": "C"
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_23",
+      "size": 494317,
+      "seed": 313737112
+    },
+    {
+      "op": "heal"
+    },
+    {
+      "op": "concurrent",
+      "edits": [
+        {
+          "replica": "F",
+          "key": "e_F_24",
+          "size": 2581,
+          "seed": 201762676
+        },
+        {
+          "replica": "C",
+          "key": "e_C_25",
+          "size": 0,
+          "seed": 608272357
+        }
+      ]
+    },
+    {
+      "op": "partition",
+      "groups": [["F"], ["C"]]
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_26",
+      "size": 506639,
+      "seed": 400875030
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_27",
+      "size": 476685,
+      "seed": 384839607
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_28",
+      "size": 798253,
+      "seed": 444007179
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_29",
+      "size": 616299,
+      "seed": 825860836
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_30",
+      "size": 701476,
+      "seed": 317231404
+    },
+    {
+      "op": "edit",
+      "replica": "F",
+      "key": "e_F_31",
+      "size": 734501,
+      "seed": 234192460
+    },
+    {
+      "op": "heal"
+    }
+  ]
+}
