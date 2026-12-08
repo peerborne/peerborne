@@ -154,7 +154,9 @@ writer signed or withheld its snapshot over pruned history,
 `acceptInvitation()` rejects with `InvitationStateIncompleteError` instead of
 returning an incomplete document. Retry with the same offer from the same
 process before it expires; the founder's cached acceptance and a fresh
-catch-up complete the join once the founder conveys that history.
+catch-up complete the join once the founder conveys that history. A retry
+cannot activate the document when a durable `beekemForkStore` is configured,
+because the refused candidate keeps its fork anchor.
 
 An `editor` is added as both reader and writer. A `reader` can decrypt and
 follow updates but cannot publish document changes.

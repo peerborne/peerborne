@@ -1006,8 +1006,12 @@ export class LastWriterRemovalError extends Error {
  * Thrown by `Peerborne.acceptInvitation()` when the founder's bootstrap and
  * catch-up leave delivered changes waiting for history that neither carried,
  * as when the recipient rejects the snapshot beneath them. The document is
- * not opened. Retry with the same offer and KEM key pair before the offer
- * expires: the founder serves its cached acceptance and a fresh catch-up.
+ * not opened. `waiting` counts the distinct waiting or missing changes; it is
+ * 0 when only the CRDT reports pending changes. Retry with the same offer
+ * and KEM key pair before the offer expires: the founder serves its cached
+ * acceptance and a fresh catch-up. With a durable `beekemForkStore`, the
+ * refused candidate keeps its fork anchor, so a retry on that store cannot
+ * activate the document.
  */
 export class InvitationStateIncompleteError extends Error {
   constructor(
@@ -1015,8 +1019,8 @@ export class InvitationStateIncompleteError extends Error {
     readonly waiting: number,
   ) {
     super(
-      `Invitation state for "${documentPath}" is incomplete: ${waiting} ` +
-        'delivered changes wait for history the founder did not convey. ' +
+      `Invitation state for "${documentPath}" is incomplete: delivered ` +
+        'changes wait for history the founder did not convey. ' +
         'Retry the invitation.',
     );
     this.name = 'InvitationStateIncompleteError';
@@ -15655,8 +15659,10 @@ export class PeerborneDocument<
    * may wait on history its catch-up delivers, so this runs after both.
    */
   private _assertInvitationStateComplete(): void {
-    const waiting =
-      (this._waiting?.entries.size ?? 0) + (this._missingChanges?.size ?? 0);
+    const waiting = new Set([
+      ...(this._waiting?.entries.keys() ?? []),
+      ...(this._missingChanges ?? []),
+    ]).size;
     if (
       waiting > 0 ||
       this._crdtProvider.hasPendingChanges?.(this._document) === true

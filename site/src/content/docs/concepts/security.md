@@ -88,11 +88,16 @@ and catch-up together leave any delivered change waiting for history neither
 carried, acceptance rejects with `InvitationStateIncompleteError`. This happens
 when the recipient rejects the snapshot beneath those changes, for example one
 that a since-removed writer signed or one with a forged signature, or when the
-founder withholds the snapshot over pruned history. A stale or malicious
-founder therefore cannot make a recipient report a join with an empty
-document. The error is retryable: calling `acceptInvitation()` again with the
-same offer from the same process reuses the founder's cached acceptance and
-runs a fresh catch-up, which an honest founder serves with its own snapshot.
+founder withholds the snapshot over pruned history. A stale founder
+therefore cannot make a recipient report a join while delivered changes wait
+for history it withheld or the recipient rejected. The check finds only such
+waiting changes: it does not detect a founder that leaves changes out
+entirely, since nothing then waits. The error is retryable: calling
+`acceptInvitation()` again with the same offer from the same process reuses
+the founder's cached acceptance and runs a fresh catch-up, which an honest
+founder serves with its own snapshot. With a durable `beekemForkStore`, the
+refused candidate keeps its fork anchor, so a retry on that store cannot
+activate the document.
 See [Invite a collaborator](../../cookbook/invitations/) for the API and its
 founder-plus-one, online-only trust boundary. Invitations require the attested
 Automerge capacity profile, so Yjs and Loro documents are founder-only: they

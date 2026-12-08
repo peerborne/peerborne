@@ -165,7 +165,9 @@ See the [feature audit](https://github.com/Peerborne/peerborne/blob/main/docs/fe
   already committed the membership. Only a retry with the same offer from the
   same process before the offer expires can complete it, and it completes only
   once the founder's catch-up conveys that history. A founder that keeps
-  serving such a snapshot cannot onboard the recipient.
+  serving such a snapshot cannot onboard the recipient. With a durable
+  `beekemForkStore`, the refused candidate keeps its fork anchor, so the retry
+  cannot activate the document either.
 - **Invitation onboarding is not transactional.** A founder starts fresh work
   only while at least 30 seconds remain, but ACL publication, Welcome sealing,
   signing, encryption, stream, or expiry failure after mutation begins can
