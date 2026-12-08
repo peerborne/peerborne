@@ -46,6 +46,9 @@ const LOCAL = [
   '/dns4/2130706433/tcp/4001',
   '/dns4/0x7f000001/tcp/4001',
   '/dns6/::1/tcp/4001',
+  '/dns/[::ffff:127.0.0.1]/tcp/8080/ws',
+  '/dns/[::1]/tcp/8080/ws',
+  '/ip6/64:ff9b:1::7f00:1/tcp/8080/ws',
   '/dnsaddr/localhost',
   `/ip4/127.0.0.1/tcp/4001/ws/p2p/${RELAY}/p2p-circuit/p2p/${PEER}`,
   `/dns4/relay/tcp/9001/ws/p2p/${RELAY}/p2p-circuit/webrtc/p2p/${PEER}`,
@@ -97,12 +100,12 @@ test('the Node default config refuses local-network dials unless opted in', asyn
     );
 });
 
-test('the browser default config keeps libp2p browser dial gating', async () => {
+test('the browser default config refuses local-network and insecure ws dials unless opted in', async () => {
   const strict = defaultConfig(bootstrap);
   assert.equal(strict.allowLocalNetworkDials, undefined);
   assert.equal(
-    strict.helia.libp2p.connectionGater.denyDialMultiaddr,
-    undefined,
+    typeof strict.helia.libp2p.connectionGater.denyDialMultiaddr,
+    'function',
   );
 
   const { connectionGater } = await import(
@@ -113,11 +116,16 @@ test('the browser default config keeps libp2p browser dial gating', async () => 
   );
   const browser = connectionGater(strict.helia.libp2p.connectionGater);
   for (const text of [
-    '/ip4/127.0.0.1/tcp/4001/wss',
-    '/ip4/192.168.1.1/tcp/443/wss',
-    '/ip4/169.254.169.254/tcp/443/wss',
-    '/ip6/::1/tcp/443/wss',
-    '/dns4/localhost/tcp/443/wss',
+    ...LOCAL,
+    '/dns4/127.0.0.1/tcp/443/wss',
+    '/dns4/192.168.1.1/tcp/443/wss',
+    '/dns4/169.254.169.254/tcp/443/wss',
+    '/dns4/api.localhost/tcp/443/wss',
+    '/dns4/LOCALHOST/tcp/443/wss',
+    '/dns4/printer.local/tcp/443/wss',
+    '/dns4/router.home.arpa/tcp/443/wss',
+    '/dns6/::1/tcp/443/wss',
+    '/dns/[::ffff:127.0.0.1]/tcp/443/wss',
     '/dns4/relay.example.com/tcp/9001/ws',
   ])
     assert.equal(await browser.denyDialMultiaddr(multiaddr(text)), true, text);

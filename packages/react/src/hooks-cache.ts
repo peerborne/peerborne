@@ -27,6 +27,7 @@ export type PeerborneHookCaches = {
     PeerborneDocumentInitialization
   >;
   openTaskResults: Map<string, PeerborneContextOpenResultAny>;
+  closingTasks: Map<string, Promise<void>>;
   subscriberCounts: Map<string, number>;
   activationRetries: Map<string, Set<() => void>>;
   createdPaths: Set<string>;
@@ -50,6 +51,7 @@ export function getPeerborneHookCaches(peerborne: object): PeerborneHookCaches {
       openTasks: new Map(),
       openTaskModes: new WeakMap(),
       openTaskResults: new Map(),
+      closingTasks: new Map(),
       subscriberCounts: new Map(),
       activationRetries: new Map(),
       createdPaths: new Set(),

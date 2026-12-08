@@ -582,3 +582,60 @@ test('record inspection reports the whole document where strict inspection fails
   session.close();
   A.free(session.document);
 });
+
+test('incremental operation index rejects colliding startOp@actor relabeling against existing protected objects', () => {
+  const base = A.from<{ allowed: Record<string, unknown>; protected: { role: string } }>(
+    { allowed: {}, protected: { role: 'user' } },
+    { actor: 'bb' },
+  );
+  const [seedChange] = A.getAllChanges(base).map((bytes) => A.decodeChange(bytes));
+  const protectedCreateIndex = seedChange!.ops.findIndex(
+    (op) => op.action === 'makeMap' && op.obj === '_root' && op.key === 'protected',
+  );
+  expect(protectedCreateIndex).toBeGreaterThanOrEqual(0);
+  const protectedStartOp = seedChange!.startOp + protectedCreateIndex;
+
+  const session = new AutomergeProvider<{
+    allowed: Record<string, unknown>;
+    protected: { role: string };
+  }>().createDocumentSession(A.clone(base));
+  try {
+    // Prime incremental operationIndex on base
+    const prime = session.prepareLocal(
+      '',
+      (draft) => {
+        draft.allowed.init = true;
+      },
+      { inspectOperations: true },
+    );
+    assertDocumentOperationsAllowed(prime, [['allowed']]);
+    prime.commit();
+
+    // Craft a colliding makeMap under _root.allowed reusing protectedStartOp@bb
+    const relabel = A.encodeChange({
+      actor: 'bb',
+      author: null,
+      seq: 2,
+      startOp: protectedStartOp,
+      deps: A.getHeads(base),
+      time: 0,
+      message: '',
+      ops: [
+        {
+          action: 'makeMap',
+          obj: '_root',
+          key: 'allowed',
+          pred: [],
+        },
+      ],
+    });
+    const index = AutomergeOperationIndex.from(base);
+    expect(() => index.inspect(base, [relabel])).toThrow(
+      /Conflicting Automerge object ancestry/,
+    );
+  } finally {
+    session.close();
+    A.free(base);
+    A.free(session.document);
+  }
+});

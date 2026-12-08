@@ -71,6 +71,20 @@ export const defaultCompactionConfig: CompactionConfig = {
   keepRecentNodes: 50,
 };
 
+function assertNonNegativeSafeInteger(name: string, value: unknown): void {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(
+      `Compaction config ${name} must be a non-negative safe integer`,
+    );
+  }
+}
+
+function assertBoolean(name: string, value: unknown): void {
+  if (typeof value !== 'boolean') {
+    throw new TypeError(`Compaction config ${name} must be a boolean`);
+  }
+}
+
 export function mergeCompactionConfig(
   overrides?: Partial<CompactionConfig> | null,
 ): CompactionConfig {
@@ -78,8 +92,20 @@ export function mergeCompactionConfig(
     ([, value]) => value != null,
   );
 
-  return {
+  const merged: CompactionConfig = {
     ...defaultCompactionConfig,
     ...Object.fromEntries(definedOverrides),
   };
+
+  assertBoolean('enabled', merged.enabled);
+  assertBoolean('pruneAfterSnapshot', merged.pruneAfterSnapshot);
+  assertBoolean('gcAfterPrune', merged.gcAfterPrune);
+  assertNonNegativeSafeInteger('snapshotInterval', merged.snapshotInterval);
+  assertNonNegativeSafeInteger(
+    'minChangesBeforeSnapshot',
+    merged.minChangesBeforeSnapshot,
+  );
+  assertNonNegativeSafeInteger('keepRecentNodes', merged.keepRecentNodes);
+
+  return merged;
 }

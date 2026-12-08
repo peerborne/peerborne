@@ -37,6 +37,9 @@ const CONTAINER_VALUE = '🦜:';
 /** The most updates a document holds while their dependencies are missing. */
 const MAX_WAITING_UPDATES = 4096;
 
+/** Aggregate byte cap for waiting updates held per document. */
+const MAX_WAITING_BYTES = 16 * 1024 * 1024;
+
 /**
  * The most updates that may trap Loro during validation of one document. Each
  * trap leaks the fork it happened in, so the document is retired after that.
@@ -88,8 +91,12 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 class HeldUpdates {
   private readonly updates = new Set<Uint8Array>();
   private readonly buckets = new Map<string, Uint8Array[]>();
+  private totalBytes = 0;
 
-  constructor(private readonly capacity: number) {}
+  constructor(
+    private readonly capacity: number,
+    private readonly maxBytes: number = Number.POSITIVE_INFINITY,
+  ) {}
 
   private static key(blob: Uint8Array): string {
     // Bytes 16 to 19 hold the header checksum.
@@ -97,7 +104,12 @@ class HeldUpdates {
   }
 
   private static author(blob: Uint8Array): PeerID | undefined {
-    return rangeOf(blob).end[0]?.[0];
+    const range = rangeOf(blob);
+    const startByPeer = new Map<PeerID, number>(range.start);
+    for (const [peer, end] of range.end) {
+      if (end > (startByPeer.get(peer) ?? 0)) return peer;
+    }
+    return range.end[0]?.[0];
   }
 
   get size(): number {
@@ -117,26 +129,58 @@ class HeldUpdates {
 
   add(blob: Uint8Array): void {
     if (this.find(blob) !== undefined) return;
-    this.updates.add(blob);
-    const key = HeldUpdates.key(blob);
-    this.buckets.set(key, [...(this.buckets.get(key) ?? []), blob]);
-    if (this.updates.size <= this.capacity) return;
-    const counts = new Map<PeerID | undefined, number>();
-    for (const update of this.updates) {
-      const author = HeldUpdates.author(update);
-      counts.set(author, (counts.get(author) ?? 0) + 1);
+    if (blob.byteLength > this.maxBytes) {
+      throw new RangeError(
+        `Loro waiting update exceeds the ${this.maxBytes}-byte limit`,
+      );
     }
-    const heaviest = [...counts].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
-    for (const update of this.updates) {
-      if (HeldUpdates.author(update) === heaviest) {
-        this.delete(update);
-        return;
+    const owned = new Uint8Array(blob);
+    this.updates.add(owned);
+    this.totalBytes += owned.byteLength;
+    const key = HeldUpdates.key(owned);
+    this.buckets.set(key, [...(this.buckets.get(key) ?? []), owned]);
+    while (
+      this.updates.size > this.capacity ||
+      this.totalBytes > this.maxBytes
+    ) {
+      const stats = new Map<
+        PeerID | undefined,
+        { bytes: number; count: number }
+      >();
+      for (const update of this.updates) {
+        const author = HeldUpdates.author(update);
+        const current = stats.get(author) ?? { bytes: 0, count: 0 };
+        current.bytes += update.byteLength;
+        current.count++;
+        stats.set(author, current);
       }
+      let heaviest: PeerID | undefined;
+      let heaviestStats = { bytes: -1, count: -1 };
+      for (const [author, current] of stats) {
+        if (
+          current.bytes > heaviestStats.bytes ||
+          (current.bytes === heaviestStats.bytes &&
+            current.count > heaviestStats.count)
+        ) {
+          heaviest = author;
+          heaviestStats = current;
+        }
+      }
+      let evicted = false;
+      for (const update of this.updates) {
+        if (HeldUpdates.author(update) === heaviest) {
+          this.delete(update);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) break;
     }
   }
 
   delete(blob: Uint8Array): void {
     if (!this.updates.delete(blob)) return;
+    this.totalBytes -= blob.byteLength;
     const key = HeldUpdates.key(blob);
     const bucket = this.buckets.get(key)!.filter((held) => held !== blob);
     if (bucket.length > 0) this.buckets.set(key, bucket);
@@ -151,10 +195,11 @@ function held(
   registry: WeakMap<LoroDoc, HeldUpdates>,
   document: LoroDoc,
   capacity: number,
+  maxBytes: number = Number.POSITIVE_INFINITY,
 ): HeldUpdates {
   let updates = registry.get(document);
   if (updates === undefined) {
-    registry.set(document, (updates = new HeldUpdates(capacity)));
+    registry.set(document, (updates = new HeldUpdates(capacity, maxBytes)));
   }
   return updates;
 }
@@ -247,6 +292,10 @@ function sameValue(left: unknown, right: unknown): boolean {
     ) {
       return false;
     }
+    if (a instanceof Uint8Array && b instanceof Uint8Array) {
+      if (!sameBytes(a, b)) return false;
+      continue;
+    }
     const keys = Object.keys(a);
     if (keys.length !== Object.keys(b).length) return false;
     for (const key of keys) {
@@ -338,8 +387,9 @@ function assertOperations(
   const roots = new Set<ContainerID>();
   const created = new Set<string>();
   const written = new Map<PeerID, Array<readonly [number, ContainerID]>>();
+  const createdElements = new Map<string, ContainerID>();
   for (const change of changes) {
-    const { peer } = opId(change.id);
+    const { peer, counter: changeCounter } = opId(change.id);
     let ops = written.get(peer);
     if (ops === undefined) written.set(peer, (ops = []));
     for (const op of change.ops) {
@@ -353,6 +403,17 @@ function assertOperations(
       ops.push([counter, container]);
       if (container.startsWith('cid:root-')) roots.add(container);
       collectCreations(peer, op, created);
+      if (
+        containerType(container) === 'MovableList' &&
+        content.type === 'insert' &&
+        'value' in content &&
+        Array.isArray(content.value)
+      ) {
+        const baseLamport = change.lamport + (counter - changeCounter);
+        for (let offset = 0; offset < content.value.length; offset++) {
+          createdElements.set(`L${baseLamport + offset}@${peer}`, container);
+        }
+      }
     }
   }
   const earlier = new Map<string, Set<string>>();
@@ -363,7 +424,7 @@ function assertOperations(
       creations = new Set();
       for (const change of staged.exportJsonInIdSpan({ ...id, length: 1 })) {
         for (const op of change.ops) {
-          if (op.counter === id.counter) {
+          if (op.counter <= id.counter) {
             collectCreations(id.peer, op, creations);
           }
         }
@@ -396,7 +457,7 @@ function assertOperations(
     return [...owners];
   };
   for (const change of changes) {
-    const { peer } = opId(change.id);
+    const { peer, counter: changeCounter } = opId(change.id);
     const past: Version = staged.frontiersToVV(change.deps.map(opId)).toJSON();
     const precedes = (id: OpId, counter: number, length = 1): boolean =>
       id.counter + length <= (past.get(id.peer) ?? 0) ||
@@ -419,6 +480,29 @@ function assertOperations(
           : [];
         if (owners.length !== 1 || owners[0] !== container) {
           throw new Error('Loro update deletes elements it cannot see');
+        }
+      }
+      if (
+        (content.type === 'move' || content.type === 'set') &&
+        'elem_id' in content &&
+        typeof content.elem_id === 'string'
+      ) {
+        const match = /^L(\d+)@(\d+)$/u.exec(content.elem_id);
+        const opLamport = change.lamport + (counter - changeCounter);
+        const elemLamport = match ? Number(match[1]) : Number.NaN;
+        const elemPeer = match?.[2] as PeerID | undefined;
+        const knownPeer =
+          elemPeer !== undefined &&
+          (elemPeer === peer || (past.get(elemPeer) ?? 0) > 0);
+        const batchOwner = createdElements.get(content.elem_id);
+        if (
+          !match ||
+          !Number.isSafeInteger(elemLamport) ||
+          elemLamport >= opLamport ||
+          !knownPeer ||
+          (batchOwner !== undefined && batchOwner !== container)
+        ) {
+          throw new Error('Loro update modifies an element it cannot see');
         }
       }
       if (containerType(container) === 'Tree' && 'target' in content) {
@@ -562,7 +646,12 @@ export class LoroProvider implements CRDTProvider<
         'Loro document is retired after remote updates trapped Loro; reopen it',
       );
     }
-    const waiting = held(waitingUpdates, document, MAX_WAITING_UPDATES);
+    const waiting = held(
+      waitingUpdates,
+      document,
+      MAX_WAITING_UPDATES,
+      MAX_WAITING_BYTES,
+    );
     if (waiting.find(changes) !== undefined) return document;
     const ready = integrable(document, [...waiting.values(), changes]);
     if (!ready.includes(changes)) {
@@ -673,9 +762,25 @@ export class LoroProvider implements CRDTProvider<
    */
   applySnapshot(document: LoroDoc, snapshot: Uint8Array): LoroDoc {
     expectMode(snapshot, 'snapshot');
+    const trapped = held(trappedUpdates, document, MAX_TRAPPED_UPDATES);
+    if (trapped.find(snapshot) !== undefined) {
+      throw new Error('Loro snapshot trapped Loro when it was validated before');
+    }
+    if (trapped.size >= MAX_TRAPPED_UPDATES) {
+      throw new Error(
+        'Loro document is retired after remote updates trapped Loro; reopen it',
+      );
+    }
     const source = new LoroDoc();
     try {
-      source.import(snapshot);
+      try {
+        source.import(snapshot);
+      } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError) {
+          trapped.add(snapshot);
+        }
+        throw error;
+      }
       if (source.isShallow()) {
         throw new Error('Expected a Loro snapshot with its full history');
       }

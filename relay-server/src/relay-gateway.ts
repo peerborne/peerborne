@@ -198,9 +198,10 @@ export async function startRelayGateway(config: GatewayConfig) {
         `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\n\r\n`,
       )
       const inbound = meter()
-      client.pipe(inbound).pipe(upstream)
-      upstream.pipe(meter()).pipe(client)
+      inbound.pipe(upstream)
       if (head.length) inbound.write(head)
+      client.pipe(inbound)
+      upstream.pipe(meter()).pipe(client)
       client.resume()
     })
   })

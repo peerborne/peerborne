@@ -334,7 +334,7 @@ export function validateLoadQuorumConfig(config: {
   };
   const checkPositiveInt = (name: string, value: number | undefined): void => {
     if (value === undefined) return;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
       throw new LoadQuorumFailedError({
         // No document path is available at initialize() time; use a
         // placeholder so the error message remains informative. Callers
@@ -357,7 +357,7 @@ export function validateLoadQuorumConfig(config: {
     if (value === undefined) return;
     if (
       typeof value !== 'number' ||
-      !Number.isInteger(value) ||
+      !Number.isSafeInteger(value) ||
       value < 1 ||
       value > max
     ) {

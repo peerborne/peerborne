@@ -97,6 +97,70 @@ export async function createUCAN(
   };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function assertValidUCANShape(value: unknown): UCAN {
+  if (!isPlainRecord(value)) {
+    throw new TypeError('UCAN must be a plain object');
+  }
+  if (value.version !== '0.1.0') {
+    throw new TypeError('UCAN version must be "0.1.0"');
+  }
+  if (typeof value.issuer !== 'string' || value.issuer.length === 0) {
+    throw new TypeError('UCAN issuer must be a non-empty string');
+  }
+  if (typeof value.audience !== 'string' || value.audience.length === 0) {
+    throw new TypeError('UCAN audience must be a non-empty string');
+  }
+  if (typeof value.nonce !== 'string' || value.nonce.length === 0) {
+    throw new TypeError('UCAN nonce must be a non-empty string');
+  }
+  if (typeof value.signature !== 'string' || value.signature.length === 0) {
+    throw new TypeError('UCAN signature must be a non-empty string');
+  }
+  if (
+    value.expiration !== null &&
+    (typeof value.expiration !== 'number' || !Number.isFinite(value.expiration))
+  ) {
+    throw new TypeError('UCAN expiration must be a finite number or null');
+  }
+  if (
+    value.notBefore !== null &&
+    (typeof value.notBefore !== 'number' || !Number.isFinite(value.notBefore))
+  ) {
+    throw new TypeError('UCAN notBefore must be a finite number or null');
+  }
+  if (!Array.isArray(value.capabilities)) {
+    throw new TypeError('UCAN capabilities must be an array');
+  }
+  for (const cap of value.capabilities) {
+    if (
+      !isPlainRecord(cap) ||
+      typeof cap.resource !== 'string' ||
+      cap.resource.length === 0 ||
+      typeof cap.ability !== 'string' ||
+      cap.ability.length === 0
+    ) {
+      throw new TypeError('UCAN capability must have non-empty resource and ability strings');
+    }
+  }
+  if (!Array.isArray(value.proofs)) {
+    throw new TypeError('UCAN proofs must be an array');
+  }
+  for (const proof of value.proofs) {
+    if (typeof proof !== 'string' || proof.length === 0) {
+      throw new TypeError('UCAN proofs must be non-empty strings');
+    }
+  }
+  return value as unknown as UCAN;
+}
+
 /**
  * Verify a UCAN token's signature.
  *
@@ -107,16 +171,21 @@ export async function verifyUCANSignature(
   ucan: UCAN,
   issuerPublicKey: CryptoKey,
 ): Promise<boolean> {
-  const { signature, ...payload } = ucan;
-  const payloadBytes = new TextEncoder().encode(canonicalPayloadString(payload));
-  const signatureBytes = base64ToUint8Array(signature);
+  try {
+    const validated = assertValidUCANShape(ucan);
+    const { signature, ...payload } = validated;
+    const payloadBytes = new TextEncoder().encode(canonicalPayloadString(payload));
+    const signatureBytes = base64ToUint8Array(signature);
 
-  return crypto.subtle.verify(
-    { name: 'ECDSA', hash: { name: 'SHA-384' } },
-    issuerPublicKey,
-    signatureBytes.buffer as ArrayBuffer,
-    payloadBytes
-  );
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: { name: 'SHA-384' } },
+      issuerPublicKey,
+      signatureBytes as Uint8Array<ArrayBuffer>,
+      payloadBytes
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -135,74 +204,113 @@ export async function validateUCANChain(
   maxDepth: number = 10,
   visited: Set<string> = new Set(),
 ): Promise<{ valid: boolean; error?: string }> {
-  if (maxDepth <= 0) {
+  if (!Number.isSafeInteger(maxDepth) || maxDepth <= 0) {
     return { valid: false, error: 'UCAN chain exceeds maximum depth' };
   }
 
-  // Detect circular delegations using the serialized UCAN as fingerprint
-  const fingerprint = serializeUCAN(ucan);
+  let validated: UCAN;
+  try {
+    validated = assertValidUCANShape(ucan);
+  } catch (error) {
+    return {
+      valid: false,
+      error: error instanceof Error ? error.message : 'Malformed UCAN',
+    };
+  }
+
+  // Detect circular delegations along the active path using the canonical serialized UCAN
+  const fingerprint = serializeUCAN(validated);
   if (visited.has(fingerprint)) {
     return { valid: false, error: 'Circular delegation detected in UCAN chain' };
   }
   visited.add(fingerprint);
 
-  // Check expiration
-  if (ucan.expiration !== null && Date.now() / 1000 > ucan.expiration) {
-    return { valid: false, error: 'UCAN has expired' };
-  }
+  try {
+    const nowSeconds = Date.now() / 1000;
 
-  // Check not-before
-  if (ucan.notBefore !== null && Date.now() / 1000 < ucan.notBefore) {
-    return { valid: false, error: 'UCAN is not yet valid' };
-  }
-
-  // Verify signature
-  const issuerKey = await resolvePublicKey(ucan.issuer);
-  if ((await verifyUCANSignature(ucan, issuerKey)) !== true) {
-    return { valid: false, error: 'Invalid UCAN signature' };
-  }
-
-  // If no proofs, the issuer must be the root (document creator)
-  if (ucan.proofs.length === 0) {
-    // Verify issuer is the root authority
-    const rootKeyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', rootPublicKey));
-    const issuerKeyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', issuerKey));
-    if (!arraysEqual(rootKeyBytes, issuerKeyBytes)) {
-      return { valid: false, error: 'Root UCAN must be issued by document creator' };
-    }
-    return { valid: true };
-  }
-
-  // Validate proof chain
-  for (const proofStr of ucan.proofs) {
-    const proof = deserializeUCAN(proofStr);
-
-    // The proof's audience must be this UCAN's issuer
-    if (proof.audience !== ucan.issuer) {
-      return { valid: false, error: 'Proof audience does not match UCAN issuer' };
+    // Check expiration
+    if (validated.expiration !== null && nowSeconds > validated.expiration) {
+      return { valid: false, error: 'UCAN has expired' };
     }
 
-    // Check attenuation: this UCAN's capabilities must be subset of proof's
+    // Check not-before
+    if (validated.notBefore !== null && nowSeconds < validated.notBefore) {
+      return { valid: false, error: 'UCAN is not yet valid' };
+    }
+
+    // Verify signature
+    let issuerKey: CryptoKey;
+    try {
+      issuerKey = await resolvePublicKey(validated.issuer);
+    } catch {
+      return { valid: false, error: 'Unable to resolve UCAN issuer public key' };
+    }
+    if ((await verifyUCANSignature(validated, issuerKey)) !== true) {
+      return { valid: false, error: 'Invalid UCAN signature' };
+    }
+
+    // If no proofs, the issuer must be the root (document creator)
+    if (validated.proofs.length === 0) {
+      let rootKeyBytes: Uint8Array;
+      let issuerKeyBytes: Uint8Array;
+      try {
+        rootKeyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', rootPublicKey));
+        issuerKeyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', issuerKey));
+      } catch {
+        return { valid: false, error: 'Unable to export UCAN root or issuer public key' };
+      }
+      if (!arraysEqual(rootKeyBytes, issuerKeyBytes)) {
+        return { valid: false, error: 'Root UCAN must be issued by document creator' };
+      }
+      return { valid: true };
+    }
+
+    // Validate proof chain and collect union of parent capabilities across valid proofs
+    const parentCapabilities: UCANCapability[] = [];
+    for (const proofStr of validated.proofs) {
+      let proof: UCAN;
+      try {
+        proof = deserializeUCAN(proofStr);
+      } catch (error) {
+        return {
+          valid: false,
+          error: error instanceof Error ? error.message : 'Malformed proof UCAN',
+        };
+      }
+
+      if (proof.audience !== validated.issuer) {
+        return { valid: false, error: 'Proof audience does not match UCAN issuer' };
+      }
+
+      const proofResult = await validateUCANChain(
+        proof,
+        rootPublicKey,
+        resolvePublicKey,
+        maxDepth - 1,
+        visited,
+      );
+      if (proofResult.valid !== true) {
+        return proofResult;
+      }
+      parentCapabilities.push(...proof.capabilities);
+    }
+
     const unauthorized = findUnauthorizedCapability(
-      ucan.capabilities,
-      proof.capabilities,
+      validated.capabilities,
+      parentCapabilities,
     );
     if (unauthorized !== -1) {
-      const cap = ucan.capabilities[unauthorized];
+      const cap = validated.capabilities[unauthorized]!;
       return {
         valid: false,
         error: `Capability ${cap.ability} on ${cap.resource} not authorized by proof`,
       };
     }
 
-    // Recursively validate proof with decremented depth and shared visited set
-    const proofResult = await validateUCANChain(proof, rootPublicKey, resolvePublicKey, maxDepth - 1, visited);
-    if (proofResult.valid !== true) {
-      return proofResult;
-    }
+    return { valid: true };
+  } finally {
+    visited.delete(fingerprint);
   }
-
-  return { valid: true };
 }
 
 /**
@@ -224,7 +332,10 @@ function canonicalPayloadString(payload: UCANPayload): string {
   const ordered: Record<string, unknown> = {
     version: payload.version,
     audience: payload.audience,
-    capabilities: payload.capabilities,
+    capabilities: payload.capabilities.map(({ resource, ability }) => ({
+      resource,
+      ability,
+    })),
     expiration: payload.expiration,
     issuer: payload.issuer,
     nonce: payload.nonce,
@@ -243,7 +354,10 @@ function deterministicStringify(ucan: UCAN): string {
   const ordered: Record<string, unknown> = {
     version: ucan.version,
     audience: ucan.audience,
-    capabilities: ucan.capabilities,
+    capabilities: ucan.capabilities.map(({ resource, ability }) => ({
+      resource,
+      ability,
+    })),
     expiration: ucan.expiration,
     issuer: ucan.issuer,
     nonce: ucan.nonce,
@@ -258,7 +372,8 @@ function deterministicStringify(ucan: UCAN): string {
  * Deserialize a UCAN from a Base64 string.
  */
 export function deserializeUCAN(encoded: string): UCAN {
-  return JSON.parse(new TextDecoder().decode(base64ToUint8Array(encoded)));
+  const parsed = JSON.parse(new TextDecoder().decode(base64ToUint8Array(encoded)));
+  return assertValidUCANShape(parsed);
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {

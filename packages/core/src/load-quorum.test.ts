@@ -1171,3 +1171,18 @@ test('unauthenticated absence markers never count as quorum votes', () => {
     respondingCount: 0,
   });
 });
+
+test('validateLoadQuorumConfig rejects non-safe integer K, Q, and timeout values', () => {
+  expect(() =>
+    validateLoadQuorumConfig({ loadQuorumEnabled: true, loadQuorumK: 1e20 }),
+  ).toThrow(LoadQuorumFailedError);
+  expect(() =>
+    validateLoadQuorumConfig({ loadQuorumEnabled: true, loadQuorumQ: 1e20 }),
+  ).toThrow(LoadQuorumFailedError);
+  expect(() =>
+    validateLoadQuorumConfig({ loadQuorumEnabled: true, loadQuorumK: Number.NaN }),
+  ).toThrow(LoadQuorumFailedError);
+  expect(() =>
+    validateLoadQuorumConfig({ loadQuorumEnabled: true, loadQuorumK: -1 }),
+  ).toThrow(LoadQuorumFailedError);
+});

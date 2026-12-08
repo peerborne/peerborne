@@ -50,6 +50,10 @@ The mirror writes under a Yjs client ID that `document.reserveActor()` binds
 to the document's signer, so its edits pass
 [actor binding](../../concepts/security/#crdt-actors-are-bound-to-change-signers).
 `destroy()` releases that reservation.
+Note that `createYjsEditorBridge` (and `Y.XmlFragment` bindings such as Tiptap)
+target uncoordinated `PeerborneDocument` instances; coordinated `YjsProvider`
+mode currently snapshots JSON-compatible `Y.Map`, `Y.Array`, and `Y.Text` roots
+rather than `Y.XmlFragment`.
 Remote document notifications update the mirror without generating another
 local write. Local updates are queued in order. `flush()` and `destroy()` reject
 on failed document writes. The first failure halts later queued writes, and the

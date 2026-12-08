@@ -20,17 +20,28 @@ async function main() {
   process.env.TCP_LISTEN = '/ip4/127.0.0.1/tcp/9002'
   process.env.ENABLE_IPV6 = '0'
   process.env.READINESS_PORT = '9000'
-  await import('./index.js')
+  const { startRelayServer } = await import('./index.js')
+  const relay = await startRelayServer(undefined, { handleSignals: false })
+  const publicHost = (process.env.RELAY_PUBLIC_HOST ?? 'relay.peerborne.io')
+    .trim()
+    .toLowerCase()
   const gateway = await startRelayGateway({
     port,
     secret,
-    publicHost: 'relay.peerborne.io',
+    publicHost,
     relayPort: 9001,
     readinessPort: 9000,
     limits,
   })
-  process.once('SIGTERM', () => void gateway.close())
-  process.once('SIGINT', () => void gateway.close())
+  const shutdown = () => {
+    void gateway
+      .close()
+      .catch(() => undefined)
+      .then(() => relay.stop())
+      .finally(() => process.exit(0))
+  }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
   console.log('Render gateway listening with bounded demo traffic', {
     port,
     windowBytes: limits.windowBytes,

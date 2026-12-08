@@ -16,16 +16,20 @@ import {
   circuitRelayServerOptions,
   listenAddresses,
   loadConfig,
+  type RelayConfig,
   relayPubsubOptions,
 } from './config.js'
+import { denyLocalNetworkDial } from './dial-policy.js'
 import { guardDiscoveryTopic } from './discovery-topic.js'
 import { loadOrCreateRelayIdentity } from './identity.js'
 import { IntervalGate } from './interval-gate.js'
 import { startReadinessServer } from './readiness.js'
 import { releaseReservationsOnDisconnect } from './reservations.js'
 
-async function main() {
-  const config = loadConfig()
+export async function startRelayServer(
+  config: RelayConfig = loadConfig(),
+  options: { readonly handleSignals?: boolean } = {},
+): Promise<{ readonly peerId: string; stop(): Promise<void> }> {
   const {
     peerDiscoveryTopic,
     topicAllowlist,
@@ -33,6 +37,7 @@ async function main() {
     maxAutoTopicsPerPeer,
     extraTopics,
     maxConnections,
+    allowLocalNetworkDials,
     relayLimits,
   } = config
   const readiness = await startReadinessServer(config.readinessPort)
@@ -51,7 +56,9 @@ async function main() {
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
       connectionGater: {
-        denyDialMultiaddr: async () => false,
+        denyDialMultiaddr: allowLocalNetworkDials
+          ? async () => false
+          : denyLocalNetworkDial,
       },
       connectionManager: {
         maxConnections,
@@ -208,7 +215,7 @@ async function main() {
     })
 
     let stopping = false
-    const shutdown = async () => {
+    const stop = async () => {
       if (stopping) return
       stopping = true
       clearInterval(topicReconciliation)
@@ -216,11 +223,16 @@ async function main() {
       console.log('Shutting down relay server...')
       await libp2p.stop()
       await readiness.close()
-      process.exit(0)
     }
 
-    process.once('SIGTERM', shutdown)
-    process.once('SIGINT', shutdown)
+    if (options.handleSignals !== false) {
+      const shutdown = () => {
+        void stop().finally(() => process.exit(0))
+      }
+      process.once('SIGTERM', shutdown)
+      process.once('SIGINT', shutdown)
+    }
+    return { peerId, stop }
   } catch (error) {
     readiness.markNotReady()
     await readiness.close()
@@ -228,7 +240,7 @@ async function main() {
   }
 }
 
-main().catch(() => {
+startRelayServer().catch(() => {
   // Startup errors can contain environment values and identity paths.
   console.error(
     'Failed to start relay server. Check relay configuration, listener ports, and identity file permissions.',

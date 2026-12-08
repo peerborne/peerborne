@@ -127,9 +127,21 @@ export function usePeerborne<
   >();
 
   useEffect(() => {
+    let cancelled = false;
+    let created:
+      | Peerborne<
+          DocType,
+          ChangesType,
+          ChangeFnType,
+          PrivateKey,
+          PublicKey,
+          DocumentKey
+        >
+      | undefined;
+
     (async () => {
       if (privateKey && publicKey) {
-        const peerborne = new Peerborne(
+        const instance = new Peerborne(
           privateKey,
           publicKey,
           provider,
@@ -140,10 +152,28 @@ export function usePeerborne<
           aclProvider,
           keychainProvider,
         );
-        await peerborne.initialize(config);
-        setPeerborne(peerborne);
+        created = instance;
+        await instance.initialize(config);
+        if (cancelled) {
+          await instance.stop?.().catch(() => {});
+          return;
+        }
+        setPeerborne(instance);
       }
-    })();
+    })().catch((err) => {
+      if (!cancelled) {
+        console.warn('usePeerborne: failed to initialize Peerborne instance', err);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      const toStop = created;
+      created = undefined;
+      if (toStop) {
+        void toStop.stop?.().catch(() => {});
+      }
+    };
   }, [privateKey, publicKey]);
 
   return peerborne;
@@ -218,6 +248,7 @@ export function usePeerborneDocumentState<
       openTasks,
       openTaskModes,
       openTaskResults,
+      closingTasks,
       subscriberCounts,
       activationRetries,
       createdPaths,
@@ -269,6 +300,10 @@ export function usePeerborneDocumentState<
     // A path this node created opens instead: creating it again would found
     // a different document.
     const activate = async (mode: PeerborneDocumentInitialization): OpenTask => {
+      const pendingClose = closingTasks.get(documentPath);
+      if (pendingClose) {
+        await pendingClose.catch(() => {});
+      }
       const docRef = peerborne.doc(documentPath);
       if (!docRef) {
         throw new Error(`Failed to open/find document: ${documentPath}`);
@@ -445,7 +480,17 @@ export function usePeerborneDocumentState<
         retentionTimers.delete(documentPath);
         docRef.unsubscribeDeliveryState(RETAINED_DOCUMENT_SUBSCRIPTION);
         openTasks.delete(documentPath);
-        if (typeof docRef.close === 'function') docRef.close().catch(() => {});
+        if (typeof docRef.close === 'function') {
+          const closing = docRef
+            .close()
+            .catch(() => {})
+            .finally(() => {
+              if (closingTasks.get(documentPath) === closing) {
+                closingTasks.delete(documentPath);
+              }
+            });
+          closingTasks.set(documentPath, closing);
+        }
       };
       // A document this node created stays open while a change is not known
       // to have reached a member, because it may hold the only copy, for at
@@ -492,7 +537,13 @@ export function usePeerborneDocumentState<
     docDataCache[documentCacheKey],
     (fn: ChangeFnType, message?: string) => {
       const docRef = docCache[documentCacheKey];
-      docRef && docRef.change(fn, message);
+      if (!docRef) return;
+      Promise.resolve(docRef.change(fn, message)).catch((error: unknown) => {
+        setActivationFailure({
+          key: activationKey,
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      });
     },
     {
       readers: docReadersCache[documentCacheKey],
@@ -501,23 +552,28 @@ export function usePeerborneDocumentState<
         readerKemPublicKey: Uint8Array,
       ) => {
         const docRef = docCache[documentCacheKey];
+        if (!docRef) throw new Error(`Document ${documentPath} is not open`);
         await docRef.addReader(user, readerKemPublicKey);
       },
       removeReader: async (user: PublicKey) => {
         const docRef = docCache[documentCacheKey];
+        if (!docRef) throw new Error(`Document ${documentPath} is not open`);
         await docRef.removeReader(user);
       },
       writers: docWritersCache[documentCacheKey],
       addWriter: async (user: PublicKey) => {
         const docRef = docCache[documentCacheKey];
+        if (!docRef) throw new Error(`Document ${documentPath} is not open`);
         await docRef.addWriter(user);
       },
       removeWriter: async (user: PublicKey, options?: RemoveWriterOptions) => {
         const docRef = docCache[documentCacheKey];
+        if (!docRef) throw new Error(`Document ${documentPath} is not open`);
         await docRef.removeWriter(user, options);
       },
       setKemKeyPair: async (keyPair: CryptoKeyPair | undefined) => {
         const docRef = docCache[documentCacheKey];
+        if (!docRef) throw new Error(`Document ${documentPath} is not open`);
         await docRef.setKemKeyPair(keyPair);
       },
     },

@@ -85,6 +85,7 @@ jobs:
       - run: yarn exec playwright install chromium firefox webkit --with-deps
       - run: yarn --cwd relay-server install --immutable
       - run: yarn --cwd relay-server build
+      - run: yarn --cwd relay-server test
       - name: Pack and inspect release artifacts
         run: yarn release:prepare "$RUNNER_TEMP/peerborne-release"
       - name: Validate clean external consumer

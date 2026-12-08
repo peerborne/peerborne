@@ -41,8 +41,11 @@ export class BloomFilterCRDT {
    */
   add(term: string): void {
     const [h1, h2] = this._baseHashes(term);
+    const mod = BigInt(this._sizeInBits);
+    const b1 = BigInt(h1);
+    const b2 = BigInt(h2);
     for (let i = 0; i < this._numHashFunctions; i++) {
-      const bitIndex = Math.abs((h1 + i * h2) % this._sizeInBits);
+      const bitIndex = Number((b1 + BigInt(i) * b2) % mod);
       this._setBit(bitIndex);
     }
   }
@@ -53,8 +56,11 @@ export class BloomFilterCRDT {
    */
   has(term: string): boolean {
     const [h1, h2] = this._baseHashes(term);
+    const mod = BigInt(this._sizeInBits);
+    const b1 = BigInt(h1);
+    const b2 = BigInt(h2);
     for (let i = 0; i < this._numHashFunctions; i++) {
-      const bitIndex = Math.abs((h1 + i * h2) % this._sizeInBits);
+      const bitIndex = Number((b1 + BigInt(i) * b2) % mod);
       if (!this._getBit(bitIndex)) {
         return false;
       }
@@ -96,6 +102,10 @@ export class BloomFilterCRDT {
     }
     const filter = new BloomFilterCRDT(sizeInBits, numHashFunctions);
     filter._bits = new Uint8Array(data);
+    const trailingBits = sizeInBits % 8;
+    if (trailingBits !== 0 && filter._bits.length > 0) {
+      filter._bits[filter._bits.length - 1] &= (1 << trailingBits) - 1;
+    }
     return filter;
   }
 

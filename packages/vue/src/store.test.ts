@@ -86,3 +86,18 @@ test('Vue composables follow a store prop and release the previous store', async
   expect(second.openCount).toBe(1);
   expect(second.closeCount).toBe(1);
 });
+
+test('usePeerborneStore connects inside a standalone effectScope outside components', async () => {
+  const { effectScope } = await import('vue');
+  const source = new TestDocument();
+  const store = createDocumentStore(() => source);
+  const scope = effectScope();
+  const state = scope.run(() => usePeerborneStore(store))!;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(source.openCount).toBe(1);
+  expect(state.value.status).toBe('ready');
+  expect(state.value.data).toEqual({ title: 'Initial' });
+  scope.stop();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(source.closeCount).toBe(1);
+});

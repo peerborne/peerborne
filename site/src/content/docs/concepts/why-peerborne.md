@@ -30,26 +30,31 @@ intentionally transmit unencrypted document content.
 
 ### Composable, not monolithic
 
-Peerborne is not a single package. It is six libraries you compose:
+Peerborne is not a single package. It is eleven libraries you compose:
 
 | Package | Role |
 |---|---|
 | `@peerborne/core` | Core: encryption, signing, ACL, storage, networking |
-| `@peerborne/yjs` | Yjs CRDT adapter |
 | `@peerborne/automerge` | Automerge CRDT adapter |
+| `@peerborne/yjs` | Yjs CRDT adapter |
+| `@peerborne/loro` | Loro CRDT adapter |
+| `@peerborne/store` | Framework-agnostic document store |
 | `@peerborne/react` | React hooks and bindings |
 | `@peerborne/redux` | Redux state management bindings |
+| `@peerborne/vue` | Vue composable bindings |
+| `@peerborne/svelte` | Svelte store bindings |
+| `@peerborne/tanstack-db` | TanStack DB collection projection |
 | `@peerborne/index` | Client-side search indexing |
 
 Use only what you need. Compose the adapters, bindings, and indexing layers that fit your application.
 
 ### CRDT adapters, not a CRDT library
 
-Peerborne does not implement its own CRDT. It adapts existing, well-tested CRDT libraries — Yjs and Automerge — wrapping them with encryption, signing, access control, and peer-to-peer transport. You get the battle-tested merge semantics of Yjs or Automerge combined with Peerborne's security and networking model.
+Peerborne does not implement its own CRDT. It adapts existing, well-tested CRDT libraries — Automerge, Yjs, and Loro — wrapping them with encryption, signing, access control, and peer-to-peer transport. You get the battle-tested merge semantics of those CRDTs combined with Peerborne's security and networking model.
 
 ### Open source from end to end
 
-All six packages are source workspaces in a single repository. You build from source, run the examples locally, and inspect every layer. There is no closed-source coordination service or proprietary sync server.
+All eleven packages are source workspaces in a single repository. You build from source, run the examples locally, and inspect every layer. There is no closed-source coordination service or proprietary sync server.
 
 ## When to use Peerborne
 

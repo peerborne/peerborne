@@ -253,4 +253,33 @@ describe('peerborne-redux async thunks', () => {
     expect(mockDocRef.change).toHaveBeenCalledWith(changeFn, 'a message');
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'PEERBORNE_CHANGE_DOCUMENT' }));
   });
+
+  test('changeDocumentAsync awaits immutable document replacement and does not dispatch on rejection', async () => {
+    const docRef: any = {
+      document: { text: 'before' },
+      change: jest.fn(async () => {
+        await Promise.resolve();
+        docRef.document = { text: 'after' };
+      }),
+    };
+    getState.mockReturnValue({
+      node: mockNode,
+      documents: { '/doc': { documentRef: docRef, document: docRef.document } },
+      peers: [],
+    });
+    await actions.changeDocumentAsync('/doc', () => {})(dispatch, getState);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'PEERBORNE_CHANGE_DOCUMENT',
+        document: { text: 'after' },
+      }),
+    );
+
+    dispatch.mockClear();
+    docRef.change.mockRejectedValueOnce(new Error('write denied'));
+    await expect(
+      actions.changeDocumentAsync('/doc', () => {})(dispatch, getState),
+    ).rejects.toThrow('write denied');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });

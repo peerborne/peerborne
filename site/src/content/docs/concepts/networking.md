@@ -68,8 +68,9 @@ connect to services on its host or network:
   sockets, and DNS names that cannot be public, such as `localhost`,
   `*.local`, `*.internal` and single-label names. A public DNS name that
   resolves to a private address is not detected.
-- `defaultConfig` keeps libp2p's browser connection gater, which refuses
-  private and loopback addresses and insecure `/ws` WebSockets.
+- `defaultConfig` installs `denyBrowserLocalNetworkDial` alongside libp2p's
+  browser connection gater, refusing loopback, private, link-local, and other
+  non-public addresses by default unless `allowLocalNetworkDials: true` is set.
 - The background upgrade of a relayed connection dials only public addresses.
 
 A node that dials the loopback listener above, a LAN peer, a Docker network
@@ -112,7 +113,7 @@ GossipSub is **best-effort**:
 - Messages are relayed through the mesh, not stored
 - Peers that join late may miss announcements
 - There is no message persistence, acknowledgment, or guaranteed delivery
-- Initial load and catch-up use point-to-point bitswap / HTTP fetch, not GossipSub
+- Initial load and catch-up use point-to-point libp2p streams and Bitswap, not GossipSub
 
 ### Receive capacity
 

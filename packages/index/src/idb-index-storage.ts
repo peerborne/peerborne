@@ -127,6 +127,21 @@ export class IDBIndexStorage implements IndexStorage {
   private _initializationTail: Promise<void> = Promise.resolve();
   private _physicalIndexes: Map<string, IndexKeyDefinition[]> = new Map();
   private _fields: Map<string, IndexFieldDefinition[]> = new Map();
+  private _activeOps: Set<Promise<unknown>> = new Set();
+
+  private _trackOp<T>(operation: () => Promise<T>): Promise<T> {
+    const promise = operation();
+    this._activeOps.add(promise);
+    promise.then(
+      () => {
+        this._activeOps.delete(promise);
+      },
+      () => {
+        this._activeOps.delete(promise);
+      },
+    );
+    return promise;
+  }
 
   constructor(dbName: string = 'peerborne-index') {
     this._dbName = dbName;
@@ -154,6 +169,9 @@ export class IDBIndexStorage implements IndexStorage {
     identity: StorageSchemaIdentity,
   ): Promise<void> {
     const requestedPhysical = physicalIndexes;
+    if (this._activeOps.size > 0) {
+      await Promise.allSettled([...this._activeOps]);
+    }
     if (this._db) {
       this._db.close();
       this._db = null;
@@ -231,88 +249,98 @@ export class IDBIndexStorage implements IndexStorage {
 
   async put(indexName: string, documentPath: string, fields: Record<string, unknown>): Promise<void> {
     await this._initializationTail;
-    const db = this._getDB();
-    const copy = structuredClone(fields);
-    await db.put(indexName, {
-      documentPath,
-      fields: copy,
-      physical: this._physicalKeys(indexName, documentPath, copy),
+    return this._trackOp(async () => {
+      const db = this._getDB();
+      const copy = structuredClone(fields);
+      await db.put(indexName, {
+        documentPath,
+        fields: copy,
+        physical: this._physicalKeys(indexName, documentPath, copy),
+      });
     });
   }
 
   async delete(indexName: string, documentPath: string): Promise<void> {
     await this._initializationTail;
-    const db = this._getDB();
-    await db.delete(indexName, documentPath);
+    return this._trackOp(async () => {
+      const db = this._getDB();
+      await db.delete(indexName, documentPath);
+    });
   }
 
   async execute(request: StorageQueryRequest): Promise<StorageQueryResult> {
     await this._initializationTail;
-    const db = this._getDB();
-    if (!db.objectStoreNames.contains(request.definition.name)) {
-      return finalizeQueryCandidates(request, [], 0, false);
-    }
-    const tx = db.transaction(request.definition.name, 'readonly');
-    const store = tx.objectStore(request.definition.name);
-    const candidates: IndexEntry[] = [];
-    let rowsVisited = 0;
-    if (request.plan.kind === 'full') {
-      let cursor = await store.openCursor();
-      while (cursor) {
-        rowsVisited++;
-        const record = cursor.value;
-        if (isStoredRecord(record)) {
-          candidates.push({ documentPath: record.documentPath, fields: record.fields });
-        }
-        cursor = await cursor.continue();
+    return this._trackOp(async () => {
+      const db = this._getDB();
+      if (!db.objectStoreNames.contains(request.definition.name)) {
+        return finalizeQueryCandidates(request, [], 0, false);
       }
-    } else {
-      const plans = request.plan.kind === 'union' ? request.plan.plans : [request.plan];
-      for (const plan of plans) {
-        const name = physicalIndexName(plan.indexName);
-        if (!store.indexNames.contains(name)) continue;
-        const index = store.index(name);
-        for (const lookup of plan.lookups) {
-          const encoded = encodeLookup(plan, lookup, request.definition);
-          let cursor = await index.openCursor(IDBKeyRange.lowerBound(encoded.start));
-          while (cursor) {
-            rowsVisited++;
-            const key = (cursor.key as IDBValidKey[]).slice(0, plan.fields.length);
-            const decision = matchIndexLookup(key, encoded, compareEncoded);
-            if (decision === 'past') break;
-            if (decision === 'match') {
-              const record = cursor.value;
-              if (isStoredRecord(record)) {
-                candidates.push({ documentPath: record.documentPath, fields: record.fields });
+      const tx = db.transaction(request.definition.name, 'readonly');
+      const store = tx.objectStore(request.definition.name);
+      const candidates: IndexEntry[] = [];
+      let rowsVisited = 0;
+      if (request.plan.kind === 'full') {
+        let cursor = await store.openCursor();
+        while (cursor) {
+          rowsVisited++;
+          const record = cursor.value;
+          if (isStoredRecord(record)) {
+            candidates.push({ documentPath: record.documentPath, fields: record.fields });
+          }
+          cursor = await cursor.continue();
+        }
+      } else {
+        const plans = request.plan.kind === 'union' ? request.plan.plans : [request.plan];
+        for (const plan of plans) {
+          const name = physicalIndexName(plan.indexName);
+          if (!store.indexNames.contains(name)) continue;
+          const index = store.index(name);
+          for (const lookup of plan.lookups) {
+            const encoded = encodeLookup(plan, lookup, request.definition);
+            let cursor = await index.openCursor(IDBKeyRange.lowerBound(encoded.start));
+            while (cursor) {
+              rowsVisited++;
+              const key = (cursor.key as IDBValidKey[]).slice(0, plan.fields.length);
+              const decision = matchIndexLookup(key, encoded, compareEncoded);
+              if (decision === 'past') break;
+              if (decision === 'match') {
+                const record = cursor.value;
+                if (isStoredRecord(record)) {
+                  candidates.push({ documentPath: record.documentPath, fields: record.fields });
+                }
               }
+              cursor = await cursor.continue();
             }
-            cursor = await cursor.continue();
           }
         }
       }
-    }
-    await tx.done;
-    const indexOrderPreserved = request.plan.kind === 'physical' &&
-      request.plan.sortCovered && request.plan.lookups.length === 1;
-    return finalizeQueryCandidates(request, candidates, rowsVisited, indexOrderPreserved);
+      await tx.done;
+      const indexOrderPreserved = request.plan.kind === 'physical' &&
+        request.plan.sortCovered && request.plan.lookups.length === 1;
+      return finalizeQueryCandidates(request, candidates, rowsVisited, indexOrderPreserved);
+    });
   }
 
   async get(indexName: string, documentPath: string): Promise<Record<string, unknown> | undefined> {
     await this._initializationTail;
-    const db = this._getDB();
+    return this._trackOp(async () => {
+      const db = this._getDB();
 
-    if (!db.objectStoreNames.contains(indexName)) return undefined;
+      if (!db.objectStoreNames.contains(indexName)) return undefined;
 
-    const record = await db.get(indexName, documentPath) as { documentPath: string; fields: Record<string, unknown> } | undefined;
-    return record ? { ...record.fields } : undefined;
+      const record = await db.get(indexName, documentPath) as { documentPath: string; fields: Record<string, unknown> } | undefined;
+      return record ? { ...record.fields } : undefined;
+    });
   }
 
   async clear(indexName: string): Promise<void> {
     await this._initializationTail;
-    const db = this._getDB();
-    if (db.objectStoreNames.contains(indexName)) {
-      await db.clear(indexName);
-    }
+    return this._trackOp(async () => {
+      const db = this._getDB();
+      if (db.objectStoreNames.contains(indexName)) {
+        await db.clear(indexName);
+      }
+    });
   }
 
   async close(): Promise<void> {

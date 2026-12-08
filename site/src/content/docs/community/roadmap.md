@@ -22,11 +22,12 @@ What needs to happen:
 
 **Status: Initial online path verified.** A signed, expiring invitation onboards
 one distinct collaborator through Circuit Relay and is exercised by a
-two-browser CI job. Offers, retry state, KEM state, and BeeKEM state remain
-in-memory, and larger groups are not supported.
+two-browser CI job. Signed local checkpoints persist BeeKEM ratchet and leaf
+bindings across same-replica restarts, while invitation offers and retry state
+remain in-memory and larger groups (>2 members) are not yet supported.
 
 What needs to happen:
-- Durable BeeKEM state (survives restart)
+- Automatic recovery for a surviving peer that misses a `PathUpdateV2`
 - PathUpdate revocation tested with live peers
 - Offline/delayed acceptance and durable replay protection
 - Add-side BeeKEM updates for more than founder plus one collaborator

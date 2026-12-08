@@ -184,6 +184,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
   let retired = false;
   let started = false;
   let connected = 0;
+  let generation = 0;
   let pendingClose: { timer?: ReturnType<typeof setTimeout> } | undefined;
   let tail = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -282,13 +283,35 @@ export function createDocumentStore<Doc, Change, PublicKey>(
   }
 
   function activate(): Promise<void> {
+    const gen = generation;
     const opening = () => {
       if (snapshot.status !== 'opening')
         publish({ ...initial, status: 'opening' });
     };
-    if (!opened) opening();
+    if (!opened || (retired && manageLifecycle)) opening();
     return enqueue(async () => {
-      if (opened) return;
+      if (gen !== generation) return;
+      if (opened && !(retired && manageLifecycle)) return;
+      if (retired && manageLifecycle) {
+        const prev = document;
+        document = undefined;
+        opened = false;
+        retired = false;
+        if (prev) {
+          try {
+            prev.unsubscribe(id);
+            prev.unsubscribeDeliveryState(id);
+          } catch {
+            // best-effort cleanup of retired handle
+          }
+          try {
+            await prev.close();
+          } catch {
+            // best-effort cleanup of retired handle
+          }
+        }
+        if (gen !== generation) return;
+      }
       opening();
       let latest: { readers: PublicKey[]; writers: PublicKey[] } | undefined;
       try {
@@ -297,6 +320,13 @@ export function createDocumentStore<Doc, Change, PublicKey>(
           document = 'then' in created ? await created : created;
         }
         const current = document;
+        if (gen !== generation) {
+          if (manageLifecycle) {
+            document = undefined;
+            await current.close().catch(() => {});
+          }
+          return;
+        }
         if (current.retired === true) {
           opened = true;
           retire(new Error('Document handle was retired'));
@@ -330,10 +360,28 @@ export function createDocumentStore<Doc, Change, PublicKey>(
           }
         });
         if (manageLifecycle) await current.open();
+        if (gen !== generation) {
+          current.unsubscribe(id);
+          current.unsubscribeDeliveryState(id);
+          if (manageLifecycle) {
+            document = undefined;
+            await current.close().catch(() => {});
+          }
+          return;
+        }
         const [readers, writers] = await Promise.all([
           current.getReaders(),
           current.getWriters(),
         ]);
+        if (gen !== generation) {
+          current.unsubscribe(id);
+          current.unsubscribeDeliveryState(id);
+          if (manageLifecycle) {
+            document = undefined;
+            await current.close().catch(() => {});
+          }
+          return;
+        }
         opened = true;
         ready(
           current.document,
@@ -373,6 +421,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
       return activate();
     },
     stop() {
+      generation++;
       started = false;
       cancelClose();
       return enqueue(deactivate);
@@ -380,7 +429,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
     connect() {
       connected++;
       cancelClose();
-      if (connected === 1) void activate().catch(() => {});
+      if (!opened && snapshot.status !== 'opening') void activate().catch(() => {});
       let released = false;
       return () => {
         if (released) return;

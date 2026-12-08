@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { existsSync, readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import {
   defaultBootstrapConfig,
@@ -16,6 +17,76 @@ import {
   YjsProvider,
 } from '../src/index.js';
 
+const USAGE = `Usage: peerborne-yjs-d [options]
+
+Options:
+  --bootstrap <multiaddr>  Bootstrap peer multiaddr (repeatable; env: PEERBORNE_BOOTSTRAP)
+  --listen <multiaddr>     Additional listen multiaddr (repeatable; env: PEERBORNE_LISTEN)
+  --allow-local            Allow local/private network dials and mDNS (env: PEERBORNE_ALLOW_LOCAL=1)
+  -v, --version            Print package version and exit
+  -h, --help               Show this help message and exit
+`;
+
+function readPackageVersion(): string {
+  for (const relative of ['../../package.json', '../../../package.json']) {
+    const url = new URL(relative, import.meta.url);
+    if (existsSync(url)) {
+      const pkg = JSON.parse(readFileSync(url, 'utf8')) as { version?: string };
+      if (typeof pkg.version === 'string') return pkg.version;
+    }
+  }
+  return '0.0.0';
+}
+
+function splitEnvList(value: string | undefined): string[] {
+  if (!value) return [];
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function parseCliArgs(argv: readonly string[]): {
+  bootstrapPeers: string[];
+  listenAddrs: string[];
+  allowLocalNetworkDials: boolean;
+} {
+  const bootstrapPeers = splitEnvList(process.env.PEERBORNE_BOOTSTRAP);
+  const listenAddrs = splitEnvList(process.env.PEERBORNE_LISTEN);
+  let allowLocalNetworkDials = process.env.PEERBORNE_ALLOW_LOCAL === '1';
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write(USAGE);
+      process.exit(0);
+    }
+    if (arg === '--version' || arg === '-v') {
+      process.stdout.write(`${readPackageVersion()}\n`);
+      process.exit(0);
+    }
+    if (arg === '--allow-local') {
+      allowLocalNetworkDials = true;
+      continue;
+    }
+    if (arg === '--bootstrap' || arg === '--listen') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) {
+        process.stderr.write(`Missing value for ${arg}\n\n${USAGE}`);
+        process.exit(1);
+      }
+      if (arg === '--bootstrap') bootstrapPeers.push(value);
+      else listenAddrs.push(value);
+      continue;
+    }
+    process.stderr.write(`Unknown option: ${arg}\n\n${USAGE}`);
+    process.exit(1);
+  }
+
+  return { bootstrapPeers, listenAddrs, allowLocalNetworkDials };
+}
+
+const options = parseCliArgs(process.argv.slice(2));
 const crypto = webcrypto as Crypto;
 
 console.log('Creating a new swarm node...');
@@ -34,6 +105,18 @@ void crypto.subtle
     ['sign', 'verify'],
   )
   .then(async (keypair) => {
+    const config = defaultNodeConfig(
+      defaultBootstrapConfig(options.bootstrapPeers),
+      undefined,
+      { allowLocalNetworkDials: options.allowLocalNetworkDials },
+    );
+    if (options.listenAddrs.length > 0) {
+      const libp2p = (config.helia as { libp2p?: { addresses?: { listen?: string[] } } })
+        ?.libp2p;
+      if (libp2p?.addresses?.listen) {
+        libp2p.addresses.listen.push(...options.listenAddrs);
+      }
+    }
     const peerborneNode = new PeerborneNode(
       keypair.privateKey,
       keypair.publicKey,
@@ -44,8 +127,18 @@ void crypto.subtle
       auth,
       acl,
       keychain,
-      defaultNodeConfig(defaultBootstrapConfig([])),
+      config,
     );
+    const shutdown = () => {
+      void peerborneNode
+        .stop()
+        .catch(() => {})
+        .finally(() => {
+          process.exit(0);
+        });
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
     console.log('Starting node...');
     await peerborneNode.start();
     console.log('Node started.');

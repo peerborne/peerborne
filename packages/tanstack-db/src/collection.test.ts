@@ -227,4 +227,22 @@ describe('experimental TanStack DB collection', () => {
     await f.cleanup();
     expect(f.handlers.size).toBe(0);
   });
+
+  test('clones Proxy-backed rows when structuredClone throws DataCloneError', async () => {
+    const f = fixture();
+    const proxyCollection = createCollection(
+      peerborneCollectionOptions({
+        id: 'proxy-items',
+        store: f.store,
+        getKey: (row: { id: string; title: string }) => row.id,
+        select: (doc: { items: Record<string, { id: string; title: string }> }) =>
+          Object.values(doc.items).map((row) => new Proxy(row, {})),
+        mutate: () => () => {},
+      }),
+    );
+    await proxyCollection.preload();
+    expect(proxyCollection.get('a')).toMatchObject({ id: 'a', title: 'Initial' });
+    await proxyCollection.cleanup();
+    await f.cleanup();
+  });
 });

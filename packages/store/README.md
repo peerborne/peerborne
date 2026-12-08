@@ -1,8 +1,8 @@
 # `@peerborne/store`
 
-Framework-independent document subscriptions and lifecycle management. This
-alpha source workspace is not published to npm. Its runtime has no dependencies
-and imports no browser APIs, React, networking, or cryptography.
+Version 0.1.0 is alpha software, not production-ready. Packages ship one ESM build, with native CommonJS `require()` interoperability on Node.js 26.13.1 or newer.
+
+Framework-independent document subscriptions and lifecycle management. Its runtime has no dependencies and imports no browser APIs, React, networking, or cryptography.
 
 ```js
 import { createDocumentStore } from '@peerborne/store';

@@ -25,9 +25,11 @@ if (!scripts.some((script) => script.includes(expected))) {
     'Deployment scripts do not contain the configured public relay',
   );
 }
-const host = /^\/dns4\/([^/]+)\/tcp\/443\/wss\//u.exec(expected)?.[1];
+const host = /^\/dns4\/([^/]+)\/tcp\/443\/wss\//u
+  .exec(expected)?.[1]
+  ?.toLowerCase();
 const headers = await readFile(new URL('_headers', folder), 'utf8');
-if (!host || !headers.includes('wss://' + host)) {
+if (!host || !headers.toLowerCase().includes('wss://' + host)) {
   throw new Error('Deployment CSP does not permit the configured public relay');
 }
 console.log(

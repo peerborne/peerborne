@@ -107,9 +107,13 @@ to open. A document reopens locally only from a checkpoint the application
 saved.
 
 **Current status**: Local block storage works in single-session tests. The
-[password-manager example](../../cookbook/password-manager/) and Peerborne
-Note save encrypted, self-signed document checkpoints, and their CI suites
-reopen documents after a full Chromium relaunch with the same profile. This
+[password-manager example](../../cookbook/password-manager/), Peerborne Note,
+and Wiki Swarm save encrypted, self-signed document checkpoints (with Peerborne
+Note and Wiki Swarm also using Web Locks to guard against conflicting multi-tab
+IndexedDB writes), and the Note and password-manager CI suites reopen documents
+after a full Chromium relaunch with the same profile. Circuit Relay v2
+reservations are released when a peer disconnects and are not held across
+browser downtime. This
 application-managed path restores keys, CRDT state, and membership before
 opening locally. Retaining blocks alone does not restore those things; other
 applications must test their own checkpoint path, and peer-assisted recovery

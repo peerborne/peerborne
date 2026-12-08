@@ -428,7 +428,11 @@ export class AutomergeProvider<T = any>
     let preparing = false;
     let operationIndex: AutomergeOperationIndex | undefined;
     let unindexable = false;
-    const stage = (apply: (base: Doc<T>) => [Doc<T>, BinaryChange[]], options?: DocumentPreparationOptions) => {
+    const stage = (
+      apply: (base: Doc<T>) => [Doc<T>, BinaryChange[]],
+      options?: DocumentPreparationOptions,
+      isSnapshot = false,
+    ) => {
       if (closed || active || preparing)
         throw new Error('Document session is closed or busy');
       preparing = true;
@@ -443,16 +447,27 @@ export class AutomergeProvider<T = any>
           [next, delta] = apply(owned);
           if (closed)
             throw new Error('Document session closed during preparation');
-          if (getMissingDeps(next, []).length !== 0)
-            throw new DocumentCausalDependencyError();
-          const staged = next;
           const changes = delta.map(
             (bytes) => new Uint8Array(bytes) as BinaryChange,
           );
+          if (
+            getMissingDeps(next, []).length !== 0 ||
+            (!isSnapshot && !this.hasIntegrated(next, changes))
+          )
+            throw new DocumentCausalDependencyError();
+          const staged = next;
           let paths: DocumentWritePaths | undefined;
           let nextIndex: AutomergeOperationIndex | undefined;
           let acceptInspection: (() => void) | undefined;
-          if (options?.inspectOperations === true) {
+          if (isSnapshot) {
+            if (operationIndex) {
+              try {
+                nextIndex = AutomergeOperationIndex.from(staged);
+              } catch {
+                nextIndex = undefined;
+              }
+            }
+          } else if (options?.inspectOperations === true) {
             operationIndex ??= AutomergeOperationIndex.from(base);
             const inspected = operationIndex.inspect(base, changes);
             paths = inspected.paths;
@@ -523,16 +538,20 @@ export class AutomergeProvider<T = any>
       }
     };
     const prepareSnapshot = (snapshot: BinaryChange[]) =>
-      stage((base) => {
-        if (!Array.isArray(snapshot) || snapshot.length !== 1)
-          throw new TypeError(
-            'Document checkpoint must contain exactly one Automerge save',
+      stage(
+        (base) => {
+          if (!Array.isArray(snapshot) || snapshot.length !== 1)
+            throw new TypeError(
+              'Document checkpoint must contain exactly one Automerge save',
+            );
+          const owned = snapshot.map(
+            (bytes) => new Uint8Array(bytes) as BinaryChange,
           );
-        const owned = snapshot.map(
-          (bytes) => new Uint8Array(bytes) as BinaryChange,
-        );
-        return [this.applySnapshot(base, owned), owned];
-      });
+          return [this.applySnapshot(base, owned), owned];
+        },
+        undefined,
+        true,
+      );
     return {
       get document() {
         return document;
@@ -704,6 +723,15 @@ export class AutomergeProvider<T = any>
     return changes;
   }
   applySnapshot(document: Doc<T>, snapshot: BinaryChange[]): Doc<T> {
+    if (
+      !Array.isArray(snapshot) ||
+      snapshot.length !== 1 ||
+      !(snapshot[0] instanceof Uint8Array)
+    ) {
+      throw new TypeError(
+        'Automerge snapshot must contain exactly one Uint8Array save',
+      );
+    }
     // snapshot is [save(doc)] -- a single-element array containing a save buffer.
     // Load it under the document's actor and merge the two to preserve any
     // concurrent changes not included in the snapshot. An empty document
@@ -713,34 +741,45 @@ export class AutomergeProvider<T = any>
     const loaded = load<T>(snapshot[0] as unknown as Uint8Array, {
       actor: getActorId(document),
     });
-    const declared = automergeStateActors(snapshot);
-    const actual = loadedDocumentActors(loaded);
-    if (
-      declared.size !== actual.size ||
-      [...actual].some((actor) => !declared.has(actor))
-    ) {
-      free(loaded);
-      throw new CRDTActorBindingError(
-        'Automerge snapshot changes do not match its actor table',
-      );
+    let keepLoaded = false;
+    try {
+      const declared = automergeStateActors(snapshot);
+      const actual = loadedDocumentActors(loaded);
+      if (
+        declared.size !== actual.size ||
+        [...actual].some((actor) => !declared.has(actor))
+      ) {
+        throw new CRDTActorBindingError(
+          'Automerge snapshot changes do not match its actor table',
+        );
+      }
+      // A save ends with the changes its document queued for missing
+      // dependencies, and load() queues them again without the actor table
+      // listing their actors. merge() takes only the history of its second
+      // document, so a loaded document with a queue only ever merges into the
+      // document.
+      if (getMissingDeps(loaded, []).length !== 0) return merge(document, loaded);
+      const queued = getMissingDeps(document, []).length !== 0;
+      if (!queued && getHeads(document).length === 0) {
+        keepLoaded = true;
+        return loaded;
+      }
+      // merge() applies the operations of the changes only its second document
+      // holds, so merge the document with fewer operations into the other,
+      // unless the document holds a queue or merge() refuses it as an outdated
+      // document or a view.
+      if (
+        !queued &&
+        isWritable(document) &&
+        stats(document).numOps <= stats(loaded).numOps
+      ) {
+        keepLoaded = true;
+        return merge(loaded, document);
+      }
+      return merge(document, loaded);
+    } finally {
+      if (!keepLoaded) free(loaded);
     }
-    // A save ends with the changes its document queued for missing
-    // dependencies, and load() queues them again without the actor table
-    // listing their actors. merge() takes only the history of its second
-    // document, so a loaded document with a queue only ever merges into the
-    // document.
-    if (getMissingDeps(loaded, []).length !== 0) return merge(document, loaded);
-    const queued = getMissingDeps(document, []).length !== 0;
-    if (!queued && getHeads(document).length === 0) return loaded;
-    // merge() applies the operations of the changes only its second document
-    // holds, so merge the document with fewer operations into the other,
-    // unless the document holds a queue or merge() refuses it as an outdated
-    // document or a view.
-    return !queued &&
-      isWritable(document) &&
-      stats(document).numOps <= stats(loaded).numOps
-      ? merge(loaded, document)
-      : merge(document, loaded);
   }
   hasPendingChanges(document: Doc<T>): boolean {
     return getMissingDeps(document, []).length > 0;
@@ -1700,28 +1739,41 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
     assertAutomergeACLResourceLimits(base, 'merge ACL changes');
     const accounting = this._prepareChangeAccounting(stableChanges);
     const before = automergeACLMergeState(base);
-    const [doc] = applyChanges(clone(base), stableChanges);
-    const members = this._validateUsersHistory(doc, 'merge ACL changes');
-    this._assertValidIncomingUsersOperations(
-      doc,
-      stableChanges,
-      'merge ACL changes',
-    );
-    assertAutomergeACLResourceLimits(doc, 'merge ACL changes');
-    this._assertPendingChangesFit(doc, stableChanges, 'merge ACL changes');
-    if (this._revision !== baseRevision || this._acl !== base) {
-      throw new Error('ACL changed while remote changes were being merged');
+    const cloned = clone(base);
+    let doc: AutomergeACLDoc | undefined;
+    let adopted = false;
+    try {
+      [doc] = applyChanges(cloned, stableChanges);
+      const members = this._validateUsersHistory(doc, 'merge ACL changes');
+      this._assertValidIncomingUsersOperations(
+        doc,
+        stableChanges,
+        'merge ACL changes',
+      );
+      assertAutomergeACLResourceLimits(doc, 'merge ACL changes');
+      this._assertPendingChangesFit(doc, stableChanges, 'merge ACL changes');
+      if (this._revision !== baseRevision || this._acl !== base) {
+        throw new Error('ACL changed while remote changes were being merged');
+      }
+      const missing = getMissingDeps(doc, []);
+      if (missing.length > 0) {
+        throw new ACLMergeDependencyError(() => hasHeads(this._acl, missing));
+      }
+      if (!hasHeads(doc, stableChanges.map(automergeChangeHash))) {
+        throw new Error(
+          'Cannot merge ACL changes: Automerge ACL update has an unapplied actor sequence gap',
+        );
+      }
+      if (accounting.length === 0) return false;
+      this._acl = doc;
+      adopted = true;
+      this._members = members;
+      this._commitChangeAccounting(accounting);
+      this._revision++;
+      return automergeACLMergeState(doc) !== before;
+    } finally {
+      if (!adopted) free(doc ?? cloned);
     }
-    const missing = getMissingDeps(doc, []);
-    if (missing.length > 0) {
-      throw new ACLMergeDependencyError(() => hasHeads(this._acl, missing));
-    }
-    if (accounting.length === 0) return false;
-    this._acl = doc;
-    this._members = members;
-    this._commitChangeAccounting(accounting);
-    this._revision++;
-    return automergeACLMergeState(doc) !== before;
   }
   // AutomergeACL uses binary access control (user is either in the list or not).
   // The ACL interface passes a capability, but it is ignored here;
@@ -2561,8 +2613,13 @@ function serializeBinaryChanges(changes: BinaryChange[]): string[] {
   return changes.map((c: Uint8Array) => Base64.fromUint8Array(c));
 }
 
-function deserializeBinaryChanges(changes: string[]): BinaryChange[] {
-  return changes.map((c: string) => Base64.toUint8Array(c)) as BinaryChange[];
+function deserializeBinaryChanges(changes: unknown[]): BinaryChange[] {
+  return changes.map((c) => {
+    if (typeof c !== 'string') {
+      throw new Error('Invalid serialized changes: expected string[]');
+    }
+    return Base64.toUint8Array(c);
+  }) as BinaryChange[];
 }
 
 export class AutomergeJSONSerializer extends JSONSerializer<BinaryChange[]> {
@@ -2763,13 +2820,24 @@ export class AutomergeJSONSerializer extends JSONSerializer<BinaryChange[]> {
         );
       }
       snapshot = { ...(raw.snapshot as Record<string, unknown>) };
-      // Decode base64-encoded BinaryChange[] back to Uint8Array[].
-      if (Array.isArray(snapshot.state)) {
-        snapshot.state = snapshot.state.map((c: string) =>
-          Base64.toUint8Array(c),
-        );
+      if (snapshot.state !== undefined) {
+        if (!Array.isArray(snapshot.state)) {
+          throw new Error(
+            `Invalid sync message: 'snapshot.state' must be an array when present (got ${describeValue(
+              snapshot.state,
+            )})`,
+          );
+        }
+        snapshot.state = deserializeBinaryChanges(snapshot.state);
       }
-      if (typeof snapshot.signature === 'string') {
+      if (snapshot.signature !== undefined) {
+        if (typeof snapshot.signature !== 'string') {
+          throw new Error(
+            `Invalid sync message: 'snapshot.signature' must be a string when present (got ${describeValue(
+              snapshot.signature,
+            )})`,
+          );
+        }
         snapshot.signature = Base64.toUint8Array(snapshot.signature);
       }
     }

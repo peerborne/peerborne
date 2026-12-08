@@ -67,6 +67,8 @@ V2 defaults to memory storage. To use `IDBIndexStorage`, set `storageMode: 'clea
 Do not call the query hook in the same component before asynchronous definitions are ready. Gate a child component instead:
 
 ```tsx
+import { useDefineIndexes, useIndexQuery } from '@peerborne/index/react';
+
 function SearchRoot({ manager }: { manager: IndexManager<Y.Doc> }) {
   const ready = useDefineIndexes(manager, [definition]);
   return ready ? <ReadySearch manager={manager} /> : <p>Preparing index…</p>;

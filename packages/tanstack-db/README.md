@@ -1,7 +1,9 @@
 # `@peerborne/tanstack-db`
 
+Version 0.1.0 is alpha software, not production-ready. Packages ship one ESM build, with native CommonJS `require()` interoperability on Node.js 26.13.1 or newer.
+
 Experimental TanStack DB collection options over a Peerborne document store.
-Alpha source workspace; unpublished. The TanStack DB peer range is
+The TanStack DB peer range is
 `^1.0.0-rc.1.5`. Repository tests run against `1.0.0-rc.1.5`; TanStack DB is a
 release candidate, so a later release can change the collection contract.
 

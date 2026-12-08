@@ -23,9 +23,9 @@ RUN npm install --global corepack@0.36.0 && corepack enable
 WORKDIR /app
 
 # Install dependencies
-COPY package.json yarn.lock tsconfig.json ./
+COPY package.json yarn.lock .yarnrc.yml tsconfig.json ./
 COPY .yarn/patches ./.yarn/patches
-RUN yarn install
+RUN yarn install --immutable
 
 # Build
 COPY src ./src

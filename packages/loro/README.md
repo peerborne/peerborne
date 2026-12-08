@@ -1,7 +1,8 @@
 # `@peerborne/loro`
 
-Experimental Loro document provider for Peerborne. Alpha source workspace;
-unpublished and not production-ready.
+Version 0.1.0 is alpha software, not production-ready. Packages ship one ESM build, with native CommonJS `require()` interoperability on Node.js 26.13.1 or newer.
+
+Experimental Loro document provider for Peerborne.
 
 ```ts
 import { LoroProvider } from '@peerborne/loro';

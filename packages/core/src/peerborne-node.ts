@@ -60,13 +60,10 @@ import {
 /**
  * Default config for Node.js environments.
  *
- * **Note on mDNS (LAN broadcast):** This default includes mDNS peer discovery,
- * which advertises and discovers peers on the local LAN via UDP multicast.
- * This allows same-network nodes to find each other without relay servers or
- * bootstrap peers. Because this actively broadcasts the node's presence on the
- * local network, privacy-sensitive deployments should disable it by building a
- * custom config (copy this one and omit `mdns()` from `peerDiscovery`) rather
- * than using `defaultNodeConfig` directly.
+ * **Note on mDNS (LAN broadcast):** mDNS peer discovery is enabled only when
+ * {@link DefaultConfigOptions.allowLocalNetworkDials} is `true`, because
+ * default nodes refuse LAN dials via `denyLocalNetworkDial` and should not
+ * broadcast unsolicited presence packets on the local network.
  *
  * The default blockstore and datastore are process-local and ephemeral. Node
  * applications that require persistence should replace `config.helia`'s
@@ -135,7 +132,7 @@ export const defaultNodeConfig = (
           pubsubPeerDiscovery({
             topics: [DEFAULT_PEER_DISCOVERY_TOPIC],
           }),
-          mdns(),
+          ...(options.allowLocalNetworkDials === true ? [mdns()] : []),
         ],
         services: {
           identify: identify(),
@@ -235,5 +232,10 @@ export class PeerborneNode<
   // Start
   public async start() {
     await this.swarm.initialize(this.config);
+  }
+
+  // Stop
+  public async stop() {
+    await this.swarm.stop();
   }
 }

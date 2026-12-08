@@ -620,4 +620,37 @@ describe('framework-independent document store', () => {
       });
     },
   );
+
+  test('connect() reopens a closed store after stop() and start() recovers from retired', async () => {
+    const handles: TestDocument[] = [];
+    const store = createDocumentStore(() => {
+      const handle = new TestDocument();
+      handles.push(handle);
+      return handle;
+    });
+    const r1 = store.connect();
+    await settle();
+    expect(store.getSnapshot().status).toBe('ready');
+
+    await store.stop();
+    expect(store.getSnapshot().status).toBe('closed');
+
+    const r2 = store.connect();
+    await settle();
+    expect(store.getSnapshot().status).toBe('ready');
+    expect(handles).toHaveLength(2);
+
+    handles[1]!.retired = true;
+    handles[1]!.changeError = new Error('retired');
+    await expect(store.change(() => {})).rejects.toThrow('retired');
+    expect(store.getSnapshot().status).toBe('retired');
+
+    await store.start();
+    expect(store.getSnapshot().status).toBe('ready');
+    expect(handles).toHaveLength(3);
+
+    r1();
+    r2();
+    await store.stop();
+  });
 });

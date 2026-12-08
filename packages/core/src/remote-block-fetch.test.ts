@@ -287,6 +287,35 @@ describe('prefetching the blocks of received messages', () => {
     expect(fetches.heldBytes).toBe(0);
     expect(new PrefetchedBlockBudgetError()).toBeInstanceOf(RangeError);
   });
+
+  test('rejects late consumeBytes after prefetch timeout and reclaims held budget', async () => {
+    const fetches = new RemoteBlockFetches({
+      deadlineMs: 20,
+      maxPrefetchedBytes: 8,
+    });
+    let lateConsume!: (bytes: number) => void;
+    let releaseRead!: () => void;
+    const readDone = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const scope = fetches.begin();
+    const prefetched = await scope.prefetch(
+      ['slow'],
+      async (_cid, _signal, consumeBytes) => {
+        consumeBytes(4);
+        lateConsume = consumeBytes;
+        await readDone;
+        return block;
+      },
+      1,
+    );
+    expect(prefetched.size).toBe(0);
+    expect(() => lateConsume(2)).toThrow();
+    releaseRead();
+    await delay(10);
+    scope.end();
+    expect(fetches.heldBytes).toBe(0);
+  });
 });
 
 describe('a load or invitation read', () => {

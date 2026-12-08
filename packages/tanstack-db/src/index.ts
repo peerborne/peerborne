@@ -27,6 +27,38 @@ export interface PeerborneCollectionOptions<
   mutate: (mutations: readonly PeerborneRowMutation<Row, Key>[]) => Change;
 }
 
+function cloneValue<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return fallbackClone(value) as T;
+  }
+}
+
+function fallbackClone(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return new Date(value.getTime());
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+  }
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (let i = 0; i < value.length; i++) {
+      out[i] = fallbackClone(value[i], seen);
+    }
+    return out;
+  }
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    out[key] = fallbackClone((value as Record<string, unknown>)[key], seen);
+  }
+  return out;
+}
+
 /**
  * Experimental eager collection projection for the declared TanStack DB peer
  * range. Each document notification replaces the complete row snapshot.
@@ -55,15 +87,29 @@ export function peerborneCollectionOptions<
     const mutations = transaction.mutations.filter(
       (mutation) => mutation.collection === collection,
     );
-    if (options.store.getSnapshot().status !== 'ready')
+    if (options.store.getSnapshot().status !== 'ready') {
       await (collection as { preload(): Promise<void> }).preload();
+      const snapshot = options.store.getSnapshot();
+      if (snapshot.status === 'ready' && snapshot.data !== undefined) {
+        const existingKeys = new Set(
+          options.select(snapshot.data).map((row) => options.getKey(row)),
+        );
+        for (const mutation of mutations) {
+          if (mutation.type === 'insert' && existingKeys.has(mutation.key as Key)) {
+            throw new Error(
+              `Duplicate key "${String(mutation.key)}" in Peerborne collection insert`,
+            );
+          }
+        }
+      }
+    }
     await options.store.change(
       options.mutate(
         mutations.map((mutation) => ({
           type: mutation.type,
           key: mutation.key as Key,
-          value: structuredClone(mutation.modified),
-          changes: structuredClone(mutation.changes),
+          value: cloneValue(mutation.modified),
+          changes: cloneValue(mutation.changes),
         })),
       ),
       'Collection change',
@@ -102,7 +148,7 @@ export function peerborneCollectionOptions<
           try {
             const rows = options
               .select(snapshot.data)
-              .map((row) => structuredClone(row));
+              .map((row) => cloneValue(row));
             const keys = new Set<Key>();
             for (const row of rows) {
               const key = options.getKey(row);
@@ -115,8 +161,16 @@ export function peerborneCollectionOptions<
             begin({ snapshot: true });
             for (const value of rows) write({ type: 'insert', value });
             const applied = commit();
-            if (applied !== true) void applied.catch(stopWithError);
-            markReady();
+            if (applied !== true) {
+              void applied.then(
+                () => {
+                  if (active) markReady();
+                },
+                stopWithError,
+              );
+            } else {
+              markReady();
+            }
           } catch (error) {
             stopWithError(error);
           }

@@ -194,9 +194,15 @@ export class ArticleSession {
       });
   }
 
-  retry(path: string, dispatch: WikiDispatch): Promise<void> {
+  async retry(path: string, dispatch: WikiDispatch): Promise<void> {
     const article = this.articles.get(path);
-    if (!article) return Promise.reject(new Error('The article is not open'));
+    if (!article) throw new Error('The article is not open');
+    const saved = await this.store.load(path).catch(() => undefined);
+    if (saved) {
+      saved.checkpoint.payload.fill(0);
+      saved.checkpoint.signature.fill(0);
+      article.revision = Math.max(article.revision, saved.revision);
+    }
     return this.save(path, article, dispatch);
   }
 }

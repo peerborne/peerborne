@@ -32,6 +32,14 @@ function stampTimestamps(doc: WikiSwarmArticle) {
   }
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
 /** The single splice that turns `before` into `after`. */
 function textEdit(before: string, after: string) {
   let prefix = 0;
@@ -49,6 +57,28 @@ function textEdit(before: string, after: string) {
     before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
   ) {
     suffix++;
+  }
+  if (
+    prefix > 0 &&
+    ((prefix < before.length &&
+      isHighSurrogate(before.charCodeAt(prefix - 1)) &&
+      isLowSurrogate(before.charCodeAt(prefix))) ||
+      (prefix < after.length &&
+        isHighSurrogate(after.charCodeAt(prefix - 1)) &&
+        isLowSurrogate(after.charCodeAt(prefix))))
+  ) {
+    prefix--;
+  }
+  if (
+    suffix > 0 &&
+    ((before.length - suffix > prefix &&
+      isHighSurrogate(before.charCodeAt(before.length - suffix - 1)) &&
+      isLowSurrogate(before.charCodeAt(before.length - suffix))) ||
+      (after.length - suffix > prefix &&
+        isHighSurrogate(after.charCodeAt(after.length - suffix - 1)) &&
+        isLowSurrogate(after.charCodeAt(after.length - suffix))))
+  ) {
+    suffix--;
   }
   return {
     index: prefix,

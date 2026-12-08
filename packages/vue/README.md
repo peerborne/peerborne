@@ -1,6 +1,8 @@
 # `@peerborne/vue`
 
-Vue 3 composables over `@peerborne/store`. Alpha source workspace; unpublished.
+Version 0.1.0 is alpha software, not production-ready. Packages ship one ESM build, with native CommonJS `require()` interoperability on Node.js 26.13.1 or newer.
+
+Vue 3 composables over `@peerborne/store`.
 
 ```ts
 import { usePeerborneStore } from '@peerborne/vue';
