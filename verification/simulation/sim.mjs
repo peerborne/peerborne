@@ -1477,10 +1477,7 @@ export class Simulation {
             kind: `${this.aclRace ? 'diverged-after-acl-race' : 'diverged'}:permanent`,
             detail: `${before} || after probe: ${this.divergenceReport()}`,
           });
-      } else if (
-        !this.schedule.config.loads &&
-        oversizedReplies.has(this.path)
-      ) {
+      } else if (this.largeCatchUpNeedsLoad()) {
         result.known.push({
           id: 'L-large-catch-up-needs-load',
           detail: this.divergenceReport(),
@@ -1561,13 +1558,22 @@ export class Simulation {
     }
   }
 
+  // A sync reply exceeded the frame limit and no replica can load instead.
+  largeCatchUpNeedsLoad() {
+    return !this.schedule.config.loads && oversizedReplies.has(this.path);
+  }
+
   // Every key the raced collaborator holds beyond the other members' state is
   // its own edit or, while it is a reader, a reader-held edit their author
-  // lacks. Returns those reader-held keys.
+  // lacks. Returns those reader-held keys. A collaborator promoted again can
+  // still send the raced edits the others never received, so when a large
+  // catch-up needs a load the race does not explain why they lack them.
   demotionRace() {
     if (this.schedule.config.adapter !== 'automerge') return undefined;
     const collaborator = this.device('C');
     if (!this.racedCollaborators.has(collaborator)) return undefined;
+    if (collaborator.role === 'editor' && this.largeCatchUpNeedsLoad())
+      return undefined;
     const others = this.members().filter((device) => device !== collaborator);
     if (!collaborator?.doc || others.length === 0) return undefined;
     const reference = others[0].heads().join();

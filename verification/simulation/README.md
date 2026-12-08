@@ -66,6 +66,9 @@ Documented limitations are reported as `known=` and do not fail a run:
 
 `L-demotion-race` also covers changes that wait on every other replica for the
 edit the collaborator made in the race, once it is promoted again.
+A collaborator that is an editor again can still send the raced edits the
+others never received, so when a sync reply exceeded the frame limit and loads
+are not configured, the run reports `L-large-catch-up-needs-load` instead.
 `L-reader-held-frames` also covers an edit that its crash-restored author still
 lacks when the only other member that holds it becomes a reader through a
 demotion or a rolled-back promotion. A run reports both when the demoted
