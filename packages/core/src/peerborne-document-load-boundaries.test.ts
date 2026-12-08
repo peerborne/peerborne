@@ -5242,6 +5242,7 @@ describe('document load response boundaries', () => {
         _keychainChangesForVisibility: jest.fn(async () => ({ keys: [] })),
         _changesSerializer: { serializeChanges: fixtureSerializeChanges },
         _latestSnapshot: { state: {}, lastChangeNodeCID: 'SNAPSHOT', compactedCount: 1, timestamp: 1, signature: new Uint8Array([1]) },
+        _isSnapshotServable: jest.fn(async () => true),
         _servedFrontier: jest.fn(() => []),
         _signAsWriterUnconditional: jest.fn(async () => {
           responseConstructionPaused.resolve();

@@ -346,6 +346,7 @@ describe('invitation bootstrap after founder history compaction', () => {
           gcAfterPrune: false,
         },
         _snapshotUnsupported: false,
+        _isSnapshotServable: jest.fn(async () => true),
         _documentChangeCount: 0,
         _changesSinceSnapshot: 0,
         _prepareInvitationBootstrapCapacity: jest.fn(async () => ({
