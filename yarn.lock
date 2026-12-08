@@ -4110,7 +4110,7 @@ __metadata:
     "@peerborne/redux": "workspace:packages/redux"
     "@types/jsoneditor": "npm:^9.9.6"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@types/react-redux": "npm:^7.1.35"
     "@vitejs/plugin-react": "npm:^6.3.0"
@@ -4193,7 +4193,7 @@ __metadata:
     "@testing-library/dom": "npm:^10.4.2"
     "@testing-library/react": "npm:^16.3.3"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     fake-indexeddb: "npm:^6.2.8"
     fast-check: "npm:^4.11.0"
     idb: "npm:^8.0.4"
@@ -4235,7 +4235,7 @@ __metadata:
     "@tiptap/starter-kit": "npm:^3.35.0"
     "@tiptap/y-tiptap": "npm:^3.3.1"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
     jotai: "npm:^3.0.2"
@@ -4283,7 +4283,7 @@ __metadata:
     "@peerborne/store": "workspace:^"
     "@peerborne/yjs": "workspace:^"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     next: "npm:^16.4.6"
     react: "npm:^19.3.1"
@@ -4302,7 +4302,7 @@ __metadata:
     "@popperjs/core": "npm:^2.11.8"
     "@types/bootstrap": "npm:^5.2.11"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-bootstrap": "npm:^1.1.0"
     "@types/react-dom": "npm:^19.3.0"
     "@types/uuid": "npm:^11.0.0"
@@ -4333,7 +4333,7 @@ __metadata:
     "@peerborne/core": "workspace:packages/core"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
     fake-indexeddb: "npm:^6.2.8"
@@ -4356,7 +4356,7 @@ __metadata:
     "@peerborne/store": "workspace:^"
     "@testing-library/dom": "npm:^10.4.2"
     "@testing-library/react": "npm:^16.3.3"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     eslint: "npm:^10.15.0"
     fast-check: "npm:^4.11.0"
     jest: "npm:^30.5.2"
@@ -4462,7 +4462,7 @@ __metadata:
     "@tanstack/react-router": "npm:^1.170.46"
     "@tanstack/react-start": "npm:^1.169.7"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
     hono: "npm:^4.13.21"
@@ -4500,7 +4500,7 @@ __metadata:
     "@peerborne/redux": "workspace:packages/redux"
     "@popperjs/core": "npm:^2.11.8"
     "@types/node": "npm:^26.6.7"
-    "@types/react": "npm:^19.3.1"
+    "@types/react": "npm:^19.3.3"
     "@types/react-bootstrap": "npm:^1.1.0"
     "@types/react-dom": "npm:^19.3.0"
     "@types/react-redux": "npm:^7.1.35"
@@ -6068,12 +6068,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/react@npm:*, @types/react@npm:>=16.9.11, @types/react@npm:^19.3.1":
+"@types/react@npm:*, @types/react@npm:>=16.9.11":
   version: 19.3.1
   resolution: "@types/react@npm:19.3.1"
   dependencies:
     csstype: "npm:^3.2.2"
   checksum: 10/5959f82d9cc3827b460d53d016fb4006f998df22c187101beb11f15a2a0207b2ce6c808eea3412ad283456aa289dca918ae668684c36e50a14a1e673d593d098
+  languageName: node
+  linkType: hard
+
+"@types/react@npm:^19.3.3":
+  version: 19.3.3
+  resolution: "@types/react@npm:19.3.3"
+  dependencies:
+    csstype: "npm:^3.2.2"
+  checksum: 10/d892d32fa78dcc07f937640e32815e8f792d664b661f2cf960d4f84f4799a0b774fbd45ee0ed6490040635038f3cee3a6bea641743be39c6965e8f4575accbcb
   languageName: node
   linkType: hard
 
