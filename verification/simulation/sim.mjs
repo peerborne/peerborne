@@ -347,12 +347,12 @@ class Device {
     });
   }
 
-  state() {
-    if (!this.doc) return undefined;
+  state(doc = this.doc) {
+    if (!doc) return undefined;
     try {
-      return this.doc.document;
+      return doc.document;
     } catch {
-      return this.doc._document;
+      return doc._document;
     }
   }
 
@@ -363,8 +363,8 @@ class Device {
     return document[key];
   }
 
-  keys() {
-    const document = this.state();
+  keys(doc) {
+    const document = this.state(doc);
     if (!document) return [];
     if (this.adapter === 'yjs') return [...document.getMap('root').keys()];
     return Object.keys(document);
@@ -881,6 +881,7 @@ export class Simulation {
       this.note(`${key} resolved after its instance crashed`);
       return 'late';
     }
+    device.editedSinceReopen = true;
     if (
       device.role !== role ||
       (device.name === 'C' &&
@@ -897,6 +898,7 @@ export class Simulation {
     this.expected.set(key, {
       author: replica,
       device,
+      incarnation,
       value: size === 0 ? value : digest(value),
       large: size > 0,
       seq: ++this.editSeq,
@@ -963,9 +965,12 @@ export class Simulation {
     const doc = device.newDoc();
     await doc.setKemKeyPair(device.kem);
     await device.restore(doc);
+    const restored = new Set(device.keys(doc));
     await this.settle(doc.open(), 'reopen', [device], 30_000, 180_000);
     if (device.role === 'founder') doc.historyVisibility = 'full_history';
     device.attach(doc);
+    device.restoredEdits = restored;
+    device.editedSinceReopen = false;
     if (device === this.device('F')) await this.syncCollaboratorRole();
     return crash ? 'crashed' : 'restarted';
   }
@@ -1602,6 +1607,8 @@ export class Simulation {
 
   // Every key some member lacks is an edit its crash-restored author lacks
   // and no member held when the author crashed, or one only readers held.
+  // With `writers`, it can also be one that every holder restored from its
+  // own checkpoint, so none keeps the edit's delivered history or frame.
   onlyHeldFrames({ writers }) {
     const members = this.members().filter((device) => device.doc);
     const all = new Set(members.flatMap((device) => device.keys()));
@@ -1616,7 +1623,9 @@ export class Simulation {
         return false;
       const entry = this.expected.get(key);
       const author = entry
-        ? entry.readerHeld && entry.device
+        ? (entry.readerHeld ||
+            (writers && this.heldOnlyFromRestore(key, entry, holders))) &&
+          entry.device
         : this.crashLost.get(key);
       if (
         members.some(
@@ -1626,6 +1635,17 @@ export class Simulation {
         return false;
     }
     return lacking;
+  }
+
+  // The author reopened after making the edit, and every holder reopened
+  // from a checkpoint that held it and has not edited since.
+  heldOnlyFromRestore(key, entry, holders) {
+    return (
+      entry.device.incarnation !== entry.incarnation &&
+      holders.every(
+        (device) => device.restoredEdits?.has(key) && !device.editedSinceReopen,
+      )
+    );
   }
 
   pendingOnCollaborator(devices) {

@@ -73,6 +73,12 @@ are not configured, the run reports `L-large-catch-up-needs-load` instead.
 lacks when the only other member that holds it becomes a reader through a
 demotion or a rolled-back promotion. A run reports both when the demoted
 collaborator holds its raced edits and such an edit.
+`L-writer-held-frames` covers an edit that no member held when its author
+crashed, and one that every member holding it restored from its own
+checkpoint and has not edited since, so none keeps the edit's delivered
+history or frame, as
+[local checkpoints](../../site/src/content/docs/concepts/storage.md#local-checkpoints)
+describes.
 `L-load-response-size` is reported even when a later edit repairs the
 divergence, and `L-writer-held-frames` only when one does.
 
