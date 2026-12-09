@@ -1,9 +1,6 @@
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import type * as Y from 'yjs';
-import {
-  GossipFrameLimitError,
-  type RemoveWriterOptions,
-} from '@peerborne/core';
+import type { RemoveWriterOptions } from '@peerborne/core';
 import { VaultStore, type BrowserIdentity } from './vault-store';
 import type { YjsPeerborne, YjsPeerborneDocument } from './utils';
 
@@ -19,14 +16,6 @@ type SavedDocument = NonNullable<Awaited<ReturnType<VaultStore['load']>>>;
 
 const sessions = new WeakMap<YjsPeerborne, VaultSession>();
 const emptyKeys: readonly CryptoKey[] = Object.freeze([]);
-
-/** A failed Yjs change stays in the in-place document, so core retires it. */
-function retiredBy(error: unknown): boolean {
-  return (
-    (error instanceof GossipFrameLimitError && error.retired) ||
-    (error instanceof Error && /\bwas retired\b/u.test(error.message))
-  );
-}
 
 async function restore(
   doc: YjsPeerborneDocument,
@@ -230,7 +219,7 @@ export class VaultSession {
           this.failedWrites.delete(entry);
         },
         (error) => {
-          if (retiredBy(error)) void this.reopen(entry);
+          if (entry.doc.retired) void this.reopen(entry);
           else if (
             !this.retired.has(entry) &&
             this.documents.get(entry.doc.documentPath) === entry
@@ -273,7 +262,7 @@ export class VaultSession {
       try {
         await operation(entry.doc);
       } catch (error) {
-        if (retiredBy(error)) await this.reopen(entry);
+        if (entry.doc.retired) await this.reopen(entry);
         else {
           if (edit) this.discardedEdit = true;
           await this.save(entry).catch(() => undefined);
