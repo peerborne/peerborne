@@ -45,20 +45,27 @@ it. It therefore cites a recent tip without its change only when it stores the
 block. A remote tip it received inline is carried inline instead, with the
 delivered history that its tree does not carry yet, while the change and that
 history fit in the half frame a change may use. A replica keeps that history
-in memory for its recent tips, up to one such frame. This keeps every change a
-replica names fetchable from that replica, or carried in the frame, after the
-change's author leaves.
+in memory for its recent tips, up to one such frame, and for the changes
+waiting for a dependency, up to another, so a change recorded only once a
+later message delivers its dependency is carried too. This keeps every change
+a replica names fetchable from that replica, or carried in the frame, after
+the change's author leaves.
 
 A tip that cannot be carried is not cross-linked. This happens when its
-history does not fit, after a checkpoint restore, which does not keep that
-history, or when a change is recorded only once a later message delivers its
-dependency. A writer then takes a snapshot after its change, and catch-up
+history does not fit or was dropped from memory, and after a checkpoint
+restore, which does not keep that history. A writer then takes a snapshot
+after its change, and catch-up
 replies, loads and invitations convey the tip through that snapshot. A member
 can hold every head such a writer names and still lack the tip, for example
 when a Yjs writer restored a checkpoint and its later edits, under a new
 client, do not depend on it. When a catch-up reply cannot carry the snapshot,
 the writer's [load notice](../networking/#large-catch-up) tells the member
 whether it lacks some of the writer's state, and the member loads.
+
+A snapshot holds only document state, so a checkpoint keeps the changes of
+the reader and writer tips among a replica's recent tips that its tree does
+not carry yet. A replica that restores it carries them inline in its next
+change, and a member that joins afterwards learns of them.
 
 Before a replica answers a load or builds an invitation bootstrap, it checks
 that it stores every block its tree cites without the change above its latest
@@ -423,6 +430,8 @@ application, so a pruned CID alone never makes its block deletable. Blocks
 fetched from peers, other documents' blocks and application data stay in the
 blockstore. The document remembers at most 32,768 stored blocks; when that
 record is full, it forgets the oldest one, which then stays in the blockstore.
+A change over 1 MiB is stored as several UnixFS blocks under one root, and
+the document deletes them together.
 
 An invitation bootstrap can cite blocks of the founder's own changes without
 their changes, and the new member fetches them from the founder before it

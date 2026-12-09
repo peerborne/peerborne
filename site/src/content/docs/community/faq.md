@@ -9,7 +9,7 @@ description: Frequently asked questions about Peerborne.
 
 ## Can I use Peerborne with npm/pnpm/yarn install?
 
-Not from the npm registry. The `@peerborne/*` packages are **unpublished**. Build them from a repository checkout, pack them with `yarn release:prepare <directory>`, and install the tarballs in your project with `npm install <directory>/*.tgz`. See [Use the packages in another project](../../getting-started/react-workspace/#use-the-packages-in-another-project) and the [quick start guide](../../getting-started/quick-start/).
+The eleven `@peerborne/*` packages target the `0.1.0` alpha npm release. Until `0.1.0` is live on npm (or to test unreleased commits), you can also build them from a repository checkout, pack them with `yarn release:prepare <directory>`, and install the tarballs in your project with `npm install <directory>/*.tgz`. See [Use the packages in another project](../../getting-started/react-workspace/#use-the-packages-in-another-project) and the [quick start guide](../../getting-started/quick-start/).
 
 ## Why should I use Peerborne instead of Yjs or Automerge directly?
 

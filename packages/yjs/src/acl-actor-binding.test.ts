@@ -1,11 +1,9 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from '../../core/src/__testutils__/node-test-fixture.js';
 
 test('Yjs ACL client IDs stay bound to the signers that registered them', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/acl-actor-binding.fixture.mjs`],
-    { timeout: 100_000 },
+  await runNodeTestFixture(
+    `${__dirname}/acl-actor-binding.fixture.mjs`,
+    100_000,
   );
 }, 110_000);

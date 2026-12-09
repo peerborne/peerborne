@@ -187,8 +187,13 @@ export class DocumentDivergedError extends Error {
 // Unsent frames are never evicted; these bound the sent ones kept beside them.
 const MAX_OWN_FRAMES = 16 * MAX_DOCUMENT_PUBLICATION_FRAMES + 64;
 const MAX_OWN_BYTES = 32 * 1024 * 1024;
-/** Encoded recorded paths of unsent frames; past it a local edit fails as a backlog. */
+/**
+ * Encoded path records of unsent frames, each record counted once however
+ * many frames share it; past it a local edit fails as a backlog.
+ */
 const MAX_CARRIED_PATH_BYTES = 4 * 1024 * 1024;
+/** A new edit shares the path record of an equal one among this many latest own frames. */
+const SHARED_PATH_FRAMES = 16;
 /**
  * Deltas a checkpoint carries: own frames still in the outbox and those that
  * left it but that the controller has not shown it holds. Past this a local
@@ -220,6 +225,15 @@ const encodedPathBytes = (paths: DocumentWritePaths) =>
       sum + 1 + path.reduce((bytes, segment) => bytes + 4 + utf8Bytes(segment), 0),
     2,
   );
+
+const samePaths = (a: DocumentWritePaths, b: DocumentWritePaths) =>
+  a === b ||
+  (a.length === b.length &&
+    a.every(
+      (path, index) =>
+        path.length === b[index].length &&
+        path.every((segment, at) => segment === b[index][at]),
+    ));
 
 const pathBytes = (paths: DocumentWritePaths) =>
   paths.reduce(
@@ -444,8 +458,8 @@ export class DocumentPublicationBacklogError extends DocumentJournalCapacityErro
     this.name = 'DocumentPublicationBacklogError';
     this.message =
       waitingFor === 'peer'
-        ? 'Document outbox capacity is full of unsent encrypted changes (16 publications, 16 MiB); deliver them to a document peer before changing the document again'
-        : 'Document keeps as many encrypted changes as it can for the controller to acknowledge (16,385 frames, 16 MiB of deltas, 4 MiB of paths, counting the outbox); reach the controller before changing the document again';
+        ? 'Document outbox capacity is full of unsent encrypted changes (16 publications, 16 MiB, 4 MiB of distinct recorded paths); deliver them to a document peer before changing the document again'
+        : 'Document keeps as many encrypted changes as it can for the controller to acknowledge (16,385 frames, 16 MiB of deltas, 4 MiB of distinct recorded paths, counting the outbox); reach the controller before changing the document again';
   }
 }
 
@@ -814,11 +828,13 @@ export class CoordinatedDocument<
   };
   private diverged = false;
   private resendQueue: OwnFrame[] = [];
-  // Encoded paths of own frames still in the outbox, by frame nonce.
+  // Path records and delta sizes of own frames still in the outbox, by frame nonce.
   private readonly unsent = new Map<
     string,
-    { readonly paths: number; readonly changes: number }
+    { readonly paths: DocumentWritePaths; readonly changes: number }
   >();
+  // How many outbox frames share each record; each record's encoding counts once.
+  private readonly unsentPaths = new Map<DocumentWritePaths, number>();
   private unsentPathBytes = 0;
   private unsentChangeBytes = 0;
   // Outbox frames handed to a topic peer in this session, and those that reached a member.
@@ -4051,7 +4067,9 @@ export class CoordinatedDocument<
                 });
                 assertDocumentOperationsAllowed(plan, scope);
                 ownPaths = plan.operationPaths
-                  ? recordDocumentOperationPaths(plan.operationPaths())
+                  ? this.sharedPaths(
+                      recordDocumentOperationPaths(plan.operationPaths()),
+                    )
                   : WHOLE_DOCUMENT;
               } else {
                 // The delta is already local, so check the paths recorded when it was written.
@@ -4154,7 +4172,8 @@ export class CoordinatedDocument<
                 if (
                   this.options.journal &&
                   !resend &&
-                  this.unsentPathBytes + encodedPathBytes(ownPaths!) >
+                  this.unsentPathBytes +
+                    this.addedPathBytes(ownPaths!, new Set()) >
                     MAX_CARRIED_PATH_BYTES
                 )
                   throw new DocumentPublicationBacklogError();
@@ -4406,7 +4425,19 @@ export class CoordinatedDocument<
       // Own frames of contexts the journal moved past. Their copies may have
       // been re-signed already, so only those still in the outbox are queued.
       const retired: Array<NonNullable<typeof this.own>> = [];
-      const restoreOwn = (frame: Omit<OwnFrame, 'order'>) => {
+      // Restored frames with equal path records share one, so a restart
+      // never counts more distinct records than were written.
+      const shared = new Map<DocumentWritePaths, DocumentWritePaths>(),
+        byContent = new Map<string, DocumentWritePaths>();
+      const restoreOwn = (restored: Omit<OwnFrame, 'order'>) => {
+        let paths = shared.get(restored.paths);
+        if (paths === undefined) {
+          const key = JSON.stringify(restored.paths);
+          paths = byContent.get(key) ?? restored.paths;
+          byContent.set(key, paths);
+          shared.set(restored.paths, paths);
+        }
+        const frame = { ...restored, paths };
         if (queued && outboxHolds(queued, frame.nonce))
           this.markUnsent(frame.nonce!, frame.paths, frame.changes.length);
         const replaced = this.recordOwn({ ...frame, order: ++this.ownOrder });
@@ -4773,17 +4804,18 @@ export class CoordinatedDocument<
     paths: DocumentWritePaths,
     changes: number,
   ): void {
-    const own = this.own;
+    const own = this.own,
+      counted = new Set<DocumentWritePaths>();
     let frames = this.unsent.size + this.resendQueue.length + 1,
       bytes = this.unsentChangeBytes + changes,
-      pathBytes = this.unsentPathBytes + encodedPathBytes(paths);
+      pathBytes = this.unsentPathBytes + this.addedPathBytes(paths, counted);
     if (own && documentContextsMatch(own.context, context))
       for (let index = this.controllerLacks(own); index < own.frames.length; index++) {
         const frame = own.frames[index];
         if (this.unsent.has(ownFrameId(frame) ?? '')) continue;
         frames++;
         bytes += frame.changes.length;
-        pathBytes += encodedPathBytes(frame.paths);
+        pathBytes += this.addedPathBytes(frame.paths, counted);
       }
     if (
       frames > MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES ||
@@ -4793,6 +4825,31 @@ export class CoordinatedDocument<
       throw new DocumentPublicationBacklogError('controller');
   }
 
+  /** Encoded size `paths` adds beside the outbox's records and the records already `counted`. */
+  private addedPathBytes(
+    paths: DocumentWritePaths,
+    counted: Set<DocumentWritePaths>,
+  ): number {
+    if (this.unsentPaths.has(paths) || counted.has(paths)) return 0;
+    counted.add(paths);
+    return encodedPathBytes(paths);
+  }
+
+  /**
+   * The record of one of this author's latest frames when it equals `paths`,
+   * so consecutive edits to the same fields share one record.
+   */
+  private sharedPaths(paths: DocumentWritePaths): DocumentWritePaths {
+    const frames = this.own?.frames ?? [];
+    for (
+      let index = frames.length - 1;
+      index >= Math.max(0, frames.length - SHARED_PATH_FRAMES);
+      index--
+    )
+      if (samePaths(frames[index].paths, paths)) return frames[index].paths;
+    return paths;
+  }
+
   private markUnsent(
     nonce: Uint8Array,
     paths: DocumentWritePaths,
@@ -4800,10 +4857,11 @@ export class CoordinatedDocument<
   ): void {
     const id = bytesToHex(nonce);
     if (this.unsent.has(id)) return;
-    const bytes = { paths: encodedPathBytes(paths), changes };
-    this.unsent.set(id, bytes);
-    this.unsentPathBytes += bytes.paths;
-    this.unsentChangeBytes += bytes.changes;
+    this.unsent.set(id, { paths, changes });
+    const sharing = this.unsentPaths.get(paths) ?? 0;
+    if (sharing === 0) this.unsentPathBytes += encodedPathBytes(paths);
+    this.unsentPaths.set(paths, sharing + 1);
+    this.unsentChangeBytes += changes;
   }
 
   /** Forget the outbox frames a publication held but `kept` does not. */
@@ -4820,11 +4878,15 @@ export class CoordinatedDocument<
       if (remaining.has(id)) continue;
       this.dispatched.delete(id);
       this.delivered.delete(id);
-      const bytes = this.unsent.get(id);
-      if (bytes === undefined) continue;
+      const entry = this.unsent.get(id);
+      if (entry === undefined) continue;
       this.unsent.delete(id);
-      this.unsentPathBytes -= bytes.paths;
-      this.unsentChangeBytes -= bytes.changes;
+      const sharing = this.unsentPaths.get(entry.paths)!;
+      if (sharing === 1) {
+        this.unsentPaths.delete(entry.paths);
+        this.unsentPathBytes -= encodedPathBytes(entry.paths);
+      } else this.unsentPaths.set(entry.paths, sharing - 1);
+      this.unsentChangeBytes -= entry.changes;
     }
   }
 

@@ -70,7 +70,7 @@ start.onclick = async () => {
         await store.stop();
         unsubscribe();
         await handle.close();
-        await node.heliaNode.stop();
+        await node.stop();
         status.textContent = 'closed';
       } catch {
         status.textContent = 'error';

@@ -5,7 +5,7 @@ description: Initialize and read Peerborne state through Redux while accounting 
 
 **Status: Runnable from source for setup, open, read, and remote subscription; local editing is illustrative/deferred.**
 
-The package is unpublished. Use repository workspaces and build them with `yarn build`. Unit tests cover Redux actions/reducers, and the Automerge examples build and smoke-test, but live multi-peer propagation is not asserted in a browser.
+Use the repository workspaces built with `yarn build` (or `@peerborne/redux` `0.1.0` alpha packages when published). Unit tests cover Redux actions/reducers, and the Automerge examples build and smoke-test, but live multi-peer propagation is not asserted in a browser.
 
 ## Store setup
 

@@ -19,12 +19,29 @@ import {
 const USAGE = `Usage: peerborne-automerge-d [options]
 
 Options:
-  --bootstrap <multiaddr>  Bootstrap peer multiaddr (repeatable; env: PEERBORNE_BOOTSTRAP)
-  --listen <multiaddr>     Additional listen multiaddr (repeatable; env: PEERBORNE_LISTEN)
-  --allow-local            Allow local/private network dials and mDNS (env: PEERBORNE_ALLOW_LOCAL=1)
-  -v, --version            Print package version and exit
-  -h, --help               Show this help message and exit
+  --bootstrap <multiaddr>   Bootstrap peer multiaddr (repeatable; env: PEERBORNE_BOOTSTRAP)
+  --listen <multiaddr>      Additional listen multiaddr using a configured transport such as /ws (repeatable; env: PEERBORNE_LISTEN)
+  --doc <path>              Open an existing document path after startup (repeatable; env: PEERBORNE_DOCS)
+  --create-doc <path>       Create a new document path after startup (repeatable; env: PEERBORNE_CREATE_DOCS)
+  --allow-local             Allow local/private network dials and mDNS (env: PEERBORNE_ALLOW_LOCAL=1)
+  -v, --version             Print package version and exit
+  -h, --help                Show this help message and exit
 `;
+
+const SUPPORTED_LISTEN_TRANSPORTS = new Set([
+  'ws',
+  'wss',
+  'webtransport',
+  'webrtc',
+  'webrtc-direct',
+  'p2p-circuit',
+]);
+
+function hasSupportedListenTransport(multiaddr: string): boolean {
+  return multiaddr
+    .split('/')
+    .some((segment) => SUPPORTED_LISTEN_TRANSPORTS.has(segment));
+}
 
 function readPackageVersion(): string {
   for (const relative of ['../../package.json', '../../../package.json']) {
@@ -48,10 +65,14 @@ function splitEnvList(value: string | undefined): string[] {
 function parseCliArgs(argv: readonly string[]): {
   bootstrapPeers: string[];
   listenAddrs: string[];
+  docPaths: string[];
+  createDocPaths: string[];
   allowLocalNetworkDials: boolean;
 } {
   const bootstrapPeers = splitEnvList(process.env.PEERBORNE_BOOTSTRAP);
   const listenAddrs = splitEnvList(process.env.PEERBORNE_LISTEN);
+  const docPaths = splitEnvList(process.env.PEERBORNE_DOCS);
+  const createDocPaths = splitEnvList(process.env.PEERBORNE_CREATE_DOCS);
   let allowLocalNetworkDials = process.env.PEERBORNE_ALLOW_LOCAL === '1';
 
   for (let i = 0; i < argv.length; i++) {
@@ -68,21 +89,59 @@ function parseCliArgs(argv: readonly string[]): {
       allowLocalNetworkDials = true;
       continue;
     }
-    if (arg === '--bootstrap' || arg === '--listen') {
+    if (
+      arg === '--bootstrap' ||
+      arg === '--listen' ||
+      arg === '--doc' ||
+      arg === '--create-doc'
+    ) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) {
         process.stderr.write(`Missing value for ${arg}\n\n${USAGE}`);
         process.exit(1);
       }
       if (arg === '--bootstrap') bootstrapPeers.push(value);
-      else listenAddrs.push(value);
+      else if (arg === '--listen') listenAddrs.push(value);
+      else if (arg === '--doc') docPaths.push(value);
+      else createDocPaths.push(value);
       continue;
     }
     process.stderr.write(`Unknown option: ${arg}\n\n${USAGE}`);
     process.exit(1);
   }
 
-  return { bootstrapPeers, listenAddrs, allowLocalNetworkDials };
+  for (const addr of listenAddrs) {
+    if (!hasSupportedListenTransport(addr)) {
+      const suggestion = addr.endsWith('/ws')
+        ? '/ip4/127.0.0.1/tcp/9001/ws'
+        : `${addr.replace(/\/+$/, '')}/ws`;
+      process.stderr.write(
+        `Unsupported --listen multiaddr "${addr}": defaultNodeConfig does not include a raw TCP transport. ` +
+          `Use a configured transport (/ws, /wss, /webtransport, /webrtc, /webrtc-direct, or /p2p-circuit), ` +
+          `for example "${suggestion}".\n`,
+      );
+      process.exit(1);
+    }
+  }
+
+  const seenDocs = new Set<string>();
+  for (const docPath of [...createDocPaths, ...docPaths]) {
+    if (seenDocs.has(docPath)) {
+      process.stderr.write(
+        `Duplicate document path "${docPath}" across --doc / --create-doc options.\n`,
+      );
+      process.exit(1);
+    }
+    seenDocs.add(docPath);
+  }
+
+  return {
+    bootstrapPeers,
+    listenAddrs,
+    docPaths,
+    createDocPaths,
+    allowLocalNetworkDials,
+  };
 }
 
 const options = parseCliArgs(process.argv.slice(2));
@@ -140,7 +199,30 @@ void crypto.subtle
     process.once('SIGTERM', shutdown);
     console.log('Starting node...');
     await peerborneNode.start();
-    console.log('Node started.');
+    const activeDocuments = [];
+    for (const docPath of options.createDocPaths) {
+      const doc = peerborneNode.swarm.doc(docPath);
+      const created = await doc.create();
+      if (!created) {
+        throw new Error(`Failed to create document: ${docPath}`);
+      }
+      activeDocuments.push(doc);
+      console.log(`Created document: ${docPath}`);
+    }
+    for (const docPath of options.docPaths) {
+      const doc = peerborneNode.swarm.doc(docPath);
+      const opened = await doc.open();
+      if (!opened) {
+        throw new Error(`Failed to open document: ${docPath}`);
+      }
+      activeDocuments.push(doc);
+      console.log(`Opened document: ${docPath}`);
+    }
+    console.log(
+      activeDocuments.length > 0
+        ? `Node started (${activeDocuments.length} active document(s)).`
+        : 'Node started.',
+    );
   })
   .catch((error: unknown) => {
     console.error('Failed to start node:', error);

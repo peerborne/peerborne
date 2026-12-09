@@ -1,11 +1,9 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from '../../core/src/__testutils__/node-test-fixture.js';
 
 test('a replica missing a block whose author is offline keeps working', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/unavailable-block.fixture.mjs`],
-    { timeout: 60_000 },
+  await runNodeTestFixture(
+    `${__dirname}/unavailable-block.fixture.mjs`,
+    60_000,
   );
 }, 70_000);

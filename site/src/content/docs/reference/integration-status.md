@@ -3,8 +3,8 @@ title: Integration status and candidates
 description: Scope and acceptance boundaries for frontend and CRDT integrations.
 ---
 
-Peerborne remains alpha software. The new integrations are source workspaces;
-they are not published to npm. Release acceptance also installs exact tarballs
+Peerborne remains alpha software. The new integrations are part of the eleven
+`0.1.0` `@peerborne/*` packages. Release acceptance also installs exact tarballs
 in a clean npm project and runs the framework-free, framework, editor and SSR
 examples against those packages. This establishes their named local browser
 flows. Note has a separate bounded multi-peer/recovery gate; its results do not

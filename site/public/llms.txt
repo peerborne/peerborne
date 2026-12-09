@@ -19,7 +19,7 @@ Use the feature audit and concept documentation as the authority for capability 
 
 ## Packages
 
-The eleven libraries are source workspaces and are not yet published to npm. Most applications combine the core package with one CRDT adapter and optional framework bindings.
+The eleven `@peerborne/*` libraries target the `0.1.0` alpha npm release and are developed as source workspaces in this repository. Most applications combine the core package with one CRDT adapter and optional framework bindings.
 
 - [`@peerborne/core`](https://github.com/Peerborne/peerborne/blob/main/packages/core/README.md): Core document and runtime APIs, with dedicated Node and browser-primitives entry points.
 - [`@peerborne/automerge`](https://github.com/Peerborne/peerborne/blob/main/packages/automerge/README.md): Automerge provider, serialization, ACL, and keychain adapters.

@@ -10,8 +10,8 @@ optional at the integration API boundary.
 
 ## Run the plain DOM example
 
-Use Node.js 26.13.1 and Yarn 4.19.0 from a source checkout. All packages remain
-unpublished alpha workspaces:
+Use Node.js 26.13.1 and Yarn 4.19.0 from a source checkout (all eleven packages
+target the `0.1.0` alpha release):
 
 ```sh
 npm install --global corepack@0.36.0

@@ -447,6 +447,99 @@ test('automerge: an invitation is served from a snapshot when the founder lost a
   );
 });
 
+test('automerge: a restored founder re-shares after its other device demoted the collaborator on a concurrent branch', async (t) => {
+  const adapter = 'automerge';
+  const path = `/deferred-cross-links/device-demotion-${crypto.randomUUID()}`;
+  const join = await network(t, path);
+  const trusted = [];
+  const config = { resolveTrustedDocumentWriters: () => trusted, antiEntropy };
+  let founder = await join(adapter, { config });
+  trusted.push(founder.identity.publicKey);
+  let fd = founder.doc(path);
+  await fd.setKemKeyPair(founder.kem);
+  await fd.create();
+  fd.historyVisibility = 'full_history';
+  await set(fd, 'body', 'v0');
+  const [second, sd] = await device(join, founder, fd, path, config);
+  await sd.setKemKeyPair(founder.kem);
+  await sd.open();
+  await until('second device sees v0', () => get(sd, 'body') === 'v0');
+  const collaborator = await join(adapter);
+  const cd = await collaborator.swarm.acceptInvitation(
+    await invite(founder, fd),
+    collaborator.kem,
+  );
+  await until('collaborator sees v0', () => get(cd, 'body') === 'v0');
+  await set(fd, 'c0', 1);
+  await until(
+    'second device sees the collaborator',
+    async () => get(sd, 'c0') === 1 && (await sd.getWriters()).length === 2,
+  );
+
+  // The second device demotes the collaborator while the founder edits.
+  await second.offline();
+  await set(fd, 'f', 1);
+  await sd.removeWriter(collaborator.identity.publicKey);
+  const demotion = sd._lastSyncMessage.changeId;
+  await second.online();
+  await until(
+    'both devices merge both branches',
+    async () =>
+      get(sd, 'f') === 1 &&
+      fd._hashes.has(demotion) &&
+      (await fd.getWriters()).length === 1,
+    20_000,
+  );
+  assert.equal(JSON.stringify(fd._lastSyncMessage).includes(demotion), false);
+
+  // The founder restores before any change of its own carries the demotion.
+  const saved = await fd.exportPlaintextCheckpoint();
+  await founder.stop();
+  founder = await join(adapter, {
+    identity: founder.identity,
+    kem: founder.kem,
+    config,
+  });
+  fd = founder.doc(path);
+  await fd.setKemKeyPair(founder.kem);
+  await fd.restorePlaintextCheckpoint(saved);
+  await fd.open();
+  fd.historyVisibility = 'full_history';
+  await set(fd, 'g', 1);
+  assert.notEqual(
+    fd._lastSyncMessage.changes.children[demotion]?.change,
+    undefined,
+  );
+  await fd.removeReader(collaborator.identity.publicKey);
+  await collaborator.stop();
+
+  const replacement = await join(adapter);
+  const rd = await within(
+    replacement.swarm.acceptInvitation(
+      await invite(founder, fd),
+      replacement.kem,
+    ),
+    15_000,
+    'acceptInvitation',
+  );
+  await until(
+    'replacement holds every edit',
+    () => holds(rd, { body: 'v0', c0: 1, f: 1, g: 1 }),
+    10_000,
+  );
+  const serialize = (key) => new SubtleCrypto().serializePublicKey(key);
+  assert.deepEqual(
+    (await Promise.all((await rd.getWriters()).map(serialize))).sort(),
+    (
+      await Promise.all(
+        [founder.identity.publicKey, replacement.identity.publicKey].map(
+          serialize,
+        ),
+      )
+    ).sort(),
+  );
+});
+
 for (const adapter of adapters) {
   for (const edits of ['concurrent', 'offline']) {
     test(`${adapter}: a new device loads ${edits} edits whose only other holder left`, async (t) => {
@@ -579,7 +672,7 @@ for (const adapter of adapters) {
   });
 }
 
-test('automerge: a change recorded once its dependency arrives is covered by a snapshot', async (t) => {
+test('automerge: changes recorded once their dependency arrives are carried without a snapshot', async (t) => {
   const options = { adapter: 'automerge' };
   const a = await documentFixture({ ...options, index: 1 });
   await a.document.change((doc) => {
@@ -605,55 +698,62 @@ test('automerge: a change recorded once its dependency arrives is covered by a s
     const { changeId, changes } = b.document._lastSyncMessage;
     return { cid: changeId, change: changes.change };
   };
-  const b1 = await append('b1');
-  const b2 = await append('b2');
-
-  // F receives B2 citing B1, which it cannot fetch, so B2 waits. B1 then
-  // arrives in a tree without B2, and B2 is recorded only afterwards.
   const node = (change, children) => ({ kind: 'document', change, children });
-  assert.equal(
-    await f.document.sync(
-      await signedMessage(b, {
-        changeId: b2.cid,
-        changes: node(b2.change, { [b1.cid]: { kind: 'document' } }),
-      }),
-    ),
-    true,
-  );
-  assert.equal(f.document.hasChange(b2.cid), false);
-  assert.equal(
-    await f.document.sync(
-      await signedMessage(b, { changeId: b1.cid, changes: node(b1.change) }),
-    ),
-    true,
-  );
-  assert.equal(f.document.hasChange(b2.cid), true);
+  let snapshots = 0;
+  const snapshot = f.document._snapshotUnlocked.bind(f.document);
+  f.document._snapshotUnlocked = (...args) => {
+    snapshots++;
+    return snapshot(...args);
+  };
 
-  // F's next change cannot carry B2, so F covers it with a snapshot.
+  for (const round of [1, 2, 3]) {
+    const first = await append(`b${round}a`);
+    const second = await append(`b${round}b`);
+    // F receives the second change citing the first, which it cannot fetch,
+    // so the second waits. The first then arrives in a tree without the
+    // second, and the second is recorded only afterwards.
+    assert.equal(
+      await f.document.sync(
+        await signedMessage(b, {
+          changeId: second.cid,
+          changes: node(second.change, { [first.cid]: { kind: 'document' } }),
+        }),
+      ),
+      true,
+    );
+    assert.equal(f.document.hasChange(second.cid), false);
+    assert.equal(
+      await f.document.sync(
+        await signedMessage(b, {
+          changeId: first.cid,
+          changes: node(first.change),
+        }),
+      ),
+      true,
+    );
+    assert.equal(f.document.hasChange(second.cid), true);
+
+    // F's next change carries the late change inline instead of covering it
+    // with a snapshot.
+    await f.document.change((doc) => {
+      doc[`f${round}`] = 1;
+    });
+    assert.equal(await f.document._unservableChanges(true), 0);
+  }
+  assert.equal(snapshots, 0);
   assert.equal(f.document._latestSnapshot, undefined);
-  await f.document.change((doc) => {
-    doc.f1 = 1;
-  });
-  assert.notEqual(f.document._latestSnapshot, undefined);
-  assert.equal(await f.document._unservableChanges(true), 0);
 
   g.document._writers.merge(f.document._writers.current());
   g.document._keychain.merge(f.document._keychain.history());
   await g.document._keychain.keys();
   const { changeId, changes } = f.document._lastSyncMessage;
   assert.equal(
-    await g.document.sync(
-      await signedMessage(f, {
-        changeId,
-        changes,
-        snapshot: f.document._latestSnapshot,
-      }),
-    ),
+    await g.document.sync(await signedMessage(f, { changeId, changes })),
     true,
   );
-  assert.deepEqual(
-    { b1: project(g).b1, b2: project(g).b2, f1: project(g).f1 },
-    { b1: 1, b2: 1, f1: 1 },
-  );
+  const held = project(g);
+  for (const round of [1, 2, 3])
+    for (const key of [`b${round}a`, `b${round}b`, `f${round}`])
+      assert.equal(held[key], 1, key);
   assert.equal(g.provider.hasPendingChanges(g.document._document), false);
 });

@@ -5,7 +5,7 @@ description: Use the current React hooks for a basic, single-identity Yjs docume
 
 **Status: Runnable from source for basic single-identity hooks; sharing is incomplete.**
 
-The packages are unpublished. Build and consume the repository workspaces as shown in the [quick start](../../getting-started/quick-start/). The current password-manager source typechecks, builds, and passes a Chromium startup smoke test:
+Build and consume the repository workspaces as shown in the [quick start](../../getting-started/quick-start/), or install `@peerborne/react` `0.1.0` alpha packages when published. The current password-manager source typechecks, builds, and passes a Chromium startup smoke test:
 
 ```sh
 yarn build

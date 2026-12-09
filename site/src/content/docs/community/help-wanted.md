@@ -44,7 +44,7 @@ evidence.
 
 ### External package publication
 
-The six `@peerborne/*` workspaces build, but they are unpublished. Prepare publication only with clean tarball inspection, external-consumer ESM and declaration tests on Node 26.13.1 and browsers, dependency/export verification, and reviewed release automation.
+The eleven `@peerborne/*` workspaces build and are prepared for the `0.1.0` alpha release with tarball inspection, external-consumer ESM/CJS and declaration tests on Node 26.13.1 and browsers, dependency/export verification, and reviewed release automation. Help is welcome for post-`0.1.0` release hardening and live daemon/consumer checks.
 
 ### Documentation and snippet tests
 

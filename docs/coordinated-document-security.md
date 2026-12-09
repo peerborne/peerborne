@@ -112,11 +112,19 @@ the controller: its context, sequence, nonce, native delta, exact recorded
 paths, and the authority head, parent hash and content hash its signed frame
 binds. The controller's acknowledgments are not persisted, so after a restart
 the document keeps every restored frame until the controller shows it holds
-it again.
+it again. A checkpoint stores a path record that several frames share once,
+and restored frames with equal records share one.
 
 These frames, in the outbox or kept for the controller, count together
-against 16 MiB of deltas, 16,385 frames and 4 MiB of paths as the journal
-encodes them. A local edit that would exceed any of these fails before
+against 16 MiB of deltas, 16,385 frames and 4 MiB of distinct path records as
+the journal encodes them: 2 bytes per record, 1 per path, and 4 plus its UTF-8
+length per segment. A local edit whose recorded paths equal those of one of
+the author's 16 latest kept frames shares that frame's record, so repeated
+edits to the same fields count it once. Edits that each touch other fields
+count their records in full, and paths to deeply nested or many fields can
+reach 4 MiB long before their deltas reach 16 MiB: one path of 32 segments of
+1,024 ASCII characters is 32,899 bytes, so 127 such distinct records fill the
+bound. A local edit that would exceed any of these fails before
 commit with `DocumentPublicationBacklogError`, as a full outbox does, until
 peers or the controller acknowledge enough of them. A writer that only
 members other than the controller reach can therefore write about as much as

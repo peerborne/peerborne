@@ -4,6 +4,7 @@ import {
   collectAllCidsInTree,
   collectReferencedAncestors,
   computeServedFrontier,
+  inlineCitedChanges,
   MAX_CROSS_LINKS,
   MAX_RECENT_TIPS,
   mergeRemoteSyncTree,
@@ -2242,6 +2243,47 @@ describe('stripInlineChanges (content-bind defense)', () => {
     expect(Object.keys(tree.children as object)).toEqual(['c1']);
     const c1 = (tree.children as any).c1;
     expect(c1.kind).toBe(crdtDocumentChangeNode);
+  });
+});
+
+describe('inlineCitedChanges', () => {
+  type Changes = { ops: string[] };
+
+  test('carries a change at every node that cites its CID, and only there', () => {
+    const inline = { ops: ['carried'] };
+    const tree: CRDTChangeNode<Changes> = {
+      kind: crdtDocumentChangeNode,
+      change: { ops: ['root'] },
+      children: {
+        doc: {
+          kind: crdtDocumentChangeNode,
+          change: { ops: ['doc'] },
+          children: { acl: { kind: crdtWriterChangeNode } },
+        },
+        acl: { kind: crdtWriterChangeNode, children: crdtChangeNodeDeferred },
+        other: { kind: crdtWriterChangeNode, change: inline },
+        missing: { kind: crdtWriterChangeNode },
+      },
+    };
+    const change = { ops: ['acl'] };
+
+    inlineCitedChanges(
+      'root',
+      tree,
+      new Map([
+        ['acl', change],
+        ['other', { ops: ['replacement'] }],
+        ['root', { ops: ['replacement'] }],
+      ]),
+    );
+
+    const children = tree.children as Record<string, CRDTChangeNode<Changes>>;
+    expect(tree.change).toEqual({ ops: ['root'] });
+    expect(children.acl!.change).toBe(change);
+    expect(children.acl!.children).toBe(crdtChangeNodeDeferred);
+    expect((children.doc!.children as any).acl.change).toBe(change);
+    expect(children.other!.change).toBe(inline);
+    expect('change' in children.missing!).toBe(false);
   });
 });
 

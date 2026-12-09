@@ -14,7 +14,7 @@
 
 Peerborne wraps **Automerge or Yjs** documents with encryption, local storage, peer-to-peer networking, and React/Redux bindings. Edit a local replica; exchange encrypted updates with connected peers. Use it to prototype private collaborative workspaces, editors, and shared tools.
 
-**Alpha · source workspaces only · not production-ready.** The animation is a scripted illustration. Its timing, 124B delta, and epoch messages are simulated; live partition/rejoin convergence still needs acceptance coverage. See the [feature audit](docs/feature-audit.md).
+**Alpha · `0.1.0` · not production-ready.** The animation is a scripted illustration. Its timing, 124B delta, and epoch messages are simulated; live partition/rejoin convergence still needs acceptance coverage. See the [feature audit](docs/feature-audit.md).
 
 ## Three engineering priorities
 
@@ -26,7 +26,7 @@ Peerborne wraps **Automerge or Yjs** documents with encryption, local storage, p
 
 ## Run it from source
 
-Requires **Node.js 26.13.1** and **Yarn 4.19.0** through Corepack 0.36.0, which Node.js 26 no longer bundles. The eleven library packages are not published to npm.
+Requires **Node.js 26.13.1** and **Yarn 4.19.0** through Corepack 0.36.0, which Node.js 26 no longer bundles. The eleven `@peerborne/*` library packages target the `0.1.0` alpha npm release and can also be built directly from this repository.
 
 ```sh
 git clone https://github.com/Peerborne/peerborne.git peerborne
@@ -112,7 +112,7 @@ See the [framework-free browser guide](https://peerborne.io/getting-started/vani
 
 ## Packages and examples
 
-| Source workspace | Purpose |
+| Package | Purpose |
 | --- | --- |
 | [`@peerborne/core`](packages/core) | Documents, storage, networking, crypto, ACLs, and keys |
 | [`@peerborne/automerge`](packages/automerge) | Automerge adapter and headless daemon |

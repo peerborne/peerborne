@@ -23,6 +23,7 @@ import {
 } from './anti-entropy.js';
 import {
   DocumentBlockReadLimitError,
+  listUnixFSFileBlocks,
   MAX_DOCUMENT_BLOCK_BYTES,
   readDocumentBlock,
   type DocumentBlockReadOptions,
@@ -80,6 +81,7 @@ import {
   type CheckpointChanges,
   type CheckpointDocumentForm,
   type DocumentCheckpoint,
+  type DocumentCheckpointState,
 } from './document-checkpoint.js';
 import { canCommitBeeKEMPathUpdate, checkpointCommitmentPermitsRestore } from './policy/beekem-transition.js';
 import { serializeBeeKEMWelcomeV2ForWire, deserializeBeeKEMWelcomeV2FromWire, serializeBeeKEMLocalRecovery, deserializeBeeKEMLocalRecovery } from './beekem-welcome-wire.js';
@@ -223,6 +225,7 @@ import {
   computeServedFrontier,
   describedCids,
   findInlineNodes,
+  inlineCitedChanges,
   stripInlineChanges,
   MAX_CROSS_LINKS,
   MAX_RECENT_TIPS,
@@ -1824,6 +1827,13 @@ export class PeerborneDocument<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
   >;
+  // Delivered history of document changes waiting for a dependency, so one
+  // recorded only once a later message supplies it is still cross-linked
+  // inline. At most one change frame's worth is kept, newest first.
+  private _waitingNodes?: Map<
+    string,
+    { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+  >;
   // Encrypted frames whose roots are heads here, with their serialized
   // signers, oldest first, for writers that reopen without them.
   private _heldFrames?: Map<
@@ -3332,6 +3342,30 @@ export class PeerborneDocument<
     this._loadCoverage = coverage;
   }
 
+  /**
+   * The changes of the recent reader and writer tips whose delivered history
+   * this replica keeps, which a checkpoint stores because no snapshot covers
+   * them.
+   */
+  private _uncarriedACLTips(): Pick<
+    DocumentCheckpointState,
+    'aclTips' | 'aclTipChanges'
+  > {
+    const aclTips: DocumentCheckpointState['aclTips'] = [];
+    const aclTipChanges: Uint8Array[] = [];
+    for (const { cid, kind } of this._recentTips) {
+      const change = this._tipNodes?.get(cid)?.node.change;
+      if (
+        change === undefined ||
+        (kind !== crdtReaderChangeNode && kind !== crdtWriterChangeNode)
+      )
+        continue;
+      aclTips.push([cid, kind]);
+      aclTipChanges.push(this._changesSerializer.serializeChanges(change));
+    }
+    return { aclTips, aclTipChanges };
+  }
+
   /** Whether this replica stores the block `cid` names, so peers can fetch it. */
   private async _holdsBlock(cid: string): Promise<boolean> {
     try {
@@ -3479,7 +3513,63 @@ export class PeerborneDocument<
     for (let i = recorded.length - 1; i >= 0; i--) {
       this._trackTip(recorded[i]!, crdtDocumentChangeNode);
     }
+    for (const cid of recorded) this._adoptWaitingNode(cid);
     return recorded;
+  }
+
+  /**
+   * Keep the delivered history of the document changes in `waiting`, which
+   * this tree delivered and which wait for a dependency, within one change
+   * frame in all.
+   */
+  private _rememberWaitingNodes(
+    rootId: string | undefined,
+    root: CRDTChangeNode<ChangesType>,
+    waiting: ReadonlySet<string>,
+  ): void {
+    if (waiting.size === 0) return;
+    const nodes = (this._waitingNodes ??= new Map());
+    for (const cid of nodes.keys()) if (!this._isWaiting(cid)) nodes.delete(cid);
+    const described = describedCids(
+      this._lastSyncMessage?.changeId,
+      this._lastSyncMessage?.changes,
+    );
+    let bytes = 0;
+    for (const entry of nodes.values()) bytes += entry.bytes;
+    for (const [cid, node] of findInlineNodes(rootId, root, waiting)) {
+      const copy = carryRemoteSubtree(
+        cid,
+        node,
+        described,
+        new Set(citedWithoutChanges(cid, node)),
+      );
+      const copyBytes = this._nodeFrameBytes(copy);
+      if (copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
+      bytes -= nodes.get(cid)?.bytes ?? 0;
+      nodes.delete(cid);
+      nodes.set(cid, { node: copy, bytes: copyBytes });
+      bytes += copyBytes;
+      for (const [oldest, entry] of nodes) {
+        if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
+        nodes.delete(oldest);
+        bytes -= entry.bytes;
+      }
+    }
+  }
+
+  /** Make the delivered history of a waiting change recorded now its tip's. */
+  private _adoptWaitingNode(cid: string): void {
+    const entry = this._waitingNodes?.get(cid);
+    if (entry === undefined) return;
+    this._waitingNodes!.delete(cid);
+    const tips = new Set(this._recentTips.map((tip) => tip.cid));
+    if (!tips.has(cid)) return;
+    const tipNodes = (this._tipNodes ??= new Map());
+    let bytes = 0;
+    for (const [tip, node] of tipNodes)
+      if (tips.has(tip)) bytes += node.bytes;
+      else tipNodes.delete(tip);
+    if (bytes + entry.bytes <= MAX_CHANGE_FRAME_BYTES) tipNodes.set(cid, entry);
   }
 
   /**
@@ -3892,11 +3982,12 @@ export class PeerborneDocument<
               // Apply the changes that were sent directly. The CRDT already
               // holds a change that is waiting for a dependency, so that
               // change is only checked again unless the CRDT discarded it.
-              // One refused earlier was never applied.
+              // One refused earlier was never applied, and stays refused
+              // until this delivery is committed.
               const bareChanges =
                 authoredChanges?.admitted.get(sentHash) ?? sentChanges;
               if (
-                this._refusedChanges?.delete(sentHash) === true ||
+                this._refusedChanges?.has(sentHash) === true ||
                 !this._holdsWaitingChange(newDocument, sentHash, bareChanges)
               ) {
                 newDocument = this._applyRemoteChanges(
@@ -3958,6 +4049,8 @@ export class PeerborneDocument<
       this._noteRefusedChange(hash);
     if (newDocumentHashes.length) {
       this._document = newDocument;
+      for (const hash of sentDocumentChanges.keys())
+        this._refusedChanges?.delete(hash);
       // A CRDT may buffer a change until its causal dependencies arrive.
       // Recording it now would let checkpoints and later deliveries treat it
       // as applied, so it waits until it integrates. A node that references a
@@ -3965,11 +4058,14 @@ export class PeerborneDocument<
       // walked down to that change.
       const kinds = new Map(newDocumentTips);
       const waitingHashes = new Set<string>(heldACLHashes);
+      const waitingChanges = new Set<string>();
       for (const [hash, sentChanges] of sentDocumentChanges) {
         if (this._hasIntegrated(sentChanges)) continue;
         waitingHashes.add(hash);
+        waitingChanges.add(hash);
         this._noteWaiting(hash, crdtDocumentChangeNode, sentChanges);
       }
+      this._rememberWaitingNodes(changeId, changes, waitingChanges);
       let recordable = new Set(
         newDocumentHashes.filter((hash) => !waitingHashes.has(hash)),
       );
@@ -4141,7 +4237,7 @@ export class PeerborneDocument<
                 }
                 assertWorkerActive();
                 if (
-                  this._refusedChanges?.delete(missingHash) === true ||
+                  this._refusedChanges?.has(missingHash) === true ||
                   !this._holdsWaitingChange(
                     this._document,
                     missingHash,
@@ -4154,6 +4250,7 @@ export class PeerborneDocument<
                     bareChanges,
                   );
                 }
+                this._refusedChanges?.delete(missingHash);
                 if (!this._hasIntegrated(bareChanges)) {
                   this._noteWaiting(
                     missingHash,
@@ -5910,6 +6007,21 @@ export class PeerborneDocument<
     return writers.users();
   }
 
+  /** The ACL nodes the tree at `rootId` cites and nowhere carries inline. */
+  private _citedACLNodes(
+    rootId: string | undefined,
+    root: CRDTChangeNode<ChangesType>,
+  ): string[] {
+    const acl = new Set<string>();
+    for (const { nodeId, kind } of collectBoundedChangeTree(rootId, root))
+      if (
+        nodeId !== undefined &&
+        (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode)
+      )
+        acl.add(nodeId);
+    return citedWithoutChanges(rootId, root).filter((cid) => acl.has(cid));
+  }
+
   private async _signAsWriter(
     message: CRDTSyncMessage<ChangesType>,
   ): Promise<string> {
@@ -7015,7 +7127,13 @@ export class PeerborneDocument<
           },
           isPinned: (cid) => this.swarm.heliaNode.pins.isPinned(CID.parse(cid)),
           remove: async (cid) => {
-            await this.swarm.heliaNode.blockstore.delete(CID.parse(cid));
+            // A change over one UnixFS chunk is a dag-pb root over leaves
+            // this document wrote with it.
+            const helia = this.swarm.heliaNode;
+            const root = CID.parse(cid);
+            for (const block of await listUnixFSFileBlocks(helia, root))
+              await helia.blockstore.delete(block);
+            await helia.blockstore.delete(root);
           },
           completed: (cid, outcome) => {
             if (outcome !== 'deleted') return;
@@ -8708,6 +8826,11 @@ export class PeerborneDocument<
             stopBelowNodeIds.add(servedSnapshotBoundary);
           }
           let hashOnlyCids: string[];
+          // A first load verifies its snapshot against the writers the ACL
+          // pre-pass merges from inline nodes, beneath the snapshot boundary
+          // too, so the ACL nodes the tree only cites are fetched and carried
+          // inline.
+          let citedACL: string[] = [];
           try {
             hashOnlyCids =
               message.changes === undefined
@@ -8719,6 +8842,12 @@ export class PeerborneDocument<
                     message.changes,
                     stopBelowNodeIds,
                   );
+            if (
+              loadWriterAdmission === 'bootstrap' &&
+              message.snapshot !== undefined &&
+              message.changes !== undefined
+            )
+              citedACL = this._citedACLNodes(message.changeId, message.changes);
           } catch {
             console.warn(
               `Load response for ${this.documentPath}: malformed change tree, skipping peer`,
@@ -8737,7 +8866,12 @@ export class PeerborneDocument<
               knownBeforeSync,
             ),
           );
-          const cidsToPrefetch = hashOnlyCids.filter((cid) => needed.has(cid));
+          const cidsToPrefetch = [
+            ...new Set([
+              ...hashOnlyCids.filter((cid) => needed.has(cid)),
+              ...citedACL,
+            ]),
+          ];
           if (cidsToPrefetch.length > 0) {
             const { missingCids, limitExceeded } =
               await prefetchLoadBlocks(cidsToPrefetch);
@@ -8749,6 +8883,27 @@ export class PeerborneDocument<
               );
               return false;
             }
+          }
+          if (citedACL.length > 0) {
+            const changes = new Map<string, ChangesType>();
+            try {
+              for (const cid of citedACL)
+                changes.set(
+                  cid,
+                  await this._decodeBlock(
+                    CID.parse(cid),
+                    prefetchedBlocks.get(cid)!,
+                    signal,
+                  ),
+                );
+            } catch {
+              throwIfLoadAborted(signal);
+              console.warn(
+                `Load response for ${this.documentPath}: a cited ACL block could not be decoded before state application, skipping peer`,
+              );
+              return false;
+            }
+            inlineCitedChanges(message.changeId, message.changes!, changes);
           }
         }
         const syncResult = requireCompleteCids || trackedBootstrapLoad
@@ -10578,6 +10733,7 @@ export class PeerborneDocument<
         hashes: [...this._hashes],
         ancestors: [...this._referencedAncestors],
         recentTips: this._recentTips.map(({ cid, kind }) => [cid, kind]),
+        ...this._uncarriedACLTips(),
         ownBlocks: [...this._ownBlocks],
         gcCandidates: [...this._gcCandidates],
         snapshotCovered:
@@ -10904,6 +11060,26 @@ export class PeerborneDocument<
         cid,
         kind: kind as CRDTChangeNodeKind,
       }));
+      // A snapshot never covers reader or writer changes, so the next local
+      // change carries the ACL tips the retained tree does not describe.
+      const tipNodes = new Map<
+        string,
+        { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+      >();
+      let tipBytes = 0;
+      state.aclTips.forEach(([cid, kind], index) => {
+        const node: CRDTChangeNode<ChangesType> = {
+          kind,
+          change: this._changesSerializer.deserializeChanges(
+            new Uint8Array(state.aclTipChanges[index]!),
+          ),
+        };
+        const bytes = this._nodeFrameBytes(node);
+        tipBytes += bytes;
+        if (tipBytes > MAX_CHANGE_FRAME_BYTES)
+          throw new Error('Checkpoint ACL tips exceed one change frame');
+        tipNodes.set(cid, { node, bytes });
+      });
       const readerLeaves = new Map(state.readerLeaves);
       const invitationEpoch = state.invitationEpoch ?? undefined;
       const restoredFounder =
@@ -10925,7 +11101,8 @@ export class PeerborneDocument<
       this._mergedHeldACL = undefined;
       this._waiting = undefined;
       this._missingChanges = undefined;
-      this._tipNodes = undefined;
+      this._tipNodes = tipNodes.size === 0 ? undefined : tipNodes;
+      this._waitingNodes = undefined;
       this._heldFrames = undefined;
       this._snapshotCovered =
         snapshot === undefined || state.snapshotCovered.length === 0

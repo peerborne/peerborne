@@ -4,6 +4,7 @@ import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb';
 import {
   DocumentReplayJournal,
   InMemoryDocumentJournalRollbackAnchor,
+  MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES,
   type DocumentJournalItem,
   type DocumentJournalSnapshot,
   type DocumentJournalStore,
@@ -438,8 +439,49 @@ test('only checkpoints carry frames and only entries carry a frame nonce', async
   ).rejects.toThrow('Only journal checkpoints carry frames');
 });
 
+test('a checkpoint stores a path record its carried frames share once and restores it shared', async () => {
+  const s = await setup();
+  const journal = s.make();
+  await journal.restore();
+  const shared = [
+    Array.from({ length: 32 }, (_, depth) => `${depth}/`.padEnd(1024, 'x')),
+  ];
+  const own = [['own']];
+  const carried = Array.from(
+    { length: MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES },
+    (_, index) => ({
+      context: s.f.coordinator.documentContext,
+      sequence: index + 1,
+      nonce: new Uint8Array(12),
+      changes: new Uint8Array([1]),
+      operationPaths: index === 1 ? own : shared,
+      authorityHead: new Uint8Array(32),
+      parent: new Uint8Array(32),
+      hash: new Uint8Array(32),
+    }),
+  );
+  await append(journal, { ...s.checkpoint(), carriedFrames: carried });
+  const [restored] = await s.make().restore();
+  const frames = restored.carriedFrames!;
+  expect(frames).toHaveLength(carried.length);
+  expect(frames[0].operationPaths).toEqual(shared);
+  expect(frames[1].operationPaths).toEqual(own);
+  expect(
+    frames.filter(
+      (frame, index) =>
+        index !== 1 && frame.operationPaths !== frames[0].operationPaths,
+    ),
+  ).toEqual([]);
+}, 60_000);
+
 const carriedFrame =
-  (f: Fixture, same: number, explicit: boolean): Writer =>
+  (
+    f: Fixture,
+    same: number,
+    explicit: boolean,
+    record = 0,
+    paths: readonly (readonly string[])[] | null = [],
+  ): Writer =>
   (writer) => {
     writer.integer(same, 1);
     if (explicit) writeDocumentContext(writer, f.coordinator.documentContext);
@@ -447,8 +489,9 @@ const carriedFrame =
       .integer(1, 8)
       .fixed(new Uint8Array(12))
       .bytes(new Uint8Array([1]))
-      .integer(0, 2)
-      .fixed(new Uint8Array(96));
+      .integer(record, 2);
+    if (paths) pathList(paths)(writer);
+    writer.fixed(new Uint8Array(96));
   };
 
 test.each<[string, (f: Fixture) => Writer]>([
@@ -464,7 +507,30 @@ test.each<[string, (f: Fixture) => Writer]>([
     (f) => (writer) => {
       writer.integer(2, 2);
       carriedFrame(f, 0, true)(writer);
-      carriedFrame(f, 0, true)(writer);
+      carriedFrame(f, 0, true, 0, null)(writer);
+    },
+  ],
+  [
+    'a path record named before any is stored',
+    (f) => (writer) => {
+      writer.integer(1, 2);
+      carriedFrame(f, 0, true, 1)(writer);
+    },
+  ],
+  [
+    'a later frame naming a path record past the next one',
+    (f) => (writer) => {
+      writer.integer(2, 2);
+      carriedFrame(f, 0, true, 0, [['a']])(writer);
+      carriedFrame(f, 1, false, 2)(writer);
+    },
+  ],
+  [
+    'a later frame naming a stored path record and storing another',
+    (f) => (writer) => {
+      writer.integer(2, 2);
+      carriedFrame(f, 0, true, 0, [['a']])(writer);
+      carriedFrame(f, 1, false, 0, [['b']])(writer);
     },
   ],
   [
@@ -483,6 +549,7 @@ test.each<[string, (f: Fixture) => Writer]>([
         .integer(1, 8)
         .fixed(new Uint8Array(12))
         .bytes(new Uint8Array([1]))
+        .integer(0, 2)
         .integer(0, 2)
         .fixed(new Uint8Array(64));
     },
@@ -507,6 +574,35 @@ test.each<[string, (f: Fixture) => Writer]>([
     encodeEntry(s.f, true, (writer) => tail(s.f)(writer), false),
   );
   await expect(s.make().restore()).rejects.toThrow();
+});
+
+test('a sealed checkpoint whose later frames name stored path records restores them shared', async () => {
+  const s = await setup();
+  const journal = s.make();
+  await journal.restore();
+  await appendRaw(
+    journal,
+    s.store,
+    s.storageKey,
+    1,
+    encodeEntry(
+      s.f,
+      true,
+      (writer) => {
+        writer.integer(4, 2);
+        carriedFrame(s.f, 0, true, 0, [['a']])(writer);
+        carriedFrame(s.f, 1, false, 1, [['b'], ['c']])(writer);
+        carriedFrame(s.f, 1, false, 0, null)(writer);
+        carriedFrame(s.f, 1, false, 1, null)(writer);
+      },
+      false,
+    ),
+  );
+  const [restored] = await s.make().restore();
+  const paths = restored.carriedFrames!.map((frame) => frame.operationPaths);
+  expect(paths).toEqual([[['a']], [['b'], ['c']], [['a']], [['b'], ['c']]]);
+  expect(paths[2]).toBe(paths[0]);
+  expect(paths[3]).toBe(paths[1]);
 });
 
 test.each(['memory', 'indexeddb'] as const)(

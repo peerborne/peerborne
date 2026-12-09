@@ -340,6 +340,29 @@ export function actorBindingScenarios(adapter) {
     assert.equal(json(carol).bob, 1);
   });
 
+  test(`${adapter.name}: a refused change stays refused until a delivery that applies it is recorded`, async () => {
+    const { alice, bob } = await network();
+    await bob.document.change(adapter.write('bob'));
+    const message = await lastMessage(bob);
+    alice.document._noteRefusedChange(message.changeId);
+    const apply = alice.document._applyRemoteChanges;
+    alice.document._applyRemoteChanges = function () {
+      alice.document._applyRemoteChanges = apply;
+      throw new Error('Injected failure after admission');
+    };
+    await assert.rejects(
+      alice.document.sync(message),
+      /Injected failure after admission/,
+    );
+    assert.equal(json(alice).bob, undefined);
+    assert.equal(alice.document._isWaiting(message.changeId), true);
+
+    assert.equal(await alice.document.sync(message), true);
+    assert.equal(json(alice).bob, 1);
+    assert.equal(alice.document.hasChange(message.changeId), true);
+    assert.equal(alice.document._isWaiting(message.changeId), false);
+  });
+
   test(`${adapter.name}: a forged child under a valid root waits, and other failures reject the message`, async () => {
     const { alice, bob, mallory } = await network();
     await bob.document.change(adapter.write('bob'));

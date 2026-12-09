@@ -2,7 +2,7 @@
 
 ## Project
 
-Peerborne is alpha software for encrypted, local-first CRDT documents synchronized over peer-to-peer networks. It is not production-ready. The eleven `@peerborne/*` library packages are source workspaces and are not published to npm.
+Peerborne is alpha software for encrypted, local-first CRDT documents synchronized over peer-to-peer networks. It is not production-ready. The eleven `@peerborne/*` library packages are developed as source workspaces and target the `0.1.0` alpha npm release.
 
 Use `docs/feature-audit.md` and `site/src/content/docs/concepts/` for architecture, evidence, security, and limitation details. Do not turn isolated primitive tests into end-to-end capability claims.
 
@@ -42,13 +42,12 @@ yarn test:e2e:wiki-swarm
 yarn test:e2e:password-manager
 yarn test:e2e:peerborne-note
 yarn test:e2e:peerborne-note:live # requires PEERBORNE_NOTE_LIVE_URL
+yarn benchmark:all
 ```
 
 `yarn test:e2e` runs the original smoke suites plus frontend integration acceptance and does not require Docker.
 
 Docker-backed suites require their matching topology and readiness checks. Do not run the test command immediately after `docker compose up -d`; follow the exact bounded wait and teardown sequence in the corresponding `.github/workflows/ci.yml` job. The contributor guide also provides local readiness helpers.
-
-Do not describe `yarn benchmark:all` as working until its runner module mismatch is fixed.
 
 ## Documentation
 
