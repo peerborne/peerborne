@@ -11,7 +11,7 @@ description: Build versioned local indexes and understand the trust boundary for
 
 **Status: Runnable from source.** V2 local schemas, planners, memory/IndexedDB physical keys, cursor pagination, malformed-value handling, and lifecycle integration have focused tests. React bindings use the same version 2 query contract. These APIs index decrypted documents already available to the local application; they are not a network crawler.
 
-Packages are unpublished. Use the repository workspace after following the [quick start](../../getting-started/quick-start/).
+Use the repository workspace after following the [quick start](../../getting-started/quick-start/), or `@peerborne/index` `0.1.0` alpha packages when published.
 
 Define named physical keys, wait for storage readiness, update the projection, and query with the serializable v2 AST:
 

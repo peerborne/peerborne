@@ -108,10 +108,9 @@ verifies a bounded outage and repair with retained identities. Failover,
 delivery acknowledgments, a general durable outbox, capacity and public-service
 availability are not established.
 
-## Run the source workspace
+## Run from the repository workspace
 
-The eleven `@peerborne/*` libraries remain unpublished, so use the repository
-workspace with Node.js 26.13.1 and Yarn 4.19.0:
+To run and test Peerborne Note from a repository checkout with Node.js 26.13.1 and Yarn 4.19.0:
 
 ```sh
 npm install --global corepack@0.36.0

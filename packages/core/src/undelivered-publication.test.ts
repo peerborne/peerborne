@@ -1,11 +1,9 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 test('a change whose frame reaches no peer is kept and reported until a later frame reaches one', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/undelivered-publication.fixture.mjs`],
-    { timeout: 60_000 },
+  await runNodeTestFixture(
+    `${__dirname}/undelivered-publication.fixture.mjs`,
+    60_000,
   );
 }, 70_000);

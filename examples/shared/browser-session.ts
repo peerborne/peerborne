@@ -35,7 +35,7 @@ export async function createSession<Doc, Change>(
     try {
       await document.close();
     } finally {
-      await node.heliaNode.stop();
+      await node.stop();
     }
     throw error;
   }
@@ -52,7 +52,7 @@ export async function createSession<Doc, Change>(
           try {
             await document.close();
           } finally {
-            await node.heliaNode.stop();
+            await node.stop();
           }
         }
       })();

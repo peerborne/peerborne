@@ -7,7 +7,7 @@ description: Run and assess the repository's Vite, Redux, and Automerge wiki exa
 
 The current wiki is [`examples/wiki-swarm`](https://github.com/Peerborne/peerborne/tree/main/examples/wiki-swarm): a Vite application using Redux and Automerge. Its production build and single-browser Chromium tests pass: startup, article creation, title typing, reload from an encrypted checkpoint, reopening in the same tab, and refusing to create an existing article again. This evidence does **not** prove two-browser synchronization, convergence, concurrent editing, or a multi-user Yjs application. See [Limitations](../../concepts/limitations/).
 
-The workspace packages are unpublished. Work from a repository checkout with Node.js 26.13.1 and the locked dependencies installed as described in the [quick start](../../getting-started/quick-start/).
+Work from a repository checkout with Node.js 26.13.1 and the locked dependencies installed as described in the [quick start](../../getting-started/quick-start/).
 
 ## Run and verify the source example
 

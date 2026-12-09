@@ -1,11 +1,9 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from '../../core/src/__testutils__/node-test-fixture.js';
 
 test('direct onboarding, re-sharing, failed acceptances, and founder crash recovery hold across real nodes', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    ['--test', `${__dirname}/invitation-reshare.fixture.mjs`],
-    { timeout: 90_000 },
+  await runNodeTestFixture(
+    `${__dirname}/invitation-reshare.fixture.mjs`,
+    90_000,
   );
 }, 100_000);

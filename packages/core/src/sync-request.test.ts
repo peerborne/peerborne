@@ -1,16 +1,11 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 test('checks native sync-request framing, authentication, replay bounds and writer response confinement', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    [
-      '--import',
-      'tsx',
-      '--test',
-      `${__dirname}/sync-request-native.fixture.mjs`,
-    ],
-    { timeout: 60_000 },
+  await runNodeTestFixture(
+    `${__dirname}/sync-request-native.fixture.mjs`,
+    60_000,
+    undefined,
+    ['--import', 'tsx'],
   );
 }, 70_000);

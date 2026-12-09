@@ -66,8 +66,8 @@ What needs to happen:
 
 ### 6. External package publication
 
-**Status: First release pending.** The eleven `@peerborne/*` packages are prepared
-as `0.1.0` source workspaces and remain unpublished. Packed-package validation
+**Status: First `0.1.0` release prepared.** The eleven `@peerborne/*` packages are prepared
+as `0.1.0` alpha packages. Packed-package validation
 covers ESM and native CommonJS loading on Node.js 26.13.1, TypeScript NodeNext
 declarations, and a Vite build. The release workflow validates artifacts before
 the protected `npm-publish` job. See the

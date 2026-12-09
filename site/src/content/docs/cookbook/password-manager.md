@@ -11,7 +11,7 @@ description: Assess the password-manager source example and why it cannot share 
 Do not store real passwords, recovery codes, API tokens, or other credentials in this example. Peerborne is under active development, is not independently audited, and has no assured durability or recovery path.
 :::
 
-Packages are unpublished. From a repository checkout prepared with the [quick start](../../getting-started/quick-start/), run:
+From a repository checkout prepared with the [quick start](../../getting-started/quick-start/), run:
 
 Build and smoke-test the application:
 

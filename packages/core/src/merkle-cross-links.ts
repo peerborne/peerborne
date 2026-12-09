@@ -1016,6 +1016,35 @@ export function collectAllCidsInTree<ChangesType>(
 }
 
 /**
+ * Carry each of `changes` inline at every node of `root` that cites its CID
+ * without a change. Mutates `root` in place; an explicit stack avoids
+ * call-stack growth.
+ */
+export function inlineCitedChanges<ChangesType>(
+  rootId: string | undefined,
+  root: CRDTChangeNode<ChangesType>,
+  changes: ReadonlyMap<string, ChangesType>,
+): void {
+  const pending: Array<
+    readonly [string | undefined, CRDTChangeNode<ChangesType>]
+  > = [[rootId, root]];
+  const visited = new Set<CRDTChangeNode<ChangesType>>();
+  while (pending.length > 0) {
+    const [nodeId, node] = pending.pop()!;
+    if (visited.has(node)) continue;
+    visited.add(node);
+    if (
+      nodeId !== undefined &&
+      node.change === undefined &&
+      changes.has(nodeId)
+    )
+      node.change = changes.get(nodeId);
+    if (node.children !== undefined && node.children !== crdtChangeNodeDeferred)
+      pending.push(...Object.entries(node.children));
+  }
+}
+
+/**
  * Pure helper: the CIDs `root` cites only without their changes, which a
  * recipient fetches as blocks. CIDs the tree also carries inline are left
  * out, and so is everything beneath `stopBelow`, which a snapshot taken

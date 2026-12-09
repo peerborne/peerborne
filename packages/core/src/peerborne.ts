@@ -503,6 +503,9 @@ export type PeerbornePeersHandler = (
  * // Open a document.
  * const doc = peerborne.doc('/my-doc-path');
  * await doc.open();
+ *
+ * // Close open documents and stop the node.
+ * await peerborne.stop();
  * @typeParam DocType The CRDT document type
  * @typeParam ChangesType A block of CRDT change(s)
  * @typeParam ChangeFnType A function for applying changes to a document
@@ -580,6 +583,7 @@ export class Peerborne<
   private _sharedHandlersRegistration: Promise<void> | undefined;
   private _openedStores: OpenableStore[] = [];
   private _initializationInFlight = false;
+  private _stopping: Promise<void> | undefined;
 
   // Registry of open documents keyed by document path. Shared protocol
   // handlers use this to route incoming stream requests to the correct
@@ -720,6 +724,9 @@ export class Peerborne<
     if (this._initializationInFlight) {
       throw new Error('Cannot initialize while initialization is already active');
     }
+    if (this._stopping) {
+      throw new Error('Cannot initialize while stop() is active');
+    }
     if (
       this._documentRegistry.size > 0 ||
       this._pendingInvitationDocuments.size > 0
@@ -740,42 +747,46 @@ export class Peerborne<
   }
 
   /**
-   * Stops the peerborne node, closes open documents, cancels pending
-   * invitation rollback timers, and tears down Helia/libp2p and opened stores.
+   * Closes every open document, then stops the Helia/libp2p node and closes
+   * the stores it opened. Outstanding invitation offers stop working.
+   *
+   * Calling it before `initialize()`, or again after it resolves, does
+   * nothing; concurrent calls share one shutdown. It rejects while
+   * `initialize()` or an invitation acceptance is active. If a document fails
+   * to close, the node still stops and the returned promise rejects with an
+   * `AggregateError` of the close failures. `initialize()` can start a new
+   * node afterwards.
    */
   public async stop(): Promise<void> {
     if (this._initializationInFlight) {
-      throw new Error('Cannot stop Peerborne while initialization is active');
+      throw new Error('Cannot stop while initialization is active');
     }
-    const openDocs = [...this._documentRegistry.values()];
-    await Promise.allSettled(openDocs.map((doc) => doc.close()));
+    if (this._pendingInvitationDocuments.size > 0) {
+      throw new Error('Cannot stop while invitation acceptance is active');
+    }
+    this._stopping ??= this._stopUnlocked().finally(() => {
+      this._stopping = undefined;
+    });
+    return this._stopping;
+  }
+
+  private async _stopUnlocked(): Promise<void> {
+    const closes = await Promise.allSettled(
+      [...this._documentRegistry.values()].map((document) => document.close()),
+    );
+    await this._stopNode();
     this._documentRegistry.clear();
-    this._invitationRegistry.clear();
-    for (const timer of this._unsentAcceptanceRollbacks) clearTimeout(timer);
-    this._unsentAcceptanceRollbacks.clear();
-    this._recipientInvitationReplayGuard =
-      new InMemoryInvitationReplayGuard();
-    this._outboundInvitationRequests.clear();
-    this._pendingInvitationDocuments.clear();
-    this._foundedDocumentPaths.clear();
-    if (this._heliaNode) {
-      try {
-        await this._heliaNode.stop();
-      } catch {
-        // best-effort teardown
-      }
-      await closeHeliaStores(this._openedStores);
-      this._openedStores = [];
-      this._heliaNode = undefined;
-      this._peerId = undefined;
-      this._peerIds = [];
-      this._sharedHandlersRegistration = undefined;
+    const failures = closes.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'Some documents failed to close');
     }
   }
 
-  private async _initializeUnlocked(config?: PeerborneConfig) {
+  private async _stopNode(): Promise<void> {
     // Outstanding online invitations are bound to the current libp2p
-    // endpoint and in-memory replay state. Reinitialization invalidates them.
+    // endpoint and in-memory replay state, so they end with the node.
     this._invitationRegistry.clear();
     for (const timer of this._unsentAcceptanceRollbacks) clearTimeout(timer);
     this._unsentAcceptanceRollbacks.clear();
@@ -784,17 +795,19 @@ export class Peerborne<
     this._outboundInvitationRequests.clear();
     this._pendingInvitationDocuments.clear();
     this._foundedDocumentPaths.clear();
+    this._sharedHandlersRegistration = undefined;
 
-    // Tear down the previous Helia/libp2p instance if reinitializing,
-    // preventing leaked background resources (connections, timers, etc.).
-    if (this._heliaNode) {
-      try { await this._heliaNode.stop(); } catch { /* best-effort */ }
-      await closeHeliaStores(this._openedStores);
-      this._openedStores = [];
-      this._heliaNode = undefined;
-      this._peerId = undefined;
-      this._peerIds = [];
-    }
+    if (!this._heliaNode) return;
+    try { await this._heliaNode.stop(); } catch { /* best-effort */ }
+    await closeHeliaStores(this._openedStores);
+    this._openedStores = [];
+    this._heliaNode = undefined;
+    this._peerId = undefined;
+    this._peerIds = [];
+  }
+
+  private async _initializeUnlocked(config?: PeerborneConfig) {
+    await this._stopNode();
 
     config = captureConfig(config ?? defaultConfig(defaultBootstrapConfig([])));
 
@@ -834,8 +847,6 @@ export class Peerborne<
           'trusted signed response without independent corroboration.',
       );
     }
-
-    this._sharedHandlersRegistration = undefined;
 
     this._networkStats = config.enableNetworkStats ? new NetworkStats() : undefined;
 
@@ -896,6 +907,9 @@ export class Peerborne<
   ): void {
     if (this._initializationInFlight) {
       throw new Error('Cannot access documents while initialization is active');
+    }
+    if (this._stopping) {
+      throw new Error('Cannot open a document while stop() is active');
     }
     const pendingInvitation =
       this._pendingInvitationDocuments.get(documentPath);

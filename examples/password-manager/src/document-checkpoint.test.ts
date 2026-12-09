@@ -169,7 +169,7 @@ async function registerReader(
   );
 }
 
-const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/5'.length;
+const CHECKPOINT_MAGIC_BYTES = 'peerborne/local-document-checkpoint/6'.length;
 
 function checkpointLayout(payload: Uint8Array) {
   const view = new DataView(payload.buffer, payload.byteOffset);
@@ -181,7 +181,7 @@ function checkpointLayout(payload: Uint8Array) {
     return bytes;
   };
   const header = JSON.parse(new TextDecoder().decode(take()));
-  return { header, sections: Array.from({ length: 9 }, take) };
+  return { header, sections: Array.from({ length: 10 }, take) };
 }
 
 function assembleCheckpoint(

@@ -81,7 +81,7 @@ await writeSvg(join(demoDir, 'sync-preview.svg'), `${finalFrame}\n`);
 
 const social = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc" shape-rendering="crispEdges">
   <title id="title">Peerborne — local-first TypeScript state with end-to-end encryption</title>
-  <desc id="desc">TypeScript document state on two simulated clients. Alpha software, source workspaces only.</desc>
+  <desc id="desc">TypeScript document state on two simulated clients. Alpha software (0.1.0).</desc>
   ${rect(0, 0, 1200, 630, '#1b1929')}
   <g font-family="Menlo, Consolas, monospace">
     ${pixelText(52, 51, 'PEERBORNE', 3, '#b7a1ff')}

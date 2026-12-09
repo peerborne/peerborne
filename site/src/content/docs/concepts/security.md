@@ -548,6 +548,11 @@ quorum as well, and an explicit `loadQuorumQ` above 1 disables this fallback.
 
 `loadQuorumEnabled: false` permits one authenticated V4 response and retains
 challenge, tuple, signature, and frontier checks. Unsigned loads are rejected.
+A first load without the quorum fetches the ACL nodes the response's tree
+cites without their changes, beneath the snapshot boundary too, and verifies
+and merges them with the inline ones before it verifies the snapshot against
+the writers they establish. A responder whose cited ACL block is unavailable
+or does not decrypt is skipped before any state is applied.
 A failed `document.open()` never creates a document. Use `document.create()`
 only when the application has explicitly authorized founding that path.
 

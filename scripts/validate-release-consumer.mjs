@@ -97,8 +97,35 @@ try {
   await writeFile(resolve(consumer, 'imports.mjs'), `${imports}\n`);
   run('node', ['imports.mjs'], consumer);
   for (const bin of ['peerborne-automerge-d', 'peerborne-yjs-d']) {
-    run('npx', ['--no-install', bin, '--help'], consumer);
+    const help = spawnSync('npx', ['--no-install', bin, '--help'], {
+      cwd: consumer,
+      encoding: 'utf8',
+    });
+    if (help.status !== 0) {
+      throw new Error(`${bin} --help exited with status ${help.status}`);
+    }
+    if (!help.stdout.includes('--doc') || !help.stdout.includes('--create-doc')) {
+      throw new Error(`${bin} --help must document --doc and --create-doc`);
+    }
     run('npx', ['--no-install', bin, '--version'], consumer);
+    const badListen = spawnSync(
+      'npx',
+      ['--no-install', bin, '--listen', '/ip4/127.0.0.1/tcp/9001'],
+      {
+        cwd: consumer,
+        encoding: 'utf8',
+      },
+    );
+    if (badListen.status === 0) {
+      throw new Error(
+        `${bin} --listen /ip4/127.0.0.1/tcp/9001 must reject unsupported raw TCP multiaddrs`,
+      );
+    }
+    if (!badListen.stderr.includes('/ws')) {
+      throw new Error(
+        `${bin} unsupported --listen error must suggest /ws transport guidance`,
+      );
+    }
   }
 
   await writeFile(

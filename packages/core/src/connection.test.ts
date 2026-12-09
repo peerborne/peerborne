@@ -1,12 +1,11 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import fc from 'fast-check';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import {
   captureConnectOptions,
   connectWithRetry,
   type ConnectionProgress,
 } from './connection.js';
+import { runNodeTestFixture } from './__testutils__/node-test-fixture.js';
 
 function failure(name: string) {
   return Object.assign(
@@ -80,15 +79,11 @@ describe('connection recovery and diagnostics', () => {
   });
 
   test('checks native Noise authentication rejection and active WebSocket cancellation', async () => {
-    await promisify(execFile)(
-      process.execPath,
-      [
-        '--import',
-        'tsx',
-        '--test',
-        `${__dirname}/connection-native.fixture.mjs`,
-      ],
-      { timeout: 30_000 },
+    await runNodeTestFixture(
+      `${__dirname}/connection-native.fixture.mjs`,
+      30_000,
+      undefined,
+      ['--import', 'tsx'],
     );
   }, 40_000);
 

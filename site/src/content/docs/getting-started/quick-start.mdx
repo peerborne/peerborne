@@ -146,12 +146,12 @@ Release validation packs all eleven libraries and installs the exact tarballs in
 clean Node 26.13.1 consumer. It checks all supported library ESM and native
 CommonJS import paths, shared export identity, strict TypeScript typechecking
 for both module styles with NodeNext resolution, and a Vite build. The packages
-remain unpublished; this does not prove registry
-installation, browser runtime behavior, or packaged daemon execution. Until
-publication:
+target the `0.1.0` alpha release; local tarball validation does not replace
+live registry installation or multi-peer daemon checks. When developing from
+source:
 
 - use Yarn workspace package names such as `@peerborne/core`;
-- do not copy future `npm install` commands from issues or old documentation;
+- pack local tarballs with `yarn release:prepare <directory>` when testing unreleased changes outside the repository;
 - treat private signing keys, KEM keys, and document keys as distinct persisted
   data when designing an application;
 - consult the

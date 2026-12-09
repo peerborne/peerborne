@@ -1,17 +1,12 @@
 import { test } from '@jest/globals';
-import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { runNodeTestFixture } from '../../core/src/__testutils__/node-test-fixture.js';
 
 test('PeerborneDocument replicas reject crafted Loro payloads and stay in sync', async () => {
-  await promisify(execFile)(
-    process.execPath,
-    [
-      '--test',
-      fileURLToPath(
-        new URL('./peerborne-validation.fixture.mjs', import.meta.url),
-      ),
-    ],
-    { timeout: 60_000 },
+  await runNodeTestFixture(
+    fileURLToPath(
+      new URL('./peerborne-validation.fixture.mjs', import.meta.url),
+    ),
+    60_000,
   );
 }, 70_000);

@@ -315,6 +315,10 @@ export interface DocumentCheckpointState {
   hashes: string[];
   ancestors: string[];
   recentTips: [string, string][];
+  /** Recent reader and writer tips the retained tree does not describe, which a snapshot cannot cover. */
+  aclTips: [string, 'reader' | 'writer'][];
+  /** Each of `aclTips`' changes, serialized, in the same order. */
+  aclTipChanges: readonly Uint8Array[];
   ownBlocks: string[];
   gcCandidates: string[];
   /** Known changes the latest snapshot covers, so a restored replica serves without snapshotting again. */
@@ -367,13 +371,13 @@ export function checkpointDecode(value: unknown): Uint8Array {
 
 /*
  * Payload layout, with big-endian 32-bit lengths:
- *   magic     UTF-8 `peerborne/local-document-checkpoint/5`
+ *   magic     UTF-8 `peerborne/local-document-checkpoint/6`
  *   header    length and UTF-8 JSON of the fields that are not sections
  *   sections  each a length and its bytes, in CHECKPOINT_SECTIONS order
  * A changes section starts with its kind's index in CHECKPOINT_CHANGES_KINDS;
  * a list then holds a count and each item's length and bytes.
  */
-const CHECKPOINT_FORMAT = 'peerborne/local-document-checkpoint/5';
+const CHECKPOINT_FORMAT = 'peerborne/local-document-checkpoint/6';
 const CHECKPOINT_MAGIC = Uint8Array.from(CHECKPOINT_FORMAT, (value) =>
   value.charCodeAt(0),
 );
@@ -387,6 +391,7 @@ const CHECKPOINT_SECTIONS = [
   'readerActors',
   'message',
   'snapshotState',
+  'aclTipChanges',
 ] as const;
 const CHECKPOINT_HEADER_FIELDS = [
   'documentPath',
@@ -396,6 +401,7 @@ const CHECKPOINT_HEADER_FIELDS = [
   'hashes',
   'ancestors',
   'recentTips',
+  'aclTips',
   'ownBlocks',
   'gcCandidates',
   'snapshotCovered',
@@ -488,6 +494,7 @@ export function encodeCheckpointState(
     beekem?.digest,
     beekem?.parentTreeHash,
     ...state.readerKemKeys.map(([, key]) => key),
+    ...state.aclTipChanges,
   ])
     rawBytes += bytes?.length ?? 0;
   assertWithinLimit(rawBytes);
@@ -509,6 +516,7 @@ export function encodeCheckpointState(
       hashes: state.hashes,
       ancestors: state.ancestors,
       recentTips: state.recentTips,
+      aclTips: state.aclTips,
       ownBlocks: state.ownBlocks,
       gcCandidates: state.gcCandidates,
       snapshotCovered: state.snapshotCovered,
@@ -545,6 +553,7 @@ export function encodeCheckpointState(
     [state.readerActors],
     [state.message],
     snapshot === null ? [] : changesParts(snapshot.state),
+    changesParts({ kind: 'list', items: state.aclTipChanges }),
   ];
   const parts: Uint8Array[] = [CHECKPOINT_MAGIC, u32(header.length), header];
   for (const section of sections) {
@@ -653,7 +662,9 @@ export function decodeCheckpointState(
     readerActors,
     message,
     snapshotState,
+    aclTipSection,
   ] = CHECKPOINT_SECTIONS.map(() => reader.take(reader.u32())) as [
+    Uint8Array,
     Uint8Array,
     Uint8Array,
     Uint8Array,
@@ -733,6 +744,27 @@ export function decodeCheckpointState(
     }
     cid(entry[0]);
   });
+  array(state.aclTips);
+  const recentKinds = new Map<string, string>(state.recentTips);
+  const aclTips = new Set<string>();
+  for (const entry of state.aclTips) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      !['reader', 'writer'].includes(entry[1]) ||
+      recentKinds.get(entry[0]) !== entry[1] ||
+      aclTips.has(entry[0])
+    )
+      throw new TypeError('Invalid checkpoint ACL tip');
+    aclTips.add(entry[0]);
+  }
+  const aclTipChanges = readChanges(aclTipSection);
+  if (
+    aclTipChanges.kind !== 'list' ||
+    aclTipChanges.items.length !== aclTips.size ||
+    aclTipChanges.items.some((item) => item.length === 0)
+  )
+    throw new TypeError('Invalid checkpoint ACL tip');
   array(state.ownBlocks);
   const ownBlocks = new Set<string>();
   for (const block of state.ownBlocks) {
@@ -891,6 +923,8 @@ export function decodeCheckpointState(
     hashes: state.hashes,
     ancestors: state.ancestors,
     recentTips: state.recentTips,
+    aclTips: state.aclTips,
+    aclTipChanges: aclTipChanges.items,
     ownBlocks: state.ownBlocks,
     gcCandidates: state.gcCandidates,
     snapshotCovered: state.snapshotCovered,

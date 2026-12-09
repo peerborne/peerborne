@@ -147,6 +147,7 @@ export interface DocumentJournalCarriedFrame {
   readonly sequence: number;
   readonly nonce: Uint8Array;
   readonly changes: Uint8Array;
+  /** Frames that share one record are encoded with it once and restored sharing it. */
   readonly operationPaths: DocumentWritePaths;
   /** The authority head, parent hash and content hash its signed frame binds. */
   readonly authorityHead: Uint8Array;
@@ -169,8 +170,9 @@ const DOMAIN = Uint8Array.from(
 export const MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES = 16 * 1024 + 1;
 /**
  * Encoded bound of carried frames: 16 MiB of changes in the outbox or kept
- * for the controller and the frame being written, twice the 4 MiB of carried
- * paths for a re-sign in progress, each frame's signed binding, and framing.
+ * for the controller and the frame being written, twice the 4 MiB of distinct
+ * carried path records for a re-sign in progress, each frame's signed binding,
+ * and framing.
  */
 const MAX_CARRIED_BYTES = 28 * 1024 * 1024;
 const MAX_SNAPSHOT = 64 * 1024 * 1024,
@@ -285,6 +287,8 @@ function encodeItem(
     writer.integer(carried.length, 2);
     let previous: GroupSecurityDocumentContext | undefined,
       total = 0;
+    // A path record is written where a frame first uses it; later frames sharing it name its index.
+    const records = new Map<DocumentWritePaths, number>();
     for (const frame of carried) {
       if (!Number.isSafeInteger(frame.sequence) || frame.sequence < 1)
         throw new Error('Invalid journal carried frames');
@@ -301,7 +305,12 @@ function encodeItem(
         .integer(frame.sequence, 8)
         .fixed(copyUnsharedUint8Array(frame.nonce, 12, 12, 'frame nonce'))
         .bytes(frame.changes, 512 * 1024);
-      writePaths(part, frame.operationPaths);
+      const record = records.get(frame.operationPaths) ?? records.size;
+      part.integer(record, 2);
+      if (record === records.size) {
+        writePaths(part, frame.operationPaths);
+        records.set(frame.operationPaths, record);
+      }
       part
         .fixed(
           copyUnsharedUint8Array(frame.authorityHead, 32, 32, 'frame authority'),
@@ -407,6 +416,7 @@ function decodeItem(
     if (carried > MAX_DOCUMENT_JOURNAL_CARRIED_FRAMES)
       throw new Error('Invalid journal carried frames');
     carriedFrames = [];
+    const records: DocumentWritePaths[] = [];
     let previous: GroupSecurityDocumentContext | undefined;
     for (let index = 0; index < carried; index++) {
       const same = reader.number(1);
@@ -423,12 +433,18 @@ function decodeItem(
       previous = frameContext;
       const sequence = reader.number(8);
       if (!sequence) throw new Error('Invalid journal carried frames');
+      const nonce = reader.fixed(12),
+        changes = reader.bytes(512 * 1024),
+        record = reader.number(2);
+      if (record > records.length)
+        throw new Error('Invalid journal carried frames');
+      if (record === records.length) records.push(readPaths(reader));
       carriedFrames.push({
         context: frameContext,
         sequence,
-        nonce: reader.fixed(12),
-        changes: reader.bytes(512 * 1024),
-        operationPaths: readPaths(reader),
+        nonce,
+        changes,
+        operationPaths: records[record],
         authorityHead: reader.fixed(32),
         parent: reader.fixed(32),
         hash: reader.fixed(32),
