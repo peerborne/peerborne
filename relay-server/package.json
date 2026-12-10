@@ -15,7 +15,7 @@
     "@libp2p/autonat": "^3.0.33",
     "@libp2p/circuit-relay-v2": "^4.2.18",
     "@libp2p/crypto": "^5.2.0",
-    "@libp2p/gossipsub": "^17.2.2",
+    "@libp2p/gossipsub": "^17.2.4",
     "@libp2p/identify": "^4.1.19",
     "@libp2p/interface": "^3.4.0",
     "@libp2p/pubsub-peer-discovery": "^12.0.0",
@@ -25,7 +25,7 @@
     "uint8arraylist": "^3.0.2"
   },
   "resolutions": {
-    "@libp2p/gossipsub": "patch:@libp2p/gossipsub@npm%3A17.2.2#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.2-41fd37b576.patch",
+    "@libp2p/gossipsub": "patch:@libp2p/gossipsub@npm%3A17.2.5#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.5-39b8e00c86.patch",
     "glob": "14.0.6",
     "minimatch": "11.0.9",
     "tar": "8.1.3",

@@ -47,7 +47,7 @@
     "@tanstack/db": "^1.0.0-rc.1.5"
   },
   "devDependencies": {
-    "@tanstack/db": "1.0.0-rc.1.5",
+    "@tanstack/db": "1.0.0-rc.1.7",
     "@types/node": "^26.6.7",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.15",
