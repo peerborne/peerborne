@@ -1,5 +1,5 @@
 diff --git a/dist/src/gossipsub.js b/dist/src/gossipsub.js
-index 5454bd105860e331befe92036c511bfc148a3069..989c8ea328b1de597c4a0b84f20125d6033ae82c 100644
+index 81f6c0c7a282b08ca13ed16783e2a557c378f2e9..9614f84badac4592d9ec90c5211b46117530c76f 100644
 --- a/dist/src/gossipsub.js
 +++ b/dist/src/gossipsub.js
 @@ -29,6 +29,71 @@ var GossipStatusCode;
@@ -74,7 +74,7 @@ index 5454bd105860e331befe92036c511bfc148a3069..989c8ea328b1de597c4a0b84f20125d6
  export class GossipSub extends TypedEventEmitter {
      /**
       * The signature policy to follow by default
-@@ -2003,37 +2068,46 @@ export class GossipSub extends TypedEventEmitter {
+@@ -2026,37 +2091,46 @@ export class GossipSub extends TypedEventEmitter {
              this.piggybackGossip(id, rpc, ihave);
              this.gossip.delete(id);
          }
@@ -145,7 +145,7 @@ index 5454bd105860e331befe92036c511bfc148a3069..989c8ea328b1de597c4a0b84f20125d6
      /** Mutates `outRpc` adding graft and prune control messages */
      piggybackControl(id, outRpc, ctrl) {
 diff --git a/src/gossipsub.ts b/src/gossipsub.ts
-index 3b9383d8fcd8c6b7d1bb2cb349c6947fa328044c..69e333650a104d0148a84600fb5ba5d35f41fcf7 100644
+index f59c5684c6cc81f611728539d36c3617fed4554c..3884219c0af4a48474eb47bbfa13326e3c9b49f8 100644
 --- a/src/gossipsub.ts
 +++ b/src/gossipsub.ts
 @@ -102,6 +102,77 @@ type ReceivedMessageResult =
@@ -226,7 +226,7 @@ index 3b9383d8fcd8c6b7d1bb2cb349c6947fa328044c..69e333650a104d0148a84600fb5ba5d3
  export class GossipSub extends TypedEventEmitter<GossipSubEvents> implements TypedEventTarget<GossipSubEvents> {
    /**
     * The signature policy to follow by default
-@@ -2456,41 +2527,51 @@ export class GossipSub extends TypedEventEmitter<GossipSubEvents> implements Typ
+@@ -2480,41 +2551,51 @@ export class GossipSub extends TypedEventEmitter<GossipSubEvents> implements Typ
        this.gossip.delete(id)
      }
  

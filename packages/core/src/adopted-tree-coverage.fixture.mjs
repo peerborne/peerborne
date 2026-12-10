@@ -162,3 +162,68 @@ for (const adapter of ['yjs', 'automerge']) {
     assert.deepEqual(contents(device), contents(restored));
   });
 }
+
+test('yjs: an out-of-order update waiting in pendingStructs stays unrecorded and out of snapshots', async (t) => {
+  const a = await documentFixture({ adapter: 'yjs', index: 1, compaction });
+  t.after(() => a.close());
+  await a.document.change((doc) => {
+    doc.getArray('items').insert(0, ['a']);
+  });
+  const b = await replicaOf(a, 2, { adapter: 'yjs', compaction });
+  t.after(() => b.close());
+
+  await a.document.change((doc) => {
+    doc.getArray('items').insert(1, ['b']);
+  });
+  const missingFrame = await publishedMessage(a);
+  await a.document.change((doc) => {
+    doc.getArray('items').insert(2, ['c']);
+  });
+  const dependentFrame = await publishedMessage(a);
+  const dependentId = dependentFrame.changeId;
+  const prunedDependent = await signedMessage(a, {
+    changeId: dependentId,
+    changes: {
+      kind: dependentFrame.changes.kind,
+      change: dependentFrame.changes.change,
+    },
+  });
+
+  assert.equal(await b.document.sync(prunedDependent), true);
+  assert.equal(b.document._hashes.has(dependentId), false);
+  assert.notEqual(b.document._lastSyncMessage.changeId, dependentId);
+  assert.equal(
+    b.document._crdtProvider.hasPendingChanges(b.document._document),
+    true,
+  );
+
+  const snapshot = await b.document.snapshot();
+  const c = await replicaOf(a, 3, { adapter: 'yjs', compaction });
+  t.after(() => c.close());
+  assert.equal(
+    await c.document.sync(
+      await signedMessage(b, {
+        changeId: b.document._lastSyncMessage.changeId,
+        changes: b.document._lastSyncMessage.changes,
+        snapshot,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    c.document._crdtProvider.hasPendingChanges(c.document._document),
+    false,
+  );
+
+  assert.equal(await b.document.sync(missingFrame), true);
+  assert.equal(b.document._hashes.has(dependentId), true);
+  assert.equal(
+    b.document._crdtProvider.hasPendingChanges(b.document._document),
+    false,
+  );
+  assert.deepEqual(b.document.document.getArray('items').toJSON(), [
+    'a',
+    'b',
+    'c',
+  ]);
+});
