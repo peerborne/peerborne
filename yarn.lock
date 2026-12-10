@@ -3011,19 +3011,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@libp2p/peer-collections@npm:^7.0.21, @libp2p/peer-collections@npm:^7.0.33":
-  version: 7.0.33
-  resolution: "@libp2p/peer-collections@npm:7.0.33"
-  dependencies:
-    "@libp2p/interface": "npm:^3.4.0"
-    "@libp2p/peer-id": "npm:^6.0.18"
-    "@libp2p/utils": "npm:^7.4.6"
-    multiformats: "npm:^14.0.0"
-  checksum: 10/ecc2f4a3b6d90f5b6fdeed3c5bcd530c93dc2637d7c1c3cf50bbde44afc9bfda017318b43627eacabf76f5e169841a33b65dddd5f90aa779a6873cb057507338
-  languageName: node
-  linkType: hard
-
-"@libp2p/peer-collections@npm:^7.0.35":
+"@libp2p/peer-collections@npm:^7.0.21, @libp2p/peer-collections@npm:^7.0.33, @libp2p/peer-collections@npm:^7.0.35":
   version: 7.0.35
   resolution: "@libp2p/peer-collections@npm:7.0.35"
   dependencies:
