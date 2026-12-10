@@ -57,7 +57,6 @@ import {
   ContentDeleted,
   createDeleteSetFromStructStore,
   decodeSnapshotV2,
-  decodeStateVector,
   decodeUpdateV2,
   Doc,
   encodeSnapshotV2,
@@ -992,28 +991,47 @@ export class YjsProvider
     // detect changes.
     return document;
   }
+  hasIntegrated(document: Doc, changes: Uint8Array): boolean {
+    const summary = summarizeYjsChange(changes);
+    if (summary === null) return false;
+    for (const [client, end] of summary.structs)
+      if (!(getState(document.store, client) >= end)) return false;
+    if (summary.deletions.length > 0) {
+      for (const [client, ranges] of summary.deletions) {
+        const state = getState(document.store, client);
+        for (const { clock, len } of ranges)
+          if (!(state >= clock + len)) return false;
+      }
+      const deleted = createDeleteSetFromStructStore(document.store).clients;
+      for (const [client, ranges] of summary.deletions) {
+        const held = deleted.get(client) ?? [];
+        for (const { clock, len } of ranges)
+          if (!deletedRangeHeld(held, clock, len)) return false;
+      }
+    }
+    return true;
+  }
   getHistory(document: Doc): Uint8Array {
     // This intentionally encodes the full document state. getHistory() is
     // used for initial sync with new peers, so the complete state is needed.
     // Incremental deltas are handled by localChange() which captures only
     // the changes made during a single mutation via
     // Y.encodeStateAsUpdate(doc, lastSyncState).
-    return encodeStateAsUpdateV2(document);
+    return encodeIntegratedStateAsUpdateV2(document);
   }
   getSnapshot(document: Doc): Uint8Array {
-    return encodeStateAsUpdateV2(document);
+    return encodeIntegratedStateAsUpdateV2(document);
   }
   getChangesSinceSnapshot(
     document: Doc,
     snapshot: Uint8Array,
   ): Uint8Array | undefined {
+    if (!this.hasIntegrated(document, snapshot)) return undefined;
     const vector = encodeStateVectorFromUpdateV2(snapshot);
-    for (const [client, clock] of decodeStateVector(vector))
-      if (getState(document.store, client) < clock) return undefined;
     // Integrating edits into an existing document costs many times what
     // applying them within a full state does, so restore from the full state
     // unless few changes follow.
-    const changes = encodeStateAsUpdateV2(document, vector);
+    const changes = encodeIntegratedStateAsUpdateV2(document, vector);
     return changes.length <= snapshot.length / 32 ? changes : undefined;
   }
   hasPendingChanges(document: Doc): boolean {
@@ -1040,6 +1058,60 @@ export class YjsProvider
     } catch {
       return false;
     }
+  }
+}
+
+interface YjsChangeSummary {
+  readonly structs: ReadonlyArray<readonly [client: number, end: number]>;
+  readonly deletions: ReadonlyArray<
+    readonly [
+      client: number,
+      ranges: ReadonlyArray<{ readonly clock: number; readonly len: number }>,
+    ]
+  >;
+}
+
+const yjsChangeSummaries = new WeakMap<Uint8Array, YjsChangeSummary | null>();
+
+function summarizeYjsChange(changes: Uint8Array): YjsChangeSummary | null {
+  const cached = yjsChangeSummaries.get(changes);
+  if (cached !== undefined) return cached;
+  try {
+    const { structs, ds } = decodeUpdateV2(changes);
+    const ends = new Map<number, number>();
+    for (const struct of structs) {
+      if (struct instanceof Skip) continue;
+      const end = struct.id.clock + struct.length;
+      const previous = ends.get(struct.id.client);
+      if (previous === undefined || end > previous)
+        ends.set(struct.id.client, end);
+    }
+    const summary: YjsChangeSummary = {
+      structs: [...ends],
+      deletions: [...ds.clients],
+    };
+    yjsChangeSummaries.set(changes, summary);
+    return summary;
+  } catch {
+    yjsChangeSummaries.set(changes, null);
+    return null;
+  }
+}
+
+function encodeIntegratedStateAsUpdateV2(
+  document: Doc,
+  targetStateVector?: Uint8Array,
+): Uint8Array {
+  const { pendingStructs, pendingDs } = document.store;
+  if (pendingStructs === null && pendingDs === null)
+    return encodeStateAsUpdateV2(document, targetStateVector);
+  document.store.pendingStructs = null;
+  document.store.pendingDs = null;
+  try {
+    return encodeStateAsUpdateV2(document, targetStateVector);
+  } finally {
+    document.store.pendingStructs = pendingStructs;
+    document.store.pendingDs = pendingDs;
   }
 }
 

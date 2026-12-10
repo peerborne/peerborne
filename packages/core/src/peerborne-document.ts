@@ -3134,7 +3134,9 @@ export class PeerborneDocument<
     for (const cid of described) tips.delete(cid);
     let bytes = 0;
     for (const entry of tipNodes.values()) bytes += entry.bytes;
-    for (const [cid, node] of findInlineNodes(rootId, root, tips)) {
+    for (const [cid, node] of [
+      ...findInlineNodes(rootId, root, tips),
+    ].reverse()) {
       const copy = carryRemoteSubtree(
         cid,
         node,
@@ -3142,9 +3144,16 @@ export class PeerborneDocument<
         new Set(citedWithoutChanges(cid, node)),
       );
       const copyBytes = this._nodeFrameBytes(copy);
-      if (bytes + copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
-      bytes += copyBytes;
+      if (copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
+      bytes -= tipNodes.get(cid)?.bytes ?? 0;
+      tipNodes.delete(cid);
       tipNodes.set(cid, { node: copy, bytes: copyBytes });
+      bytes += copyBytes;
+      for (const [oldest, entry] of tipNodes) {
+        if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
+        tipNodes.delete(oldest);
+        bytes -= entry.bytes;
+      }
     }
   }
 
@@ -3513,7 +3522,9 @@ export class PeerborneDocument<
     for (let i = recorded.length - 1; i >= 0; i--) {
       this._trackTip(recorded[i]!, crdtDocumentChangeNode);
     }
-    for (const cid of recorded) this._adoptWaitingNode(cid);
+    for (let i = recorded.length - 1; i >= 0; i--) {
+      this._adoptWaitingNode(recorded[i]!);
+    }
     return recorded;
   }
 
@@ -3536,7 +3547,9 @@ export class PeerborneDocument<
     );
     let bytes = 0;
     for (const entry of nodes.values()) bytes += entry.bytes;
-    for (const [cid, node] of findInlineNodes(rootId, root, waiting)) {
+    for (const [cid, node] of [
+      ...findInlineNodes(rootId, root, waiting),
+    ].reverse()) {
       const copy = carryRemoteSubtree(
         cid,
         node,
@@ -3564,12 +3577,19 @@ export class PeerborneDocument<
     this._waitingNodes!.delete(cid);
     const tips = new Set(this._recentTips.map((tip) => tip.cid));
     if (!tips.has(cid)) return;
+    if (entry.bytes > MAX_CHANGE_FRAME_BYTES) return;
     const tipNodes = (this._tipNodes ??= new Map());
     let bytes = 0;
     for (const [tip, node] of tipNodes)
-      if (tips.has(tip)) bytes += node.bytes;
+      if (tips.has(tip) && tip !== cid) bytes += node.bytes;
       else tipNodes.delete(tip);
-    if (bytes + entry.bytes <= MAX_CHANGE_FRAME_BYTES) tipNodes.set(cid, entry);
+    tipNodes.set(cid, entry);
+    bytes += entry.bytes;
+    for (const [oldest, node] of tipNodes) {
+      if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
+      tipNodes.delete(oldest);
+      bytes -= node.bytes;
+    }
   }
 
   /**

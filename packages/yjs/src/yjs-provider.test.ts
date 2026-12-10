@@ -4296,6 +4296,103 @@ describe('YjsProvider pending changes', () => {
     expect(provider.hasPendingChanges(carol)).toBe(false);
     expect(carol.getArray('items').toJSON()).toEqual(['b', 'c']);
   });
+
+  test('hasIntegrated() is false while structs or deletions wait for dependencies, and rejects malformed updates', () => {
+    const provider = new YjsProvider();
+    const alice = provider.newDocument();
+    const [, insert] = provider.localChange(alice, 'insert', (doc) => {
+      doc.getArray('items').insert(0, ['a', 'b']);
+    });
+    const [, append] = provider.localChange(alice, 'append', (doc) => {
+      doc.getArray('items').insert(2, ['c']);
+    });
+    const [, remove] = provider.localChange(alice, 'remove', (doc) => {
+      doc.getArray('items').delete(0, 1);
+    });
+
+    const bob = provider.newDocument();
+    provider.remoteChange(bob, append);
+    expect(provider.hasIntegrated(bob, append)).toBe(false);
+    expect(provider.hasIntegrated(bob, append)).toBe(false);
+    provider.remoteChange(bob, insert);
+    expect(provider.hasIntegrated(bob, insert)).toBe(true);
+    expect(provider.hasIntegrated(bob, append)).toBe(true);
+
+    const carol = provider.newDocument();
+    provider.remoteChange(carol, remove);
+    expect(provider.hasIntegrated(carol, remove)).toBe(false);
+    provider.remoteChange(carol, insert);
+    expect(provider.hasIntegrated(carol, insert)).toBe(true);
+    expect(provider.hasIntegrated(carol, remove)).toBe(true);
+
+    for (const malformed of [
+      new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff]),
+      new Uint8Array([1]),
+      new TextEncoder().encode('not an update'),
+    ])
+      expect(provider.hasIntegrated(bob, malformed)).toBe(false);
+  });
+
+  test('getSnapshot(), getHistory(), and getChangesSinceSnapshot() omit pending structs and deletions', () => {
+    const provider = new YjsProvider();
+    const alice = provider.newDocument();
+    const [, base] = provider.localChange(alice, 'base', (doc) => {
+      doc.getText('t').insert(0, 'hello world '.repeat(200));
+    });
+    const [, missing] = provider.localChange(alice, 'missing', (doc) => {
+      doc.getArray('items').insert(0, ['a', 'b']);
+    });
+    const [, dependent] = provider.localChange(alice, 'dependent', (doc) => {
+      doc.getArray('items').insert(2, ['c']);
+    });
+    const [, remove] = provider.localChange(alice, 'remove', (doc) => {
+      doc.getArray('items').delete(0, 1);
+    });
+
+    const queued = provider.newDocument();
+    provider.remoteChange(queued, base);
+    const baseSnapshot = provider.getSnapshot(queued);
+    provider.remoteChange(queued, dependent);
+    provider.remoteChange(queued, remove);
+    expect(provider.hasPendingChanges(queued)).toBe(true);
+
+    const fromSnapshot = provider.remoteChange(
+      provider.newDocument(),
+      provider.getSnapshot(queued),
+    );
+    expect(provider.hasPendingChanges(fromSnapshot)).toBe(false);
+    expect(fromSnapshot.getText('t').toString()).toBe(queued.getText('t').toString());
+
+    const fromHistory = provider.remoteChange(
+      provider.newDocument(),
+      provider.getHistory(queued),
+    );
+    expect(provider.hasPendingChanges(fromHistory)).toBe(false);
+
+    const since = provider.getChangesSinceSnapshot(queued, baseSnapshot);
+    expect(since).toBeDefined();
+    const fromSince = provider.remoteChange(
+      provider.remoteChange(provider.newDocument(), baseSnapshot),
+      since!,
+    );
+    expect(provider.hasPendingChanges(fromSince)).toBe(false);
+
+    const deletedDoc = provider.remoteChange(
+      provider.remoteChange(provider.newDocument(), base),
+      missing,
+    );
+    const liveDoc = provider.remoteChange(
+      provider.remoteChange(provider.newDocument(), base),
+      missing,
+    );
+    provider.remoteChange(deletedDoc, remove);
+    expect(
+      provider.getChangesSinceSnapshot(
+        liveDoc,
+        provider.getSnapshot(deletedDoc),
+      ),
+    ).toBe(undefined);
+  });
 });
 
 describe('YjsProvider versions', () => {
