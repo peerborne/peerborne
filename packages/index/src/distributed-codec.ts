@@ -1,4 +1,9 @@
-import { canonicalJsonString } from './query-ast.js';
+import { DistributedSearchSigner, validateApplicationId } from './distributed-auth.js';
+import { decodeBase64Url, encodeBase64Url, isRecord } from './encoding.js';
+import { canonicalJsonString } from './canonical-hash.js';
+
+export const MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES = 64 * 1024;
+const MAX_ENVELOPE_SIGNATURE_BYTES = 1024;
 
 export function canonicalBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(canonicalJsonString(value));
@@ -30,6 +35,45 @@ export function parseBoundedJson(input: unknown, maxBytes: number): unknown {
   } catch {
     throw new TypeError('message is not valid JSON');
   }
+}
+
+export interface ParsedSignedEnvelope {
+  readonly payload: unknown;
+  readonly signerApplicationId: string;
+  readonly signature: Uint8Array;
+}
+
+export function parseSignedDistributedEnvelope(
+  input: unknown,
+  payloadKey: string,
+  maxBytes: number,
+  label: string,
+): ParsedSignedEnvelope {
+  const parsed = parseBoundedJson(input, maxBytes);
+  if (!isRecord(parsed)) throw new TypeError(`${label} must be an object`);
+  assertExactKeys(parsed, [payloadKey, 'signerApplicationId', 'signature']);
+  validateApplicationId(parsed.signerApplicationId);
+  const signature = decodeBase64Url(parsed.signature, MAX_ENVELOPE_SIGNATURE_BYTES);
+  return {
+    payload: parsed[payloadKey],
+    signerApplicationId: parsed.signerApplicationId,
+    signature,
+  };
+}
+
+export async function signDistributedEnvelope<K extends string, T>(
+  payloadKey: K,
+  payload: T,
+  signer: DistributedSearchSigner,
+  signingBytes: (signerApplicationId: string, payload: T) => Uint8Array,
+): Promise<Record<K, T> & { signerApplicationId: string; signature: string }> {
+  validateApplicationId(signer.applicationId);
+  const signature = await signer.sign(signingBytes(signer.applicationId, payload));
+  return {
+    [payloadKey]: payload,
+    signerApplicationId: signer.applicationId,
+    signature: encodeBase64Url(signature),
+  } as Record<K, T> & { signerApplicationId: string; signature: string };
 }
 
 export function assertExactKeys(

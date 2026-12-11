@@ -330,7 +330,8 @@
       "witness": "indexFieldPath_domain",
       "consumers": [
         "packages/index/src/field-projection.ts",
-        "packages/index/src/query-ast.ts"
+        "packages/index/src/schema-validation.ts",
+        "packages/index/src/distributed-search-wire.ts"
       ],
       "verifiedTargets": [
         "isIndexFieldPathSegment_ensures",
@@ -536,8 +537,9 @@
       "witness": "queryOrder_domain",
       "consumers": [
         "packages/index/src/query-ast.ts",
+        "packages/index/src/query-evaluator.ts",
         "packages/index/src/query-cursor.ts",
-        "packages/index/src/index-manager.ts"
+        "packages/index/src/query-execution.ts"
       ],
       "verifiedTargets": [
         "compareCodeUnits_ensures",

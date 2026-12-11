@@ -1,13 +1,17 @@
-import { DistributedSearchAuthorizer, DistributedSearchSigner, validateApplicationId } from './distributed-auth.js';
+import { DistributedSearchAuthorizer, DistributedSearchSigner } from './distributed-auth.js';
 import {
   assertExactKeys,
   canonicalBytes,
-  parseBoundedJson,
+  parseSignedDistributedEnvelope,
+  signDistributedEnvelope,
   validateBoundedText,
   validateUint64,
 } from './distributed-codec.js';
-import { decodeBase64Url, encodeBase64Url, isRecord } from './encoding.js';
-import { VerifiedDistributedIndexManifest } from './distributed-manifest.js';
+import { decodeBase64Url, isRecord, popcountBytes } from './encoding.js';
+import {
+  matchesVerifiedManifest,
+  VerifiedDistributedIndexManifest,
+} from './distributed-manifest.js';
 
 const MAX_ADVERTISEMENT_BYTES = 2 * 1024 * 1024;
 
@@ -68,13 +72,7 @@ export async function signRoutingAdvertisement(
   now = Date.now(),
 ): Promise<SignedRoutingAdvertisementV1> {
   const advertisement = validateAdvertisement(advertisementInput, manifest, now);
-  validateApplicationId(signer.applicationId);
-  const signature = await signer.sign(advertisementSigningBytes(signer.applicationId, advertisement));
-  return {
-    advertisement,
-    signerApplicationId: signer.applicationId,
-    signature: encodeBase64Url(signature),
-  };
+  return signDistributedEnvelope('advertisement', advertisement, signer, advertisementSigningBytes);
 }
 
 /** Stores bounded replacement snapshots; it never OR-merges untrusted filters. */
@@ -116,31 +114,33 @@ export class RoutingAdvertisementRegistry {
     authorizer: DistributedSearchAuthorizer,
     now = Date.now(),
   ): Promise<RoutingAdvertisementAcceptResult> {
-    let parsed: unknown;
     try {
       this._prune(now);
-      parsed = parseBoundedJson(input, MAX_ADVERTISEMENT_BYTES);
-      if (!isRecord(parsed)) return { accepted: false, reason: 'invalid' };
-      assertExactKeys(parsed, ['advertisement', 'signerApplicationId', 'signature']);
-      validateApplicationId(parsed.signerApplicationId);
-      const advertisement = validateAdvertisement(parsed.advertisement, manifest, now);
+      const envelope = parseSignedDistributedEnvelope(
+        input,
+        'advertisement',
+        MAX_ADVERTISEMENT_BYTES,
+        'signed advertisement',
+      );
+      const advertisement = validateAdvertisement(envelope.payload, manifest, now);
       if (advertisement.sourcePeerId !== transportPeerId) return { accepted: false, reason: 'wrong-peer' };
-      if (!sameManifest(advertisement, manifest)) return { accepted: false, reason: 'wrong-manifest' };
+      if (!matchesVerifiedManifest(advertisement as unknown as Record<string, unknown>, manifest)) {
+        return { accepted: false, reason: 'wrong-manifest' };
+      }
       const filter = decodeBase64Url(advertisement.filter, this._maxFilterBytes);
       if (filter.byteLength !== Math.ceil(advertisement.bitLength / 8)) {
         return { accepted: false, reason: 'invalid' };
       }
-      if (!await authorizer.authorize(parsed.signerApplicationId, 'advertise', advertisement.collectionId)) {
+      if (!await authorizer.authorize(envelope.signerApplicationId, 'advertise', advertisement.collectionId)) {
         return { accepted: false, reason: 'unauthorized' };
       }
-      const signature = decodeBase64Url(parsed.signature, 1024);
       if (!await authorizer.verify(
-        parsed.signerApplicationId,
-        advertisementSigningBytes(parsed.signerApplicationId, advertisement),
-        signature,
+        envelope.signerApplicationId,
+        advertisementSigningBytes(envelope.signerApplicationId, advertisement),
+        envelope.signature,
       )) return { accepted: false, reason: 'invalid' };
 
-      const fillRatio = countBits(filter) / advertisement.bitLength;
+      const fillRatio = popcountBytes(filter) / advertisement.bitLength;
       if (fillRatio > this._maxFillRatio) return { accepted: false, reason: 'saturated' };
       const key = stateKey(advertisement.collectionId, advertisement.indexName, transportPeerId);
       const sequence = BigInt(advertisement.sequence);
@@ -158,7 +158,7 @@ export class RoutingAdvertisementRegistry {
       this._lastIssuedAt.set(key, advertisement.issuedAt);
       this._states.set(key, {
         advertisement,
-        signerApplicationId: parsed.signerApplicationId,
+        signerApplicationId: envelope.signerApplicationId,
         fillRatio,
       });
       return { accepted: true };
@@ -248,17 +248,6 @@ function validateAdvertisement(
   return structuredClone(input) as RoutingAdvertisementV1;
 }
 
-function sameManifest(
-  advertisement: RoutingAdvertisementV1,
-  manifest: VerifiedDistributedIndexManifest,
-): boolean {
-  const value = manifest.manifest;
-  return advertisement.manifestHash === manifest.manifestHash &&
-    advertisement.collectionId === value.collectionId && advertisement.indexName === value.indexName &&
-    advertisement.schemaHash === value.schemaHash && advertisement.generation === value.generation &&
-    advertisement.keyEpoch === value.keyEpoch;
-}
-
 function advertisementSigningBytes(
   signerApplicationId: string,
   advertisement: RoutingAdvertisementV1,
@@ -268,16 +257,4 @@ function advertisementSigningBytes(
 
 function stateKey(collectionId: string, indexName: string, peerId: string): string {
   return `${collectionId}\u0000${indexName}\u0000${peerId}`;
-}
-
-function countBits(bytes: Uint8Array): number {
-  let count = 0;
-  for (const byte of bytes) {
-    let value = byte;
-    while (value) {
-      value &= value - 1;
-      count++;
-    }
-  }
-  return count;
 }

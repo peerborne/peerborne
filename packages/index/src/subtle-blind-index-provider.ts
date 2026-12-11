@@ -1,4 +1,5 @@
 import { BlindIndexProvider } from './blind-index-provider.js';
+import { encodeBase64Url } from './encoding.js';
 
 /**
  * WebCrypto-based BlindIndexProvider implementation.
@@ -158,11 +159,6 @@ export class SubtleBlindIndexProvider implements BlindIndexProvider {
   }
 
   private _truncateAndEncode(bytes: Uint8Array): string {
-    const truncated = bytes.slice(0, this._tokenLengthBytes);
-    let binary = '';
-    for (let i = 0; i < truncated.length; i++) {
-      binary += String.fromCharCode(truncated[i]);
-    }
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return encodeBase64Url(bytes.slice(0, this._tokenLengthBytes));
   }
 }

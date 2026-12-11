@@ -260,4 +260,20 @@ describe('IDBIndexStorage', () => {
       .rejects.toThrow('requires physical indexes and a schema identity');
     await expect(storage.get(indexName, '/doc/current')).resolves.toEqual({ title: 'Current', count: 1 });
   });
+
+  test('returns a deep clone from get so mutating nested fields does not affect stored state', async () => {
+    await storage.put(indexName, '/doc/nested', {
+      title: 'Nested',
+      meta: { nested: { label: 'original' } },
+    });
+    const first = await storage.get(indexName, '/doc/nested');
+    expect(first).toBeDefined();
+    ((first!.meta as Record<string, unknown>).nested as Record<string, unknown>).label = 'mutated';
+
+    const second = await storage.get(indexName, '/doc/nested');
+    expect(second).toEqual({
+      title: 'Nested',
+      meta: { nested: { label: 'original' } },
+    });
+  });
 });
