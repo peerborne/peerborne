@@ -810,3 +810,33 @@ test.each(['memory', 'indexeddb'] as const)(
     }
   },
 );
+
+test('IndexedDBDocumentJournalStore.commit preserves the specific pending validation error on abort', async () => {
+  const factory = new FakeIDBFactory();
+  const dbName = `journal-commit-error-${++databases}`;
+  const store = new IndexedDBDocumentJournalStore(dbName, factory);
+  const key = 'doc-commit-error';
+  const token = new Uint8Array(32).fill(7);
+  const entry = new Uint8Array(16).fill(1);
+  const accepted = new Uint8Array(16 + 32).fill(2);
+  try {
+    await store.stage(key, 0, token, entry, undefined, false);
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = factory.open(dbName, 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['pending'], 'readwrite');
+      tx.objectStore('pending').delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    await expect(
+      store.commit(key, 0, token, false, accepted),
+    ).rejects.toThrow('Pending journal changed');
+  } finally {
+    await store.close();
+  }
+});

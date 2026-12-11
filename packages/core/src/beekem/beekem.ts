@@ -11,82 +11,41 @@ import {
   WelcomeNodePublicKey,
 } from './types.js';
 import * as TreeMath from './tree-math.js';
-import {
-  eciesSeal,
-  eciesOpen,
-  ECIES_P256_PUBLIC_KEY_LENGTH,
-} from '../ecies.js';
-import { snapshotDeepEnumerableData } from '../internal/data-snapshot.js';
-import type { DeepDataSnapshotLimits } from '../internal/data-snapshot.js';
+import { ECIES_P256_PUBLIC_KEY_LENGTH } from '../ecies.js';
 import { copyUnsharedUint8Array, equalBytes } from '../internal/bytes.js';
 import {
-  beeKEMLeafTransitionAllowed,
   classifyBeeKEMGeneration,
   isAppendOnlyLeafCount,
   isCompetingBeeKEMEpoch,
 } from '../policy/beekem-transition.js';
-import { bytesToHex } from '../internal/hex.js';
-import { asciiBytes } from '../internal/big-endian.js';
+import {
+  decryptNodeKey,
+  decryptPathKeyBundle,
+  ECDH_ALGO,
+  encryptNodeKey,
+  encryptPathKeyBundle,
+  pathKeyPairMatches,
+  privateKeyMatchesPublicKey,
+  publicKeyEqualsBytes,
+  publicKeysEqual,
+  SINGLE_MEMBER_ROOT_V2_DOMAIN,
+  snapshotBeeKEMRuntimeInput,
+  toBuffer,
+  type PrivatePathKey,
+} from './beekem-crypto.js';
+import {
+  buildTreePublicKeySnapshot,
+  computePathUpdateDigest,
+  computeTreeHashV2,
+  importTreeSnapshot,
+  resolvePublicKeys,
+  validatePathUpdateInternalTransition,
+  validatePathUpdateLeafTransition,
+  validatePathUpdateV2,
+  validateWelcomeV2,
+} from './beekem-validation.js';
 
-/** ECDH curve used for tree key pairs. */
 const isArrayBufferView = ArrayBuffer.isView;
-const ECDH_CURVE = 'P-256';
-const ECDH_ALGO = { name: 'ECDH', namedCurve: ECDH_CURVE };
-const PATH_KEY_BUNDLE_MAGIC = new Uint8Array([0x53, 0x42, 0x4b, 0x42]);
-const PATH_KEY_BUNDLE_VERSION = 1;
-const MAX_PATH_KEYS = 64;
-const MAX_PRIVATE_KEY_BYTES = 4096;
-const BEEKEM_RUNTIME_INPUT_SNAPSHOT_LIMITS: DeepDataSnapshotLimits =
-  Object.freeze({
-    // The deepest supported shape is root -> path nodes -> bundle array ->
-    // bundle -> ciphertext. Keep a little headroom without admitting an
-    // attacker-controlled recursively nested graph.
-    maxDepth: 8,
-    // A maximum-width valid update contains the full public tree plus at most
-    // one disjoint copath resolution across all path nodes. Count records,
-    // arrays, and detached byte views with headroom above that legal shape.
-    maxObjects: 12 * MAX_BEEKEM_TREE_LEAVES,
-    maxProperties: 24 * MAX_BEEKEM_TREE_LEAVES,
-    maxArrayLength: 2 * MAX_BEEKEM_TREE_LEAVES - 1,
-    // Match the strict PathUpdate v2 wire decoder's aggregate byte budget.
-    maxValueBytes: 8 * 1024 * 1024,
-  });
-const TREE_HASH_V2_DOMAIN = asciiBytes('peerborne:beekem:tree-hash:v2');
-const SINGLE_MEMBER_ROOT_V2_DOMAIN = asciiBytes(
-  'peerborne:beekem:single-member-root:v2',
-);
-
-interface PrivatePathKey {
-  nodeIndex: number;
-  privateKey: CryptoKey;
-}
-
-/** Cast Uint8Array to ArrayBuffer for WebCrypto API compatibility. */
-function toBuffer(data: Uint8Array): ArrayBuffer {
-  return (data.buffer as ArrayBuffer).slice(
-    data.byteOffset,
-    data.byteOffset + data.byteLength,
-  );
-}
-
-function snapshotBeeKEMRuntimeInput<T extends object>(
-  value: T,
-  field: string,
-): T {
-  const snapshot = snapshotDeepEnumerableData(
-    value,
-    field,
-    BEEKEM_RUNTIME_INPUT_SNAPSHOT_LIMITS,
-  );
-  if (
-    snapshot === null ||
-    typeof snapshot !== 'object' ||
-    Array.isArray(snapshot)
-  ) {
-    throw new TypeError(`${field} must be a plain object`);
-  }
-  return snapshot;
-}
 
 /** A competing public successor for the last accepted predecessor. */
 export class BeeKEMCompetingEpochError extends Error {
@@ -153,7 +112,7 @@ export class BeeKEM {
       leafPublicKey,
       sealedLeafPrivateKey: sameLeaf
         ? null
-        : await this._encryptNodeKey(leaf.privateKey, recoveryPublicKey),
+        : await encryptNodeKey(leaf.privateKey, recoveryPublicKey),
       welcome:
         this._numLeaves === 1
           ? null
@@ -235,11 +194,11 @@ export class BeeKEM {
         const privateKey =
           stable.sealedLeafPrivateKey === null
             ? recoveryPrivateKey
-            : await staged._decryptNodeKey(
+            : await decryptNodeKey(
                 stable.sealedLeafPrivateKey,
                 recoveryPrivateKey,
               );
-        if (!(await staged._privateKeyMatchesPublicKey(privateKey, publicKey)))
+        if (!(await privateKeyMatchesPublicKey(privateKey, publicKey)))
           throw new Error('Recovery leaf key pair does not match');
         if (welcome === null) {
           await staged.initialize(privateKey, publicKey);
@@ -287,7 +246,7 @@ export class BeeKEM {
    */
   async initialize(privateKey: CryptoKey, publicKey: CryptoKey): Promise<void> {
     return this._runTransition(async (staged) => {
-      if (!(await staged._privateKeyMatchesPublicKey(privateKey, publicKey))) {
+      if (!(await privateKeyMatchesPublicKey(privateKey, publicKey))) {
         throw new Error('BeeKEM founder private key does not match public key');
       }
       staged._nodes.clear();
@@ -397,7 +356,7 @@ export class BeeKEM {
 
       // Build welcome message for the new member
       const welcome = await staged._buildWelcome(newLeafIndex, memberPublicKey);
-      staged._validateWelcomeV2(welcome);
+      validateWelcomeV2(welcome);
 
       return commit({ pathUpdate, welcome, rootSecret });
     });
@@ -597,7 +556,7 @@ export class BeeKEM {
     rootSecret: Uint8Array;
     disposition: 'applied' | 'duplicate';
   }> {
-    this._validatePathUpdateV2(update);
+    validatePathUpdateV2(update);
     const updateDigest = await this._computePathUpdateDigest(update);
 
     if (this._generation === null) {
@@ -666,8 +625,17 @@ export class BeeKEM {
     if (!equalBytes(currentTreeHash, update.parentTreeHash)) {
       throw new Error('BeeKEM v2 update parent tree hash mismatch');
     }
-    await this._validatePathUpdateLeafTransition(update, fixedLeaves);
-    await this._validatePathUpdateInternalTransition(update);
+    await validatePathUpdateLeafTransition(
+      this._nodes,
+      this._numLeaves,
+      update,
+      fixedLeaves,
+    );
+    await validatePathUpdateInternalTransition(
+      this._nodes,
+      this._numLeaves,
+      update,
+    );
 
     const { nextNodes } =
       await this._importValidatedPathUpdateSnapshot(update);
@@ -683,7 +651,7 @@ export class BeeKEM {
       const snapshotNode = nextNodes.get(nodeIndex);
       if (
         !snapshotNode?.publicKey ||
-        !(await this._publicKeysEqual(
+        !(await publicKeysEqual(
           currentNode.publicKey,
           snapshotNode.publicKey,
         ))
@@ -704,7 +672,7 @@ export class BeeKEM {
     if (
       !currentLeaf?.publicKey ||
       !currentLeaf.privateKey ||
-      !(await this._publicKeysEqual(
+      !(await publicKeysEqual(
         currentLeaf.publicKey,
         snapshotLeaf.publicKey,
       ))
@@ -731,7 +699,7 @@ export class BeeKEM {
           !recipientNode?.privateKey ||
           !recipientNode.publicKey ||
           !snapshotRecipient?.publicKey ||
-          !(await this._publicKeysEqual(
+          !(await publicKeysEqual(
             recipientNode.publicKey,
             snapshotRecipient.publicKey,
           ))
@@ -739,7 +707,7 @@ export class BeeKEM {
           continue;
         }
 
-        const privatePath = await this._decryptPathKeyBundle(
+        const privatePath = await decryptPathKeyBundle(
           bundle.ciphertext,
           recipientNode.privateKey,
           update.numLeaves,
@@ -769,7 +737,7 @@ export class BeeKEM {
       const node = nextNodes.get(entry.nodeIndex);
       if (
         !node?.publicKey ||
-        !(await this._pathKeyPairMatches(entry.privateKey, node.publicKey))
+        !(await pathKeyPairMatches(entry.privateKey, node.publicKey))
       ) {
         throw new Error(
           `BeeKEM v2 private key does not match path node ${entry.nodeIndex}`,
@@ -850,7 +818,7 @@ export class BeeKEM {
     const snapshotSender = nextNodes.get(update.senderLeafIndex);
     if (
       !snapshotSender?.publicKey ||
-      !(await this._publicKeyEqualsBytes(
+      !(await publicKeyEqualsBytes(
         snapshotSender.publicKey,
         update.senderLeafPublicKey,
       ))
@@ -867,7 +835,7 @@ export class BeeKEM {
       const snapshotNode = nextNodes.get(updateNode.nodeIndex);
       if (
         !snapshotNode?.publicKey ||
-        !(await this._publicKeyEqualsBytes(
+        !(await publicKeyEqualsBytes(
           snapshotNode.publicKey,
           updateNode.publicKey,
         ))
@@ -877,7 +845,7 @@ export class BeeKEM {
         );
       }
 
-      const expectedRecipients = this._resolvePublicKeys(
+      const expectedRecipients = resolvePublicKeys(
         senderCopath[i],
         update.numLeaves,
         nextNodes,
@@ -919,9 +887,9 @@ export class BeeKEM {
         if (!staged._isFresh()) {
           throw new Error('Cannot process Welcome on a non-fresh BeeKEM tree');
         }
-        staged._validateWelcomeV2(stableWelcome, localRecovery);
+        validateWelcomeV2(stableWelcome, localRecovery);
         if (
-          !(await staged._privateKeyMatchesPublicKey(privateKey, publicKey))
+          !(await privateKeyMatchesPublicKey(privateKey, publicKey))
         ) {
           throw new Error(
             'Welcome recipient private key does not match public key',
@@ -955,12 +923,12 @@ export class BeeKEM {
           );
 
           // Decrypt the private key for this node
-          const nodePrivateKey = await staged._decryptNodeKey(
+          const nodePrivateKey = await decryptNodeKey(
             pathKey.encryptedPrivateKey,
             currentPrivateKey,
           );
           if (
-            !(await staged._pathKeyPairMatches(nodePrivateKey, nodePublicKey))
+            !(await pathKeyPairMatches(nodePrivateKey, nodePublicKey))
           ) {
             throw new Error(
               `Welcome decrypted private key does not match path node ${pathKey.nodeIndex}`,
@@ -1456,7 +1424,7 @@ export class BeeKEM {
     const pathNodes: PathNodeUpdateV2[] = [];
     for (let i = 0; i < generatedPath.length; i++) {
       const generated = generatedPath[i];
-      const resolution = this._resolvePublicKeys(
+      const resolution = resolvePublicKeys(
         cp[i],
         this._numLeaves,
         nextNodes,
@@ -1470,7 +1438,7 @@ export class BeeKEM {
       const encryptedPathKeyBundles = await Promise.all(
         resolution.map(async (recipient) => ({
           recipientNodeIndex: recipient.nodeIndex,
-          ciphertext: await this._encryptPathKeyBundle(
+          ciphertext: await encryptPathKeyBundle(
             privatePath,
             recipient.publicKey,
             this._numLeaves,
@@ -1487,8 +1455,10 @@ export class BeeKEM {
     }
 
     const rootSecret = await this._getRootSecret(this._numLeaves, nextNodes);
-    const treeNodePublicKeys =
-      await this._buildTreePublicKeySnapshot(nextNodes);
+    const treeNodePublicKeys = await buildTreePublicKeySnapshot(
+      nextNodes,
+      this._numLeaves,
+    );
     const treeHash = await this._computeTreeHashV2(nextNodes, this._numLeaves);
     const pathUpdate: PathUpdateV2 = {
       version: 2,
@@ -1536,7 +1506,7 @@ export class BeeKEM {
       );
 
       // Encrypt this node's private key to the encryption key
-      const encryptedPrivateKey = await this._encryptNodeKey(
+      const encryptedPrivateKey = await encryptNodeKey(
         node.privateKey,
         encryptionKey,
       );
@@ -1598,743 +1568,28 @@ export class BeeKEM {
     };
   }
 
-  /**
-   * Encrypt a CryptoKey's PKCS8 representation using the shared ECIES
-   * primitive in `ecies.ts` (P-256 ECDH ephemeral + HKDF-SHA-256 +
-   * AES-256-GCM). The output format is documented in `ecies.ts`.
-   */
-  private async _encryptNodeKey(
+  private _encryptNodeKey(
     keyToEncrypt: CryptoKey,
     recipientPublicKey: CryptoKey,
   ): Promise<Uint8Array> {
-    const exportedKey = new Uint8Array(
-      await crypto.subtle.exportKey('pkcs8', keyToEncrypt),
-    );
-    return eciesSeal(exportedKey, recipientPublicKey);
+    return encryptNodeKey(keyToEncrypt, recipientPublicKey);
   }
 
-  /**
-   * Decrypt a node key encrypted via `_encryptNodeKey` / ECIES, and
-   * re-import the result as a P-256 ECDH private key.
-   */
-  private async _decryptNodeKey(
-    encryptedData: Uint8Array,
-    recipientPrivateKey: CryptoKey,
-  ): Promise<CryptoKey> {
-    const plaintext = await eciesOpen(encryptedData, recipientPrivateKey);
-
-    // Import as ECDH private key.
-    return crypto.subtle.importKey(
-      'pkcs8',
-      toBuffer(plaintext),
-      ECDH_ALGO,
-      true,
-      ['deriveBits'],
-    );
-  }
-
-  private async _encryptPathKeyBundle(
-    path: PrivatePathKey[],
-    recipientPublicKey: CryptoKey,
-    numLeaves: number,
-    generation: number,
-  ): Promise<Uint8Array> {
-    if (path.length === 0 || path.length > MAX_PATH_KEYS) {
-      throw new Error('BeeKEM path-key bundle has an invalid key count');
-    }
-    const exported = await Promise.all(
-      path.map(async (entry) => ({
-        nodeIndex: entry.nodeIndex,
-        privateKey: new Uint8Array(
-          await crypto.subtle.exportKey('pkcs8', entry.privateKey),
-        ),
-      })),
-    );
-    for (const entry of exported) {
-      if (
-        entry.privateKey.byteLength === 0 ||
-        entry.privateKey.byteLength > MAX_PRIVATE_KEY_BYTES
-      ) {
-        throw new Error('BeeKEM path-key bundle private key has invalid size');
-      }
-    }
-
-    const headerLength = 15;
-    const byteLength =
-      headerLength +
-      exported.reduce((sum, entry) => sum + 8 + entry.privateKey.byteLength, 0);
-    const plaintext = new Uint8Array(byteLength);
-    plaintext.set(PATH_KEY_BUNDLE_MAGIC, 0);
-    const view = new DataView(plaintext.buffer);
-    view.setUint8(4, PATH_KEY_BUNDLE_VERSION);
-    view.setUint32(5, numLeaves, false);
-    view.setUint32(9, generation, false);
-    view.setUint16(13, exported.length, false);
-    let offset = headerLength;
-    for (const entry of exported) {
-      view.setUint32(offset, entry.nodeIndex, false);
-      view.setUint32(offset + 4, entry.privateKey.byteLength, false);
-      offset += 8;
-      plaintext.set(entry.privateKey, offset);
-      offset += entry.privateKey.byteLength;
-    }
-    return eciesSeal(plaintext, recipientPublicKey);
-  }
-
-  private async _decryptPathKeyBundle(
-    ciphertext: Uint8Array,
-    recipientPrivateKey: CryptoKey,
-    expectedNumLeaves: number,
-    expectedGeneration: number,
-  ): Promise<PrivatePathKey[]> {
-    const plaintext = await eciesOpen(ciphertext, recipientPrivateKey);
-    if (plaintext.byteLength < 15) {
-      throw new Error('Malformed BeeKEM path-key bundle: truncated header');
-    }
-    if (
-      !PATH_KEY_BUNDLE_MAGIC.every((byte, i) => plaintext[i] === byte) ||
-      plaintext[4] !== PATH_KEY_BUNDLE_VERSION
-    ) {
-      throw new Error('Malformed BeeKEM path-key bundle: invalid header');
-    }
-    const view = new DataView(
-      plaintext.buffer,
-      plaintext.byteOffset,
-      plaintext.byteLength,
-    );
-    const numLeaves = view.getUint32(5, false);
-    const generation = view.getUint32(9, false);
-    if (numLeaves !== expectedNumLeaves || generation !== expectedGeneration) {
-      throw new Error('Malformed BeeKEM path-key bundle: context mismatch');
-    }
-    const count = view.getUint16(13, false);
-    if (count === 0 || count > MAX_PATH_KEYS) {
-      throw new Error('Malformed BeeKEM path-key bundle: invalid key count');
-    }
-
-    const result: PrivatePathKey[] = [];
-    const seen = new Set<number>();
-    let offset = 15;
-    for (let i = 0; i < count; i++) {
-      if (offset + 8 > plaintext.byteLength) {
-        throw new Error('Malformed BeeKEM path-key bundle: truncated entry');
-      }
-      const nodeIndex = view.getUint32(offset, false);
-      const keyLength = view.getUint32(offset + 4, false);
-      offset += 8;
-      if (
-        seen.has(nodeIndex) ||
-        keyLength === 0 ||
-        keyLength > MAX_PRIVATE_KEY_BYTES ||
-        offset + keyLength > plaintext.byteLength
-      ) {
-        throw new Error('Malformed BeeKEM path-key bundle: invalid entry');
-      }
-      seen.add(nodeIndex);
-      const privateKey = await crypto.subtle.importKey(
-        'pkcs8',
-        toBuffer(plaintext.slice(offset, offset + keyLength)),
-        ECDH_ALGO,
-        true,
-        ['deriveBits'],
-      );
-      result.push({ nodeIndex, privateKey });
-      offset += keyLength;
-    }
-    if (offset !== plaintext.byteLength) {
-      throw new Error('Malformed BeeKEM path-key bundle: trailing bytes');
-    }
-    return result;
-  }
-
-  private async _publicKeyEqualsBytes(
-    publicKey: CryptoKey,
-    raw: Uint8Array,
-  ): Promise<boolean> {
-    const exported = new Uint8Array(
-      await crypto.subtle.exportKey('raw', publicKey),
-    );
-    return equalBytes(exported, raw);
-  }
-
-  private async _publicKeysEqual(
-    left: CryptoKey,
-    right: CryptoKey,
-  ): Promise<boolean> {
-    const [leftRaw, rightRaw] = await Promise.all([
-      crypto.subtle.exportKey('raw', left),
-      crypto.subtle.exportKey('raw', right),
-    ]);
-    return equalBytes(new Uint8Array(leftRaw), new Uint8Array(rightRaw));
-  }
-
-  private async _pathKeyPairMatches(
-    privateKey: CryptoKey,
-    publicKey: CryptoKey,
-  ): Promise<boolean> {
-    // ECDH agreement alone cannot distinguish a point from its negation.
-    // Decrypted path keys are extractable so their exact public point can be checked.
-    // WebCrypto has no public-only projection of a private ECDH key. The JWK
-    // briefly contains the private scalar as an immutable string; retain only
-    // public coordinates, never log the JWK, and keep this in the trusted process.
-    const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', privateKey);
-    const advertised = await crypto.subtle.exportKey('jwk', publicKey);
-    return (
-      kty === 'EC' &&
-      crv === ECDH_CURVE &&
-      advertised.kty === kty &&
-      advertised.crv === crv &&
-      typeof x === 'string' &&
-      typeof y === 'string' &&
-      advertised.x === x &&
-      advertised.y === y
-    );
-  }
-
-  private async _privateKeyMatchesPublicKey(
-    privateKey: CryptoKey,
-    publicKey: CryptoKey,
-  ): Promise<boolean> {
-    const challenge = (await crypto.subtle.generateKey(ECDH_ALGO, false, [
-      'deriveBits',
-    ])) as CryptoKeyPair;
-    const privateSide = new Uint8Array(
-      await crypto.subtle.deriveBits(
-        { name: 'ECDH', public: challenge.publicKey },
-        privateKey,
-        256,
-      ),
-    );
-    let publicSide: Uint8Array | undefined;
-    try {
-      publicSide = new Uint8Array(
-        await crypto.subtle.deriveBits(
-          { name: 'ECDH', public: publicKey },
-          challenge.privateKey,
-          256,
-        ),
-      );
-      return equalBytes(privateSide, publicSide);
-    } finally {
-      privateSide.fill(0);
-      publicSide?.fill(0);
-    }
-  }
-
-  private _resolvePublicKeys(
-    nodeIndex: number,
-    numLeaves: number,
-    nodes: Map<number, TreeNode>,
-  ): Array<{ nodeIndex: number; publicKey: CryptoKey }> {
-    const node = nodes.get(nodeIndex);
-    if (node?.publicKey) {
-      return [{ nodeIndex, publicKey: node.publicKey }];
-    }
-    if (!TreeMath.isInternal(nodeIndex)) return [];
-    return [
-      ...this._resolvePublicKeys(TreeMath.left(nodeIndex), numLeaves, nodes),
-      ...this._resolvePublicKeys(
-        TreeMath.right(nodeIndex, numLeaves),
-        numLeaves,
-        nodes,
-      ),
-    ];
-  }
-
-  private _validateWelcomeV2(welcome: BeeKEMWelcomeV2, localRecovery = false): void {
-    if (
-      welcome.version !== 2 ||
-      !Number.isSafeInteger(welcome.generation) ||
-      welcome.generation < 1 ||
-      welcome.generation > 0xffffffff
-    ) {
-      throw new Error('Invalid BeeKEM Welcome v2 version or generation');
-    }
-    if (
-      !Number.isSafeInteger(welcome.numLeaves) ||
-      welcome.numLeaves < 2 ||
-      welcome.numLeaves > MAX_BEEKEM_TREE_LEAVES
-    ) {
-      throw new Error('Invalid BeeKEM Welcome v2 numLeaves');
-    }
-    const treeWidth = 2 * welcome.numLeaves - 1;
-    if (!Number.isSafeInteger(welcome.leafIndex) || welcome.leafIndex < 0 || welcome.leafIndex >= treeWidth ||
-        !TreeMath.isLeaf(welcome.leafIndex) || (!localRecovery && welcome.leafIndex !== TreeMath.leafToNodeIndex(welcome.numLeaves - 1))) {
-      throw new Error('Invalid BeeKEM Welcome v2 leaf index');
-    }
-    if (
-      welcome.pathKeys.length === 0 ||
-      welcome.pathKeys.length > MAX_PATH_KEYS ||
-      welcome.treeHash.byteLength !== 32
-    ) {
-      throw new Error('Invalid BeeKEM Welcome v2 path or tree hash size');
-    }
-
-    const directPath = TreeMath.directPath(
-      welcome.leafIndex,
-      welcome.numLeaves,
-    );
-    const directPathIndices = new Set(directPath);
-    const covered = new Set<number>([welcome.leafIndex]);
-    let previousPathOffset = -1;
-    for (const pathKey of welcome.pathKeys) {
-      const pathOffset = directPath.indexOf(pathKey.nodeIndex);
-      if (
-        pathOffset <= previousPathOffset ||
-        pathKey.nodeIndex < 0 ||
-        pathKey.nodeIndex >= treeWidth ||
-        covered.has(pathKey.nodeIndex) ||
-        pathKey.publicKey.byteLength !== 65 ||
-        pathKey.encryptedPrivateKey.byteLength === 0 ||
-        pathKey.encryptedPrivateKey.byteLength >
-          MAX_PATH_KEYS * (MAX_PRIVATE_KEY_BYTES + 8) + MAX_PRIVATE_KEY_BYTES
-      ) {
-        throw new Error('Invalid BeeKEM Welcome v2 path key');
-      }
-      previousPathOffset = pathOffset;
-      covered.add(pathKey.nodeIndex);
-    }
-    if (
-      welcome.pathKeys.at(-1)?.nodeIndex !== TreeMath.root(welcome.numLeaves)
-    ) {
-      throw new Error('Invalid BeeKEM Welcome v2 root path key');
-    }
-
-    for (const node of welcome.treeNodePublicKeys) {
-      if (
-        !Number.isSafeInteger(node.nodeIndex) ||
-        node.nodeIndex < 0 ||
-        node.nodeIndex >= treeWidth ||
-        covered.has(node.nodeIndex) ||
-        (node.publicKey !== null && node.publicKey.byteLength !== 65)
-      ) {
-        throw new Error('Invalid BeeKEM Welcome v2 tree snapshot entry');
-      }
-      if (directPathIndices.has(node.nodeIndex) && node.publicKey !== null) {
-        throw new Error(
-          'Invalid BeeKEM Welcome v2: omitted direct-path nodes must be blank',
-        );
-      }
-      covered.add(node.nodeIndex);
-    }
-    if (
-      covered.size !== treeWidth ||
-      Array.from({ length: treeWidth }, (_, index) => index).some(
-        (index) => !covered.has(index),
-      )
-    ) {
-      throw new Error('Incomplete BeeKEM Welcome v2 tree snapshot');
-    }
-  }
-
-  private _validatePathUpdateV2(update: PathUpdateV2): void {
-    if (update.version !== 2) {
-      throw new Error('Invalid BeeKEM v2 update version');
-    }
-    if (
-      !Number.isSafeInteger(update.generation) ||
-      update.generation < 1 ||
-      update.generation > 0xffffffff
-    ) {
-      throw new Error(
-        'BeeKEM v2 generation must be an integer from 1 to 2^32-1',
-      );
-    }
-    if (
-      !Number.isSafeInteger(update.numLeaves) ||
-      update.numLeaves < 1 ||
-      update.numLeaves > MAX_BEEKEM_TREE_LEAVES
-    ) {
-      throw new Error(
-        `BeeKEM v2 numLeaves must be an integer from 1 to ${MAX_BEEKEM_TREE_LEAVES}`,
-      );
-    }
-    const treeWidth = 2 * update.numLeaves - 1;
-    if (
-      !Number.isSafeInteger(update.senderLeafIndex) ||
-      update.senderLeafIndex < 0 ||
-      update.senderLeafIndex >= treeWidth ||
-      !TreeMath.isLeaf(update.senderLeafIndex)
-    ) {
-      throw new Error('BeeKEM v2 senderLeafIndex is invalid');
-    }
-    if (update.senderLeafPublicKey.byteLength !== 65) {
-      throw new Error('BeeKEM v2 sender leaf public key must be 65 bytes');
-    }
-    if (update.nodes.length > MAX_PATH_KEYS) {
-      throw new Error('BeeKEM v2 update has too many path nodes');
-    }
-    const nodeIndices = new Set<number>();
-    for (const node of update.nodes) {
-      if (
-        !Number.isSafeInteger(node.nodeIndex) ||
-        node.nodeIndex < 0 ||
-        node.nodeIndex >= treeWidth ||
-        !TreeMath.isInternal(node.nodeIndex) ||
-        nodeIndices.has(node.nodeIndex)
-      ) {
-        throw new Error('BeeKEM v2 update has an invalid path node');
-      }
-      nodeIndices.add(node.nodeIndex);
-      if (node.publicKey.byteLength !== 65) {
-        throw new Error('BeeKEM v2 path public key must be 65 bytes');
-      }
-      if (node.encryptedPathKeyBundles.length > update.numLeaves) {
-        throw new Error('BeeKEM v2 path node exceeds size bounds');
-      }
-      const recipients = new Set<number>();
-      for (const bundle of node.encryptedPathKeyBundles) {
-        if (
-          !Number.isSafeInteger(bundle.recipientNodeIndex) ||
-          bundle.recipientNodeIndex < 0 ||
-          bundle.recipientNodeIndex >= treeWidth ||
-          recipients.has(bundle.recipientNodeIndex) ||
-          bundle.ciphertext.byteLength === 0 ||
-          bundle.ciphertext.byteLength >
-            MAX_PATH_KEYS * (MAX_PRIVATE_KEY_BYTES + 8) + MAX_PRIVATE_KEY_BYTES
-        ) {
-          throw new Error(
-            'BeeKEM v2 update has an invalid or duplicate bundle',
-          );
-        }
-        recipients.add(bundle.recipientNodeIndex);
-      }
-    }
-    if (
-      update.treeNodePublicKeys.length !== treeWidth ||
-      update.treeHash.byteLength !== 32 ||
-      update.parentTreeHash.byteLength !== 32
-    ) {
-      throw new Error('BeeKEM v2 update has an invalid tree snapshot size');
-    }
-    const snapshotIndices = new Set<number>();
-    for (const entry of update.treeNodePublicKeys) {
-      if (
-        !Number.isSafeInteger(entry.nodeIndex) ||
-        entry.nodeIndex < 0 ||
-        entry.nodeIndex >= treeWidth ||
-        snapshotIndices.has(entry.nodeIndex) ||
-        (entry.publicKey !== null && entry.publicKey.byteLength !== 65)
-      ) {
-        throw new Error('BeeKEM v2 update has an invalid tree snapshot entry');
-      }
-      snapshotIndices.add(entry.nodeIndex);
-    }
-  }
-
-  /** Enforce the append-only leaf transition emitted by local producers. */
-  private async _validatePathUpdateLeafTransition(
-    update: PathUpdateV2,
-    fixedLeaves: boolean,
-  ): Promise<void> {
-    if (update.senderLeafIndex >= 2 * this._numLeaves) {
-      throw new Error('BeeKEM v2 update sender must be a current live leaf');
-    }
-    const nextPublicKeys = new Map(
-      update.treeNodePublicKeys.map((entry) => [
-        entry.nodeIndex,
-        entry.publicKey,
-      ]),
-    );
-    const nextLiveLeafKeys = new Set<string>();
-    for (
-      let leafPosition = 0;
-      leafPosition < update.numLeaves;
-      leafPosition++
-    ) {
-      const publicKey = nextPublicKeys.get(
-        TreeMath.leafToNodeIndex(leafPosition),
-      );
-      if (publicKey === null || publicKey === undefined) continue;
-      const fingerprint = bytesToHex(publicKey);
-      if (nextLiveLeafKeys.has(fingerprint)) {
-        throw new Error(
-          'BeeKEM v2 tree contains duplicate live leaf public keys',
-        );
-      }
-      nextLiveLeafKeys.add(fingerprint);
-    }
-    let removedLeaves = 0;
-    let senderLeafReplaced = false;
-    for (let leafPosition = 0; leafPosition < this._numLeaves; leafPosition++) {
-      const nodeIndex = TreeMath.leafToNodeIndex(leafPosition);
-      const currentPublicKey = this._nodes.get(nodeIndex)?.publicKey ?? null;
-      const nextPublicKey = nextPublicKeys.get(nodeIndex) ?? null;
-      if (!beeKEMLeafTransitionAllowed(currentPublicKey !== null, nextPublicKey !== null)) {
-        throw new Error('BeeKEM v2 update cannot reactivate an append-only blank leaf');
-      }
-      if (currentPublicKey === null) continue;
-      if (nodeIndex === update.senderLeafIndex) {
-        if (nextPublicKey === null) {
-          throw new Error('BeeKEM v2 update sender must remain live');
-        }
-        senderLeafReplaced =
-          fixedLeaves &&
-          !(await this._publicKeyEqualsBytes(currentPublicKey, nextPublicKey));
-        continue;
-      }
-      if (nextPublicKey === null) {
-        removedLeaves++;
-        continue;
-      }
-      if (
-        !(await this._publicKeyEqualsBytes(currentPublicKey, nextPublicKey))
-      ) {
-        throw new Error(
-          'BeeKEM v2 update cannot rewrite another live leaf public key',
-        );
-      }
-    }
-
-    if (fixedLeaves && removedLeaves !== 0) {
-      throw new Error('BeeKEM v2 member update cannot remove a leaf');
-    }
-    if (fixedLeaves && senderLeafReplaced) {
-      throw new Error('BeeKEM v2 member update cannot replace its leaf key');
-    }
-    if (update.numLeaves === this._numLeaves + 1) {
-      const appendedLeafIndex = TreeMath.leafToNodeIndex(this._numLeaves);
-      if (nextPublicKeys.get(appendedLeafIndex) === null) {
-        throw new Error('BeeKEM v2 append must add one live rightmost leaf');
-      }
-      if (removedLeaves !== 0) {
-        throw new Error('BeeKEM v2 append cannot remove an existing live leaf');
-      }
-    } else if (removedLeaves > 1) {
-      throw new Error(
-        'BeeKEM v2 same-size update cannot remove more than one live leaf',
-      );
-    }
-  }
-
-  /**
-   * Internal nodes off the sender's direct path carry no fresh key material,
-   * so the snapshot may only keep them unchanged, blank the direct path of a
-   * removed leaf, or blank the join path of an appended leaf. Accepting any
-   * other public key would let a member plant a key it controls in another
-   * subtree and read root secrets after its own removal.
-   */
-  private async _validatePathUpdateInternalTransition(
-    update: PathUpdateV2,
-  ): Promise<void> {
-    const nextPublicKeys = new Map(
-      update.treeNodePublicKeys.map((entry) => [
-        entry.nodeIndex,
-        entry.publicKey,
-      ]),
-    );
-    const senderPath = new Set(
-      TreeMath.directPath(update.senderLeafIndex, update.numLeaves),
-    );
-    const mustBlank = new Set<number>();
-    for (let leafPosition = 0; leafPosition < this._numLeaves; leafPosition++) {
-      const nodeIndex = TreeMath.leafToNodeIndex(leafPosition);
-      if (
-        this._nodes.get(nodeIndex)?.publicKey &&
-        (nextPublicKeys.get(nodeIndex) ?? null) === null
-      ) {
-        for (const pathIndex of TreeMath.directPath(
-          nodeIndex,
-          this._numLeaves,
-        )) {
-          mustBlank.add(pathIndex);
-        }
-      }
-    }
-    const mayBlank = new Set<number>(
-      update.numLeaves === this._numLeaves + 1
-        ? TreeMath.directPath(
-            TreeMath.leafToNodeIndex(this._numLeaves),
-            update.numLeaves,
-          )
-        : [],
-    );
-    const currentWidth = 2 * this._numLeaves - 1;
-    const nextWidth = 2 * update.numLeaves - 1;
-    for (let nodeIndex = 1; nodeIndex < nextWidth; nodeIndex += 2) {
-      if (senderPath.has(nodeIndex)) continue;
-      const nextPublicKey = nextPublicKeys.get(nodeIndex) ?? null;
-      if (mustBlank.has(nodeIndex)) {
-        if (nextPublicKey !== null) {
-          throw new Error(
-            `BeeKEM v2 update must blank removed-path node ${nodeIndex}`,
-          );
-        }
-        continue;
-      }
-      if (nextPublicKey === null && mayBlank.has(nodeIndex)) continue;
-      const currentPublicKey =
-        nodeIndex < currentWidth
-          ? (this._nodes.get(nodeIndex)?.publicKey ?? null)
-          : null;
-      if (currentPublicKey === null && nextPublicKey === null) continue;
-      if (
-        currentPublicKey === null ||
-        nextPublicKey === null ||
-        !(await this._publicKeyEqualsBytes(currentPublicKey, nextPublicKey))
-      ) {
-        throw new Error(
-          `BeeKEM v2 update cannot change internal node ${nodeIndex} outside the sender path`,
-        );
-      }
-    }
-  }
-
-  private async _buildTreePublicKeySnapshot(
-    nodes: Map<number, TreeNode>,
-  ): Promise<WelcomeNodePublicKey[]> {
-    const snapshot: WelcomeNodePublicKey[] = [];
-    const treeWidth = 2 * this._numLeaves - 1;
-    for (let nodeIndex = 0; nodeIndex < treeWidth; nodeIndex++) {
-      const node = nodes.get(nodeIndex);
-      snapshot.push({
-        nodeIndex,
-        publicKey: node?.publicKey
-          ? new Uint8Array(await crypto.subtle.exportKey('raw', node.publicKey))
-          : null,
-      });
-    }
-    return snapshot;
-  }
-
-  private async _importTreeSnapshot(
+  private _importTreeSnapshot(
     snapshot: WelcomeNodePublicKey[],
     numLeaves: number,
   ): Promise<Map<number, TreeNode>> {
-    const treeWidth = 2 * numLeaves - 1;
-    if (snapshot.length !== treeWidth) {
-      throw new Error('BeeKEM v2 tree snapshot has the wrong width');
-    }
-    const nodes = new Map<number, TreeNode>();
-    for (const entry of snapshot) {
-      const publicKey =
-        entry.publicKey === null
-          ? null
-          : await crypto.subtle.importKey(
-              'raw',
-              toBuffer(entry.publicKey),
-              ECDH_ALGO,
-              true,
-              [],
-            );
-      nodes.set(
-        entry.nodeIndex,
-        TreeMath.isLeaf(entry.nodeIndex)
-          ? { type: 'leaf', index: entry.nodeIndex, publicKey }
-          : { type: 'internal', index: entry.nodeIndex, publicKey },
-      );
-    }
-    return nodes;
+    return importTreeSnapshot(snapshot, numLeaves);
   }
 
-  private async _computePathUpdateDigest(
-    update: PathUpdateV2,
-  ): Promise<Uint8Array> {
-    const parts: Uint8Array[] = [];
-    const addUint32 = (value: number) => {
-      const bytes = new Uint8Array(4);
-      new DataView(bytes.buffer).setUint32(0, value, false);
-      parts.push(bytes);
-    };
-    const addBytes = (bytes: Uint8Array) => {
-      addUint32(bytes.byteLength);
-      parts.push(bytes);
-    };
-
-    addUint32(update.version);
-    addUint32(update.generation);
-    addBytes(update.parentTreeHash);
-    addUint32(update.numLeaves);
-    addUint32(update.senderLeafIndex);
-    addBytes(update.senderLeafPublicKey);
-    addUint32(update.nodes.length);
-    for (const node of update.nodes) {
-      addUint32(node.nodeIndex);
-      addBytes(node.publicKey);
-      addUint32(node.encryptedPathKeyBundles.length);
-      for (const bundle of node.encryptedPathKeyBundles) {
-        addUint32(bundle.recipientNodeIndex);
-        addBytes(bundle.ciphertext);
-      }
-    }
-    addUint32(update.treeNodePublicKeys.length);
-    for (const entry of update.treeNodePublicKeys) {
-      addUint32(entry.nodeIndex);
-      if (entry.publicKey === null) {
-        addUint32(0xffffffff);
-      } else {
-        addBytes(entry.publicKey);
-      }
-    }
-    addBytes(update.treeHash);
-
-    const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
-    const input = new Uint8Array(total);
-    let offset = 0;
-    for (const part of parts) {
-      input.set(part, offset);
-      offset += part.byteLength;
-    }
-    return new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+  private _computePathUpdateDigest(update: PathUpdateV2): Promise<Uint8Array> {
+    return computePathUpdateDigest(update);
   }
 
-  /**
-   * Commit to the exact v2 tree shape and every indexed public-key slot.
-   *
-   * Format:
-   *   domain || numLeaves:u32 || treeWidth:u32 ||
-   *   repeated(index:u32 || type:u8 || present:u8 || keyLength:u32 || key)
-   */
-  private async _computeTreeHashV2(
+  private _computeTreeHashV2(
     nodes: Map<number, TreeNode>,
     numLeaves: number,
   ): Promise<Uint8Array> {
-    const treeWidth = 2 * numLeaves - 1;
-    const parts: Uint8Array[] = [TREE_HASH_V2_DOMAIN];
-    const liveLeafPublicKeys = new Set<string>();
-    const addUint32 = (value: number) => {
-      const encoded = new Uint8Array(4);
-      new DataView(encoded.buffer).setUint32(0, value, false);
-      parts.push(encoded);
-    };
-
-    addUint32(numLeaves);
-    addUint32(treeWidth);
-    for (let nodeIndex = 0; nodeIndex < treeWidth; nodeIndex++) {
-      const node = nodes.get(nodeIndex);
-      addUint32(nodeIndex);
-      parts.push(new Uint8Array([TreeMath.isLeaf(nodeIndex) ? 0 : 1]));
-
-      if (!node?.publicKey) {
-        parts.push(new Uint8Array([0]));
-        addUint32(0);
-        continue;
-      }
-
-      const publicKey = new Uint8Array(
-        await crypto.subtle.exportKey('raw', node.publicKey),
-      );
-      if (TreeMath.isLeaf(nodeIndex)) {
-        const fingerprint = bytesToHex(publicKey);
-        if (liveLeafPublicKeys.has(fingerprint)) {
-          throw new Error(
-            'BeeKEM v2 tree contains duplicate live leaf public keys',
-          );
-        }
-        liveLeafPublicKeys.add(fingerprint);
-      }
-      parts.push(new Uint8Array([1]));
-      addUint32(publicKey.byteLength);
-      parts.push(publicKey);
-    }
-
-    const totalLength = parts.reduce((sum, part) => sum + part.byteLength, 0);
-    const input = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const part of parts) {
-      input.set(part, offset);
-      offset += part.byteLength;
-    }
-    return new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+    return computeTreeHashV2(nodes, numLeaves);
   }
 }

@@ -590,7 +590,7 @@
       "path": "packages/core/src/policy/journal-index.ts",
       "functions": ["isDocumentJournalIndexValid"],
       "witness": "journalIndex_domain",
-      "consumers": ["packages/core/src/document-journal-store.ts"],
+      "consumers": ["packages/core/src/document-journal-store-idb.ts"],
       "verifiedTargets": ["isDocumentJournalIndexValid"],
       "solverSeeds": [1, 2, 7, 19]
     },
@@ -607,7 +607,7 @@
         "packages/core/src/group-security-transition-record.ts",
         "packages/core/src/invitation-framing.ts",
         "packages/core/src/internal/document-binary.ts",
-        "packages/core/src/document-journal-store.ts"
+        "packages/core/src/document-journal-store-shared.ts"
       ],
       "verifiedTargets": [
         "boundedFieldEnd_ensures",
@@ -701,7 +701,7 @@
       "consumers": [
         "packages/core/src/document-replay-journal.ts",
         "packages/core/src/document-authority-log.ts",
-        "packages/core/src/document-journal-store.ts",
+        "packages/core/src/document-journal-store-idb.ts",
         "packages/core/src/coordinated-document.ts"
       ],
       "verifiedTargets": [
@@ -808,7 +808,11 @@
         "isJournalCommitCurrent"
       ],
       "witness": "journalStore_domain",
-      "consumers": ["packages/core/src/document-journal-store.ts"],
+      "consumers": [
+        "packages/core/src/document-journal-store-shared.ts",
+        "packages/core/src/document-journal-store-memory.ts",
+        "packages/core/src/document-journal-store-idb.ts"
+      ],
       "verifiedTargets": [
         "planJournalPublication",
         "classifyJournalStage_ensures",

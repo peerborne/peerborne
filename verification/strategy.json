@@ -94,7 +94,12 @@
       "sources": [
         "packages/core/src/policy/journal-store.ts",
         "packages/core/src/document-journal-store.ts",
-        "packages/core/src/document-replay-journal.ts"
+        "packages/core/src/document-journal-store-shared.ts",
+        "packages/core/src/document-journal-store-memory.ts",
+        "packages/core/src/document-journal-store-idb.ts",
+        "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts"
       ]
     },
     {
@@ -149,6 +154,8 @@
       "evidence": ["packages/core/src/beekem/local-state.test.ts"],
       "sources": [
         "packages/core/src/beekem/beekem.ts",
+        "packages/core/src/beekem/beekem-crypto.ts",
+        "packages/core/src/beekem/beekem-validation.ts",
         "packages/core/src/document-checkpoint.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/policy/beekem-transition.ts"
@@ -253,6 +260,8 @@
         "packages/core/src/invitation-policy.ts",
         "packages/core/src/store-lifecycle.ts",
         "packages/core/src/group-state-store.ts",
+        "packages/core/src/group-state-store-types.ts",
+        "packages/core/src/group-state-store-validation.ts",
         "packages/core/src/keychain-canonical.ts",
         "packages/core/src/group-security-coordinator.ts"
       ]
@@ -470,6 +479,8 @@
         "packages/core/src/coordinated-document.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts",
         "packages/core/src/delivery-evidence.ts"
       ]
     },
@@ -510,6 +521,8 @@
       "evidence": ["packages/core/src/document-journal-divergence.test.ts"],
       "sources": [
         "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts",
         "packages/core/src/document-field-authorization.ts",
         "packages/core/src/coordinated-document.ts",
         "packages/core/src/policy/document-journal.ts",
@@ -531,7 +544,12 @@
         "packages/core/src/document-security-wire.ts",
         "packages/core/src/document-authority-log.ts",
         "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts",
         "packages/core/src/document-journal-store.ts",
+        "packages/core/src/document-journal-store-shared.ts",
+        "packages/core/src/document-journal-store-memory.ts",
+        "packages/core/src/document-journal-store-idb.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/policy/document-authority.ts",
         "packages/core/src/group-security-coordinator.ts",
@@ -546,7 +564,12 @@
       "sources": [
         "packages/core/src/policy/document-journal.ts",
         "packages/core/src/document-replay-journal.ts",
-        "packages/core/src/document-journal-store.ts"
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts",
+        "packages/core/src/document-journal-store.ts",
+        "packages/core/src/document-journal-store-shared.ts",
+        "packages/core/src/document-journal-store-memory.ts",
+        "packages/core/src/document-journal-store-idb.ts"
       ]
     },
     {
@@ -559,7 +582,12 @@
         "packages/core/src/policy/journal-index.ts",
         "packages/core/src/policy/frame-layout.ts",
         "packages/core/src/document-journal-store.ts",
-        "packages/core/src/document-replay-journal.ts"
+        "packages/core/src/document-journal-store-shared.ts",
+        "packages/core/src/document-journal-store-memory.ts",
+        "packages/core/src/document-journal-store-idb.ts",
+        "packages/core/src/document-replay-journal.ts",
+        "packages/core/src/document-replay-journal-types.ts",
+        "packages/core/src/document-replay-journal-codec.ts"
       ]
     },
     {
