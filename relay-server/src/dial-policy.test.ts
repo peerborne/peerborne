@@ -1,7 +1,7 @@
 import { describe, expect, test } from '@jest/globals'
 import { multiaddr } from '@multiformats/multiaddr'
-import { denyLocalNetworkDial, isLocalNetworkAddress } from '../dial-policy.js'
-import { GatewayLimiter, demoGatewayLimits } from '../gateway-limits.js'
+import { denyLocalNetworkDial, isLocalNetworkAddress } from './dial-policy.js'
+import { GatewayLimiter, demoGatewayLimits } from './gateway-limits.js'
 
 describe('relay outbound dial policy', () => {
   test.each([

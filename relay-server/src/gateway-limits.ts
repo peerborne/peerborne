@@ -1,5 +1,6 @@
 import { isIPv4, isIPv6 } from 'node:net'
 import { performance } from 'node:perf_hooks'
+import { parseStrictPositiveSafeInteger } from './config.js'
 import { RefillingBucket } from './refilling-bucket.js'
 
 export const demoGatewayLimits = {
@@ -218,9 +219,7 @@ function windowBytesFromEnv(
 ): number {
   const value = env[name]
   if (value === undefined) return fallback
-  const bytes = /^[1-9]\d*$/.test(value) ? Number(value) : NaN
-  if (!Number.isSafeInteger(bytes)) throw new Error(`${name} must be a positive integer`)
-  return bytes
+  return parseStrictPositiveSafeInteger(value, name)
 }
 
 export function gatewayLimitsFromEnv(

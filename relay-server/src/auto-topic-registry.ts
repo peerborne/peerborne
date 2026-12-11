@@ -4,13 +4,15 @@ import type {
 } from './topic-policy.js'
 import { shouldAutoSubscribe } from './topic-policy.js'
 
+export type AutoTopicSkipReason = AutoSubscribeSkipReason | 'PeerCapReached'
+
 export type AutoTopicAction =
   | { readonly action: 'subscribe'; readonly topic: string }
   | { readonly action: 'unsubscribe'; readonly topic: string }
   | {
       readonly action: 'skip'
       readonly topic: string
-      readonly reason?: AutoSubscribeSkipReason
+      readonly reason?: AutoTopicSkipReason
     }
 
 interface AutoTopicRegistryOptions {

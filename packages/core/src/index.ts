@@ -149,6 +149,7 @@ import {
 } from './load-quorum.js';
 import {
   documentTopic,
+  DEFAULT_COORDINATED_TOPIC_PREFIX,
   DEFAULT_DOCUMENT_TOPIC_PREFIX,
   DEFAULT_PEER_DISCOVERY_TOPIC,
 } from './document-topic.js';
@@ -301,6 +302,7 @@ export {
   NetworkStats,
   // Utilities
   documentTopic,
+  DEFAULT_COORDINATED_TOPIC_PREFIX,
   DEFAULT_DOCUMENT_TOPIC_PREFIX,
   DEFAULT_PEER_DISCOVERY_TOPIC,
   LRUCache,

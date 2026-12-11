@@ -17,10 +17,10 @@ import {
   DEFAULT_TOPIC_ALLOWLIST,
   DEFAULT_WS_PORT,
   PUBSUB_PEER_DISCOVERY_TOPIC,
-  circuitRelayServerOptions,
   listenAddresses,
   loadConfig,
 } from './config.js'
+import { circuitRelayServerOptions } from './libp2p-options.js'
 
 describe('loadConfig', () => {
   describe('defaults', () => {

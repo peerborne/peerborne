@@ -1,6 +1,9 @@
 /** Default namespace prefix for document pubsub topics. */
 export const DEFAULT_DOCUMENT_TOPIC_PREFIX = '/peerborne/document/v3/';
 
+/** Default namespace prefix for coordinated document pubsub topics. */
+export const DEFAULT_COORDINATED_TOPIC_PREFIX = 'peerborne/coordinated/v1/';
+
 /** Shared GossipSub peer-discovery topic for browser, Node, and relay peers. */
 export const DEFAULT_PEER_DISCOVERY_TOPIC =
   'peerborne._peer-discovery._p2p._pubsub';

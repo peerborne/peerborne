@@ -10,7 +10,8 @@ import {
 } from '@libp2p/circuit-relay-v2'
 import { generateKeyPair } from '@libp2p/crypto/keys'
 import type { Libp2p, PrivateKey } from '@libp2p/interface'
-import { circuitRelayServerOptions, loadConfig } from './config.js'
+import { loadConfig } from './config.js'
+import { circuitRelayServerOptions } from './libp2p-options.js'
 import { releaseReservationsOnDisconnect } from './reservations.js'
 
 async function waitFor(condition: () => boolean, description: string): Promise<void> {

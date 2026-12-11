@@ -36,17 +36,11 @@ async function readIdentity(filePath: string): Promise<PrivateKey> {
   return key
 }
 
-async function createOrReadIdentity(filePath: string): Promise<PrivateKey> {
-  try {
-    return await readIdentity(filePath)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw error
-    }
-  }
-
+export async function writeRelayIdentityIfAbsent(
+  filePath: string,
+  key: PrivateKey,
+): Promise<{ readonly created: boolean; readonly key: PrivateKey }> {
   await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-  const key = await generateKeyPair('Ed25519')
   const serialized = privateKeyToProtobuf(key)
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
   const handle = await open(
@@ -70,15 +64,28 @@ async function createOrReadIdentity(filePath: string): Promise<PrivateKey> {
     } finally {
       await directory.close()
     }
-    return key
+    return { created: true, key }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
       throw error
     }
-    return await readIdentity(filePath)
+    return { created: false, key: await readIdentity(filePath) }
   } finally {
     await unlink(temporaryPath).catch(() => undefined)
   }
+}
+
+async function createOrReadIdentity(filePath: string): Promise<PrivateKey> {
+  try {
+    return await readIdentity(filePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  }
+
+  const key = await generateKeyPair('Ed25519')
+  return (await writeRelayIdentityIfAbsent(filePath, key)).key
 }
 
 /** Load a stable libp2p identity, creating it with mode 0600 when absent. */

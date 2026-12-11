@@ -9,7 +9,8 @@ import { peerIdFromPrivateKey } from '@libp2p/peer-id'
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery'
 import { tcp } from '@libp2p/tcp'
 import { createLibp2p } from 'libp2p'
-import { loadConfig, PUBSUB_PEER_DISCOVERY_TOPIC, relayPubsubOptions } from './config.js'
+import { loadConfig, PUBSUB_PEER_DISCOVERY_TOPIC } from './config.js'
+import { relayPubsubOptions } from './libp2p-options.js'
 import { DiscoveryTopicGuard, discoveryTopicLimits, guardDiscoveryTopic } from './discovery-topic.js'
 
 const topic = PUBSUB_PEER_DISCOVERY_TOPIC
