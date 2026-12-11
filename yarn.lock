@@ -4585,7 +4585,7 @@ __metadata:
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
-    hono: "npm:^4.13.21"
+    hono: "npm:^5.0.0"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
     typescript: "npm:^6.0.3"
@@ -9385,10 +9385,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hono@npm:^4.13.21":
-  version: 4.13.21
-  resolution: "hono@npm:4.13.21"
-  checksum: 10/bb14ae4feb17ad27599bf6e45539e607f76fa027f7088af5f88c34751bac601d28d757c3c7db0a3782a3b9a7743ab4e648e6eae26e851d9534a0c3d2331a2cf4
+"hono@npm:^5.0.0":
+  version: 5.0.0
+  resolution: "hono@npm:5.0.0"
+  checksum: 10/2cd04b25748acdff311dcce2c4415e8f8117336808648bae39d8cfa14917fbe8e5cd1e1e545b29588a80b9f6c292b412a7d1ee7db1cc6c91c2863cb27052205a
   languageName: node
   linkType: hard
 
