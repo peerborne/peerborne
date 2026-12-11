@@ -718,6 +718,10 @@ export class LoroProvider implements CRDTProvider<
     );
   }
 
+  hasPendingChanges(document: LoroDoc): boolean {
+    return (waitingUpdates.get(document)?.size ?? 0) > 0;
+  }
+
   getHistory(document: LoroDoc): Uint8Array {
     return document.export({ mode: 'update' });
   }
@@ -745,15 +749,21 @@ export class LoroProvider implements CRDTProvider<
     document: LoroDoc,
     snapshot: Uint8Array,
   ): Uint8Array | undefined {
-    const meta = decodeImportBlobMeta(snapshot, false);
+    let meta: ReturnType<typeof decodeImportBlobMeta>;
+    try {
+      meta = decodeImportBlobMeta(snapshot, false);
+    } catch {
+      return undefined;
+    }
     if (meta.mode !== 'snapshot') return undefined;
     const version = document.oplogVersion().toJSON();
     for (const [peer, counter] of meta.partialEndVersionVector.toJSON())
       if ((version.get(peer) ?? 0) < counter) return undefined;
-    return document.export({
+    const changes = document.export({
       mode: 'update',
       from: meta.partialEndVersionVector,
     });
+    return changes.byteLength < snapshot.byteLength ? changes : undefined;
   }
 
   /**

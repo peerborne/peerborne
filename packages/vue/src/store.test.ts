@@ -101,3 +101,22 @@ test('usePeerborneStore connects inside a standalone effectScope outside compone
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(source.closeCount).toBe(1);
 });
+
+test('changing a reactive store ref after effectScope disposal does not bind the new store', async () => {
+  const { effectScope } = await import('vue');
+  const first = new TestDocument();
+  const second = new TestDocument();
+  const selected = shallowRef(createDocumentStore(() => first));
+  const nextStore = createDocumentStore(() => second);
+  const scope = effectScope();
+  scope.run(() => usePeerborneStore(selected));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(first.openCount).toBe(1);
+
+  scope.stop();
+  selected.value = nextStore;
+  await nextTick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(first.closeCount).toBe(1);
+  expect(second.openCount).toBe(0);
+});

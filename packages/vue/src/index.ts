@@ -1,5 +1,6 @@
 import {
   getCurrentInstance,
+  getCurrentScope,
   onMounted,
   onScopeDispose,
   shallowReadonly,
@@ -49,9 +50,12 @@ export function usePeerborneStore<Doc, Change, PublicKey>(
     mounted = true;
     bind(toValue(store));
   }
-  onScopeDispose(() => {
-    unbind?.();
-    unbind = undefined;
-  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      mounted = false;
+      unbind?.();
+      unbind = undefined;
+    });
+  }
   return shallowReadonly(snapshot);
 }

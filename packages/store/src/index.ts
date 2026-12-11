@@ -185,6 +185,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
   let started = false;
   let connected = 0;
   let generation = 0;
+  let activeGeneration: number | undefined;
   let pendingClose: { timer?: ReturnType<typeof setTimeout> } | undefined;
   let tail = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -201,6 +202,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
 
   function retire(error: unknown) {
     retired = true;
+    if (manageLifecycle) activeGeneration = undefined;
     publish({ ...initial, status: 'retired', error });
     cancelClose();
     scheduleClose();
@@ -241,6 +243,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
           scheduleClose();
           return;
         }
+        activeGeneration = undefined;
         await deactivate();
       }).catch(() => {});
     };
@@ -284,6 +287,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
 
   function activate(): Promise<void> {
     const gen = generation;
+    activeGeneration = gen;
     const opening = () => {
       if (snapshot.status !== 'opening')
         publish({ ...initial, status: 'opening' });
@@ -391,6 +395,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
         );
       } catch (cause) {
         opened = false;
+        if (activeGeneration === gen) activeGeneration = undefined;
         return finishCleanup(
           manageLifecycle,
           [cause],
@@ -422,6 +427,7 @@ export function createDocumentStore<Doc, Change, PublicKey>(
     },
     stop() {
       generation++;
+      activeGeneration = undefined;
       started = false;
       cancelClose();
       return enqueue(deactivate);
@@ -429,7 +435,8 @@ export function createDocumentStore<Doc, Change, PublicKey>(
     connect() {
       connected++;
       cancelClose();
-      if (!opened && snapshot.status !== 'opening') void activate().catch(() => {});
+      if (activeGeneration !== generation || (retired && manageLifecycle))
+        void activate().catch(() => {});
       let released = false;
       return () => {
         if (released) return;

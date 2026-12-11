@@ -74,6 +74,13 @@ describe('experimental Loro provider', () => {
     expect(
       provider.getChangesSinceSnapshot(doc, provider.getHistory(doc)),
     ).toBe(undefined);
+    expect(
+      provider.getChangesSinceSnapshot(doc, new Uint8Array([0xff, 0xff, 0xff])),
+    ).toBe(undefined);
+    provider.localChange(doc, 'rewrite', (document) => {
+      document.getText('body').insert(0, 'x'.repeat(2000));
+    });
+    expect(provider.getChangesSinceSnapshot(doc, snapshot)).toBe(undefined);
   });
 
   test('buffers out-of-order dependencies and tolerates replayed updates', () => {
@@ -112,7 +119,9 @@ describe('experimental Loro provider', () => {
       doc.getList('log').push('a2');
     });
 
+    expect(provider.hasPendingChanges(carol)).toBe(false);
     provider.remoteChange(carol, dependent);
+    expect(provider.hasPendingChanges(carol)).toBe(true);
     expect(provider.hasIntegrated(carol, base)).toBe(true);
     expect(provider.hasIntegrated(carol, dependent)).toBe(false);
     expect(carol.getList('log').toJSON()).toEqual(['base']);
@@ -126,6 +135,7 @@ describe('experimental Loro provider', () => {
     expect(provider.hasIntegrated(restored, dependent)).toBe(true);
 
     provider.remoteChange(carol, dependency);
+    expect(provider.hasPendingChanges(carol)).toBe(false);
     expect(provider.hasIntegrated(carol, dependency)).toBe(true);
     expect(provider.hasIntegrated(carol, dependent)).toBe(true);
     expect(provider.hasIntegrated(carol, provider.getSnapshot(alice))).toBe(

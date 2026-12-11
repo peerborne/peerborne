@@ -149,4 +149,35 @@ describe('Yjs editor bridge', () => {
     expect(source.change).toHaveBeenCalledTimes(1);
     await expect(bridge.destroy()).rejects.toBe(error);
   });
+
+  test('does not copy unintegrated pendingStructs or pendingDs into the editor mirror', async () => {
+    const provider = new YjsProvider();
+    const remote = provider.newDocument();
+    const [, first] = provider.localChange(remote, 'first', (doc) => {
+      doc.getText('body').insert(0, 'Hello');
+    });
+    const [, second] = provider.localChange(remote, 'second', (doc) => {
+      doc.getText('body').insert(5, ' world');
+    });
+    const [, remove] = provider.localChange(remote, 'remove', (doc) => {
+      doc.getText('body').delete(0, 1);
+    });
+
+    const { source, document, handlers } = fixture();
+    provider.remoteChange(document, second);
+    provider.remoteChange(document, remove);
+    expect(provider.hasPendingChanges(document)).toBe(true);
+
+    const bridge = await createYjsEditorBridge(source);
+    expect(provider.hasPendingChanges(bridge.document)).toBe(false);
+    expect(bridge.document.getText('body').toString()).toBe('');
+
+    provider.remoteChange(document, first);
+    for (const handler of handlers.values()) handler(document, [], [], []);
+    await bridge.flush();
+    expect(provider.hasPendingChanges(bridge.document)).toBe(false);
+    expect(bridge.document.getText('body').toString()).toBe('ello world');
+    expect(source.change).not.toHaveBeenCalled();
+    await bridge.destroy();
+  });
 });

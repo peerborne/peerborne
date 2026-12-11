@@ -1,9 +1,5 @@
-import {
-  Doc,
-  applyUpdateV2,
-  encodeStateAsUpdateV2,
-  encodeStateVector,
-} from 'yjs';
+import { Doc, applyUpdateV2, encodeStateVector } from 'yjs';
+import { encodeIntegratedStateAsUpdateV2 } from './integrated-update.js';
 
 export interface YjsEditorSource<PublicKey = unknown> {
   readonly document: Doc;
@@ -52,8 +48,8 @@ export async function createYjsEditorBridge<PublicKey>(
   source: YjsEditorSource<PublicKey>,
   options: { onError?: (error: unknown) => void; message?: string } = {},
 ): Promise<YjsEditorBridge> {
-  const document = new Doc();
   const actor = await source.reserveActor();
+  const document = new Doc();
   if (actor !== undefined) document.clientID = Number(actor);
   const origin = {};
   const id = `peerborne-editor-${nextBridge++}`;
@@ -66,7 +62,10 @@ export async function createYjsEditorBridge<PublicKey>(
     if (failed || destroying !== undefined) return;
     applyUpdateV2(
       document,
-      encodeStateAsUpdateV2(source.document, encodeStateVector(document)),
+      encodeIntegratedStateAsUpdateV2(
+        source.document,
+        encodeStateVector(document),
+      ),
       origin,
     );
   };
