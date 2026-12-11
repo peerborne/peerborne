@@ -5,7 +5,8 @@ import { noise } from '@chainsafe/libp2p-noise'
 import { yamux } from '@chainsafe/libp2p-yamux'
 import { identify } from '@libp2p/identify'
 import { gossipsub } from '@libp2p/gossipsub'
-import { PUBSUB_PEER_DISCOVERY_TOPIC, loadConfig, relayPubsubOptions } from './config.js'
+import { PUBSUB_PEER_DISCOVERY_TOPIC, loadConfig } from './config.js'
+import { relayPubsubOptions } from './libp2p-options.js'
 
 const topic = '/peerborne/document/v3/proxy-reconnect-regression'
 

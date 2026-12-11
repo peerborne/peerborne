@@ -316,7 +316,10 @@ import {
   loadChangeBlock as lazyLoadChangeBlock,
   rememberOwnBlock,
 } from './blockstore-gc.js';
-import { documentTopic } from './document-topic.js';
+import {
+  DEFAULT_COORDINATED_TOPIC_PREFIX,
+  documentTopic,
+} from './document-topic.js';
 import { ACLProvider } from './acl-provider.js';
 import {
   ACLActorUnavailableError,
@@ -2218,7 +2221,7 @@ export class PeerborneDocument<
           joinPublications: true,
         },
       );
-      this._topic = `peerborne/coordinated/v1/${this._coordinated.routingId}`;
+      this._topic = `${DEFAULT_COORDINATED_TOPIC_PREFIX}${this._coordinated.routingId}`;
     } else if (this.swarm.beekemForkStore) {
       this._beekemForkGuard = new BeeKEMForkQuarantine(
         this.swarm.beekemForkStore,

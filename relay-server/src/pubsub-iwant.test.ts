@@ -4,7 +4,8 @@ import { noise } from '@chainsafe/libp2p-noise'
 import { yamux } from '@chainsafe/libp2p-yamux'
 import { identify } from '@libp2p/identify'
 import { gossipsub, type GossipsubOpts } from '@libp2p/gossipsub'
-import { loadConfig, relayPubsubOptions } from './config.js'
+import { loadConfig } from './config.js'
+import { relayPubsubOptions } from './libp2p-options.js'
 
 const topic = 'peerborne/coordinated/v1/iwant-fragment'
 
