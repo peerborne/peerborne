@@ -1,71 +1,25 @@
 import { isWellFormedUtf16 } from './internal/canonical-encoding.js';
+import { readDataProperty } from './internal/native-promise-observation.js';
 import {
-  canSafelyObserveNativePromise,
-  observeInvalidNativePromiseReturn,
-  observeNativePromiseSettlement,
-  readDataProperty,
-} from './internal/native-promise-observation.js';
+  ACLBackingAdmissionGuard,
+  cloneCacheableListingIdentity,
+} from './internal/acl-backing-guard.js';
 import {
   ACL,
   ACLOperationInProgressError,
   PreparedACLChange,
 } from './acl.js';
 import { ACLProvider } from './acl-provider.js';
-import { UCAN, createUCAN } from './ucan.js';
+import { createUCAN } from './ucan.js';
 import { DocumentCapability, capabilityImplies } from './capabilities.js';
 import { LRUCache } from './lru-cache.js';
-import { EPOCH_ID_LENGTH } from './epoch.js';
-import { snapshotDeepEnumerableData } from './internal/data-snapshot.js';
-import { copyUnsharedUint8Array } from './internal/bytes.js';
+import {
+  copyOptionalEpochId,
+  copyUCANEntry,
+  type UCANACLEntry,
+} from './ucan-acl-entry.js';
 
-/**
- * An entry in the UCAN-based ACL.
- */
-export interface UCANACLEntry {
-  /** The member's public key, Base64-encoded */
-  publicKeyBase64: string;
-  /** The UCAN token granting this access */
-  ucan: UCAN;
-  /** Parsed capabilities from the UCAN */
-  capabilities: string[];
-  /** Who delegated this access (Base64-encoded public key) */
-  grantedBy: string;
-  /** Epoch ID when access was granted */
-  epochId?: Uint8Array;
-  /** Whether this entry has been revoked */
-  revoked: boolean;
-}
-
-function copyUCAN(ucan: UCAN): UCAN {
-  return {
-    ...ucan,
-    capabilities: ucan.capabilities.map(({ resource, ability }) => ({
-      resource,
-      ability,
-    })),
-    proofs: [...ucan.proofs],
-  };
-}
-
-function copyOptionalEpochId(epochId: unknown): Uint8Array | undefined {
-  return epochId === undefined
-    ? undefined
-    : copyUnsharedUint8Array(
-        epochId,
-        EPOCH_ID_LENGTH,
-        EPOCH_ID_LENGTH,
-        'UCAN ACL epoch ID',
-      );
-}
-
-function copyUCANEntry(entry: UCANACLEntry): UCANACLEntry {
-  return {
-    ...entry,
-    ucan: copyUCAN(entry.ucan),
-    capabilities: [...entry.capabilities],
-    epochId: copyOptionalEpochId(entry.epochId),
-  };
-}
+export type { UCANACLEntry } from './ucan-acl-entry.js';
 
 const MAX_STABLE_READ_ATTEMPTS = 3;
 const MAX_CACHED_LISTING_IDENTITIES = 128;
@@ -73,30 +27,15 @@ const wrappedBackingAcls = new WeakSet<object>();
 const MAX_CACHED_IDENTITY_ENCODING_LENGTH = 8 * 1024;
 /** Hard limit that keeps one backing listing's identity-codec fanout bounded. */
 export const MAX_UCAN_ACL_LISTING_IDENTITIES = 4096;
-const CACHED_IDENTITY_SNAPSHOT_LIMITS = {
-  maxDepth: 8,
-  maxObjects: 16,
-  maxProperties: 64,
-  maxArrayLength: 64,
-  maxValueBytes: 8 * 1024,
-} as const;
+
 const arrayIsArray = Array.isArray;
-const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectHasOwnProperty = Object.prototype.hasOwnProperty;
-const nativeObjectPrototype = Object.prototype;
 const reflectApply = Reflect.apply;
 const reflectGet = Reflect.get;
-const emptyBackingArguments: never[] = [];
-const nativePromisePrototype = Promise.prototype;
 
 interface CachedListingIdentity<PublicKey> {
   readonly backingRevision: object;
   readonly template: PublicKey;
-}
-
-interface CapturedBackingFinalizer {
-  readonly receiver: object;
-  readonly method: (...args: never[]) => unknown;
 }
 
 /**
@@ -161,25 +100,25 @@ interface CapturedBackingFinalizer {
  * so sparse or proxied arrays cannot schedule unbounded snapshot work, and
  * listings with holes are rejected instead of serializing a missing entry.
  */
-export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicKey> {
-  private _entries: Map<string, UCANACLEntry> = new Map(); // publicKeyBase64 -> entry
-  private _revokedKeys: Set<string> = new Set(); // set of revoked public key base64 strings
-  private _backingRevision: object = {};
-  private _publicOperationsInFlight = 0;
-  private _backingOperationsInFlight = 0;
-  private _backingInvocationDepth = 0;
-  private _backingReentryAttempts = 0;
-  private readonly _backingOperationSettlements = new Set<Promise<void>>();
-  private readonly _publicOperationSettlements = new Set<Promise<void>>();
-  private readonly _issuedOperationConflicts = new WeakSet<
-    ACLOperationInProgressError
-  >();
-  private _backingStateUncertain = false;
-  private _backingSyncContractViolated = false;
+export class UCANACL<ChangesType, PublicKey>
+  implements ACL<ChangesType, PublicKey>
+{
+  private _entries: Map<string, UCANACLEntry> = new Map();
+  private _revokedKeys: Set<string> = new Set();
+  private readonly _guard = new ACLBackingAdmissionGuard();
+
+  private get _backingOperationsInFlight(): number {
+    return this._guard.backingOperationsInFlight;
+  }
+
+  private set _backingOperationsInFlight(count: number) {
+    this._guard.backingOperationsInFlight = count;
+  }
 
   get actorBinding() {
     return this._backing.actorBinding;
   }
+
   private readonly _listingIdentityCache = new LRUCache<
     string,
     CachedListingIdentity<PublicKey>
@@ -262,34 +201,6 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     return stablePublicKey;
   }
 
-  private _cloneCacheableListingIdentity(
-    publicKey: PublicKey,
-  ): PublicKey | undefined {
-    // Callable identities require the codec to reconstruct them on each read.
-    if (typeof publicKey === 'function') return undefined;
-    let clone: PublicKey;
-    try {
-      clone = snapshotDeepEnumerableData(
-        publicKey,
-        'ACL listing identity',
-        CACHED_IDENTITY_SNAPSHOT_LIMITS,
-      );
-      const sourceIsObject =
-        typeof publicKey === 'object' && publicKey !== null;
-      if (
-        sourceIsObject &&
-        (clone === publicKey ||
-          reflectApply(objectGetPrototypeOf, Object, [clone]) !==
-            reflectApply(objectGetPrototypeOf, Object, [publicKey]))
-      ) {
-        return undefined;
-      }
-    } catch {
-      return undefined;
-    }
-    return clone;
-  }
-
   private async _snapshotListedPublicKey(
     publicKey: PublicKey,
     operation: string,
@@ -301,7 +212,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     if (cacheableEncoding) {
       const cached = this._listingIdentityCache.get(keyBase64);
       if (cached?.backingRevision === backingRevision) {
-        const clone = this._cloneCacheableListingIdentity(cached.template);
+        const clone = cloneCacheableListingIdentity(cached.template);
         if (clone !== undefined) return { publicKey: clone, keyBase64 };
       }
     }
@@ -312,17 +223,15 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
       operation,
     );
     if (cacheableEncoding) {
-      // Keep a clone that neither the codec nor any caller can retain. Validate
-      // canonicality on a separate throwaway clone before caching it.
-      const template = this._cloneCacheableListingIdentity(stablePublicKey);
+      const template = cloneCacheableListingIdentity(stablePublicKey);
       const validationIdentity =
         template === undefined
           ? undefined
-          : this._cloneCacheableListingIdentity(template);
+          : cloneCacheableListingIdentity(template);
       const returnedIdentity =
         template === undefined
           ? undefined
-          : this._cloneCacheableListingIdentity(template);
+          : cloneCacheableListingIdentity(template);
       if (
         template !== undefined &&
         validationIdentity !== undefined &&
@@ -338,7 +247,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
           // details that the bounded clone intentionally does not preserve.
         }
         if (validationEncoding === keyBase64) {
-          if (this._backingRevision === backingRevision) {
+          if (this._guard.backingRevision === backingRevision) {
             this._listingIdentityCache.set(keyBase64, {
               backingRevision,
               template,
@@ -367,16 +276,13 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     }) => Promise<T>,
     captureInputs?: () => void,
   ): Promise<T> {
-    this._assertPublicOperationAvailable(operationName);
-    const finishPublicOperation = this._beginPublicOperation();
+    this._guard.assertPublicOperationAvailable(operationName);
+    const finishPublicOperation = this._guard.beginPublicOperation();
 
     const mutation = (async () => {
-      // Reserve the operation before capturing caller-owned iterables or
-      // invoking a caller-supplied codec. Both can execute synchronously and
-      // must not reenter the wrapper around this operation.
       captureInputs?.();
       const snapshot = await this._snapshotPublicKey(publicKey, operationName);
-      this._assertHealthy(operationName);
+      this._guard.assertHealthy(operationName);
       return operation(snapshot);
     })();
     return mutation.finally(() => {
@@ -384,361 +290,8 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     });
   }
 
-  private _markBackingMutation(): void {
-    this._backingRevision = {};
-  }
-
-  private _assertHealthy(operation: string): void {
-    if (this._backingInvocationDepth !== 0) {
-      this._backingReentryAttempts++;
-      throw new Error(
-        `${operation} cannot reenter the UCAN ACL from a backing ACL operation`,
-      );
-    }
-    if (this._backingSyncContractViolated) {
-      throw new Error(
-        `${operation} is unavailable because the backing ACL violated a synchronous operation contract`,
-      );
-    }
-    if (this._backingStateUncertain) {
-      throw new Error(
-        `${operation} is unavailable because a failed ACL backing mutation may have ` +
-          'partially changed backing membership',
-      );
-    }
-  }
-
-  /** Reject direct backing-to-wrapper recursion at its synchronous boundary. */
-  private _invokeBacking<T>(operation: () => T): T {
-    this._backingInvocationDepth++;
-    try {
-      return operation();
-    } finally {
-      this._backingInvocationDepth--;
-    }
-  }
-
-  private _invokeSynchronousBacking<T>(
-    operation: () => T,
-    operationName: string,
-    resultPolicy: 'opaque' | 'plain-claim' | 'change-report' = 'opaque',
-  ): T {
-    return this._invokeBacking(() => {
-      const result = operation();
-      const discardsResult = resultPolicy === 'change-report';
-      if (
-        discardsResult &&
-        typeof result !== 'object' &&
-        typeof result !== 'function'
-      ) {
-        // A change report keeps only a boolean, so any other synchronous value
-        // reads as a change; only an asynchronous result violates the
-        // synchronous contract.
-        return (typeof result === 'boolean' ? result : undefined) as T;
-      }
-
-      const requirePlainClaimResult = resultPolicy === 'plain-claim';
-      let hasThenProperty = false;
-      let then: unknown;
-      let isNativePromise = false;
-      if (
-        (typeof result === 'object' && result !== null) ||
-        typeof result === 'function'
-      ) {
-        let plainClaimPrototype: object | null | undefined;
-        if (requirePlainClaimResult) {
-          try {
-            plainClaimPrototype = reflectApply(objectGetPrototypeOf, Object, [
-              result,
-            ]) as object | null;
-          } catch {
-            this._backingSyncContractViolated = true;
-            throw new TypeError(
-              `${operationName} returned an invalid claim record`,
-            );
-          }
-          if (
-            plainClaimPrototype !== null &&
-            plainClaimPrototype !== nativeObjectPrototype &&
-            plainClaimPrototype !== nativePromisePrototype
-          ) {
-            this._backingSyncContractViolated = true;
-            throw new TypeError(
-              `${operationName} returned an invalid asynchronous result: expected a plain claim record`,
-            );
-          }
-        }
-        try {
-          const thenProperty = readDataProperty(
-            result,
-            'then',
-            `${operationName} result then`,
-          );
-          hasThenProperty = thenProperty.found;
-          then = thenProperty.value;
-        } catch {
-          this._backingSyncContractViolated = true;
-          observeInvalidNativePromiseReturn(
-            result,
-            `${operationName} result`,
-          );
-          throw new TypeError(
-            `${operationName} returned an invalid asynchronous result`,
-          );
-        }
-        let observationIsSafe = false;
-        try {
-          observationIsSafe = canSafelyObserveNativePromise(
-            result,
-            `${operationName} result`,
-          );
-        } catch {
-          this._backingSyncContractViolated = true;
-          observeInvalidNativePromiseReturn(
-            result,
-            `${operationName} result`,
-          );
-          throw new TypeError(
-            `${operationName} returned an invalid asynchronous result`,
-          );
-        }
-        if (requirePlainClaimResult && !hasThenProperty && !observationIsSafe) {
-          this._backingSyncContractViolated = true;
-          observeInvalidNativePromiseReturn(
-            result,
-            `${operationName} result`,
-          );
-          throw new TypeError(
-            `${operationName} returned an invalid asynchronous result`,
-          );
-        }
-        if (observationIsSafe) {
-          // The captured intrinsic checks the internal Promise brand without
-          // assimilating a custom thenable. Attempt it for every object whose
-          // species path is known to be hook-free. Every result whose species
-          // path cannot be inspected fails closed above. Plain claim results
-          // also fail closed when the inspected path is not hook-free; opaque
-          // current-state reads and merge reports accept those synchronous
-          // values and rely on the provider contract for deliberately
-          // ambiguous object shapes.
-          isNativePromise = observeNativePromiseSettlement(result);
-        }
-        if (
-          requirePlainClaimResult &&
-          !isNativePromise &&
-          plainClaimPrototype === nativePromisePrototype
-        ) {
-          this._backingSyncContractViolated = true;
-          throw new TypeError(
-            `${operationName} returned an invalid asynchronous result: expected a plain claim record`,
-          );
-        }
-      }
-      if (
-        isNativePromise ||
-        (requirePlainClaimResult
-          ? hasThenProperty
-          : typeof then === 'function')
-      ) {
-        // Custom thenables are never invoked by this wrapper. Native async
-        // work may already be scheduled and must find later operations closed.
-        this._backingSyncContractViolated = true;
-        if (
-          !isNativePromise &&
-          ((typeof result === 'object' && result !== null) ||
-            typeof result === 'function')
-        ) {
-          observeInvalidNativePromiseReturn(
-            result,
-            `${operationName} result`,
-          );
-        }
-        throw new TypeError(`${operationName} must complete synchronously`);
-      }
-      return discardsResult ? (undefined as T) : result;
-    });
-  }
-
-  private _beginBackingOperation(): () => void {
-    let settle!: () => void;
-    const settlement = new Promise<void>((resolve) => {
-      settle = resolve;
-    });
-    this._backingOperationSettlements.add(settlement);
-    this._backingOperationsInFlight++;
-    return () => {
-      this._backingOperationsInFlight--;
-      this._backingOperationSettlements.delete(settlement);
-      settle();
-    };
-  }
-
-  private _beginPublicOperation(): () => void {
-    let settle!: () => void;
-    const settlement = new Promise<void>((resolve) => {
-      settle = resolve;
-    });
-    this._publicOperationSettlements.add(settlement);
-    this._publicOperationsInFlight++;
-    return () => {
-      this._publicOperationsInFlight--;
-      this._publicOperationSettlements.delete(settlement);
-      settle();
-    };
-  }
-
-  private async _runPublicOperation<T>(
-    operationName: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    this._assertPublicOperationAvailable(operationName);
-    const finishPublicOperation = this._beginPublicOperation();
-    try {
-      return await operation();
-    } finally {
-      finishPublicOperation();
-    }
-  }
-
-  private _operationConflict(
-    operation: string,
-    settlements: Iterable<Promise<void>>,
-  ): ACLOperationInProgressError {
-    const conflict = new ACLOperationInProgressError(
-      operation,
-      Promise.all([...settlements]).then(() => undefined),
-    );
-    this._issuedOperationConflicts.add(conflict);
-    return conflict;
-  }
-
-  private _isForeignOperationConflict(
-    error: unknown,
-  ): error is ACLOperationInProgressError {
-    return (
-      error instanceof ACLOperationInProgressError &&
-      !this._issuedOperationConflicts.has(error)
-    );
-  }
-
-  private _assertBackingOperationAvailable(operation: string): void {
-    this._assertHealthy(operation);
-    if (this._backingOperationsInFlight !== 0) {
-      throw this._operationConflict(
-        operation,
-        this._backingOperationSettlements,
-      );
-    }
-  }
-
-  private _assertPublicOperationAvailable(operation: string): void {
-    this._assertHealthy(operation);
-    const settlements = [
-      ...this._publicOperationSettlements,
-      ...this._backingOperationSettlements,
-    ];
-    if (
-      this._publicOperationsInFlight !== 0 ||
-      this._backingOperationsInFlight !== 0
-    ) {
-      throw this._operationConflict(operation, settlements);
-    }
-  }
-
-  private async _runBackingMutation<T>(
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    this._assertBackingOperationAvailable('ACL backing mutation');
-    const finishBackingOperation = this._beginBackingOperation();
-    try {
-      return await this._invokeBacking(operation);
-    } catch (error) {
-      this._backingStateUncertain = true;
-      if (error instanceof ACLOperationInProgressError) {
-        throw new Error(
-          'Backing ACL mutation reported a retry conflict after invocation; backing state is uncertain',
-        );
-      }
-      throw error;
-    } finally {
-      // A rejected provider operation may still have changed opaque backing
-      // state before reporting failure. Rotate the revision on every outcome
-      // and keep all reads closed until an unresolved call has settled.
-      this._markBackingMutation();
-      finishBackingOperation();
-    }
-  }
-
-  private async _runBackingRead<T>(operation: () => Promise<T>): Promise<T> {
-    this._assertBackingOperationAvailable('ACL backing read');
-    const finishBackingOperation = this._beginBackingOperation();
-    try {
-      return await this._invokeBacking(operation);
-    } catch (error) {
-      if (
-        error instanceof ACLOperationInProgressError &&
-        !this._isForeignOperationConflict(error)
-      ) {
-        throw new Error(
-          'Backing ACL read cannot reenter this UCAN ACL while its read is unresolved',
-        );
-      }
-      throw error;
-    } finally {
-      finishBackingOperation();
-    }
-  }
-
-  private async _runBackingPreparation<T>(
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    this._assertBackingOperationAvailable('ACL backing preparation');
-    const finishBackingOperation = this._beginBackingOperation();
-    try {
-      return await this._invokeBacking(operation);
-    } catch (error) {
-      if (
-        error instanceof ACLOperationInProgressError &&
-        !this._isForeignOperationConflict(error)
-      ) {
-        throw new Error(
-          'Backing ACL preparation cannot reenter this UCAN ACL while its preparation is unresolved',
-        );
-      }
-      throw error;
-    } finally {
-      // Rotate the revision even though the prepared operation must not change
-      // live membership. This makes a later backing operation stale this
-      // preparation and accounts for opaque private staging on every outcome.
-      this._markBackingMutation();
-      finishBackingOperation();
-    }
-  }
-
-  private _runBackingInspection<T>(
-    operationName: string,
-    operation: () => T,
-  ): T {
-    this._assertBackingOperationAvailable(operationName);
-    const finishBackingOperation = this._beginBackingOperation();
-    try {
-      return this._invokeBacking(operation);
-    } catch (error) {
-      this._backingStateUncertain = true;
-      if (error instanceof ACLOperationInProgressError) {
-        throw new Error(
-          `${operationName} reported a retry conflict after invocation; backing state is uncertain`,
-        );
-      }
-      throw error;
-    } finally {
-      this._markBackingMutation();
-      finishBackingOperation();
-    }
-  }
-
   private _backingPrepareAdd(): ACL<ChangesType, PublicKey>['prepareAdd'] {
-    return this._runBackingInspection(
+    return this._guard.runBackingInspection(
       'Backing ACL addition preparation lookup',
       () => {
         const property = readDataProperty(
@@ -759,246 +312,27 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     ChangesType,
     PublicKey
   >['prepareRemove'] {
-    return this._runBackingInspection('Backing ACL preparation lookup', () => {
-      const property = readDataProperty(
-        this._backing,
-        'prepareRemove',
-        'Backing ACL prepareRemove',
-      );
-      const prepareRemove = property.value;
-      if (typeof prepareRemove !== 'function') {
-        throw new TypeError('Backing ACL prepareRemove must be a function');
-      }
-      return prepareRemove as ACL<ChangesType, PublicKey>['prepareRemove'];
-    });
-  }
-
-  private _captureBackingPreparedChange(
-    prepared: unknown,
-    changeName: 'addition' | 'removal',
-  ): {
-    readonly changes: ChangesType;
-    readonly claimCommit: () => unknown;
-  } {
-    const preparedName = `prepared-${changeName}`;
-    return this._runBackingInspection(
-      `Backing ACL ${preparedName} capture`,
+    return this._guard.runBackingInspection(
+      'Backing ACL preparation lookup',
       () => {
-        if (
-          (typeof prepared !== 'object' || prepared === null) &&
-          typeof prepared !== 'function'
-        ) {
-          throw new TypeError(
-            `Backing ACL prepared ${changeName} must be an object or function`,
-          );
-        }
-        const changesProperty = readDataProperty(
-          prepared,
-          'changes',
-          `Backing ACL ${preparedName} changes`,
+        const property = readDataProperty(
+          this._backing,
+          'prepareRemove',
+          'Backing ACL prepareRemove',
         );
-        if (!changesProperty.found) {
-          throw new TypeError(
-            `Backing ACL prepared ${changeName} must provide changes`,
-          );
+        const prepareRemove = property.value;
+        if (typeof prepareRemove !== 'function') {
+          throw new TypeError('Backing ACL prepareRemove must be a function');
         }
-        const commitProperty = readDataProperty(
-          prepared,
-          'commit',
-          `Backing ACL ${preparedName} commit`,
-        );
-        if (
-          !commitProperty.found ||
-          typeof commitProperty.value !== 'function'
-        ) {
-          throw new TypeError(
-            `Backing ACL prepared ${changeName} must provide a commit function`,
-          );
-        }
-        const claimProperty = readDataProperty(
-          prepared,
-          'claimCommit',
-          `Backing ACL ${preparedName} claimCommit`,
-        );
-        const claimCommit = claimProperty.value;
-        if (!claimProperty.found || typeof claimCommit !== 'function') {
-          throw new TypeError(
-            `Backing ACL prepared ${changeName} must provide a claimCommit function`,
-          );
-        }
-        return {
-          changes: changesProperty.value as ChangesType,
-          claimCommit: () => reflectApply(claimCommit, prepared, []),
-        };
+        return prepareRemove as ACL<ChangesType, PublicKey>['prepareRemove'];
       },
     );
-  }
-
-  private _runBackingClaim(
-    operation: () => unknown,
-    changeName: 'addition' | 'removal',
-  ): CapturedBackingFinalizer {
-    const operationName = `Backing ACL ${changeName} commit claim`;
-    this._assertBackingOperationAvailable(operationName);
-    const finishBackingOperation = this._beginBackingOperation();
-    const reentryAttempts = this._backingReentryAttempts;
-    let rotateBackingRevision = true;
-    try {
-      let claim: unknown;
-      try {
-        claim = this._invokeSynchronousBacking(
-          operation,
-          operationName,
-          'plain-claim',
-        );
-      } catch (error) {
-        const foreignConflict = this._isForeignOperationConflict(error);
-        if (
-          foreignConflict &&
-          this._backingReentryAttempts === reentryAttempts &&
-          !this._backingSyncContractViolated
-        ) {
-          // The conflict class certifies rejection at the backing provider's
-          // own pre-invocation boundary, so this exact stage may be retried.
-          rotateBackingRevision = false;
-        }
-        if (
-          this._backingReentryAttempts !== reentryAttempts ||
-          this._backingSyncContractViolated ||
-          (error instanceof ACLOperationInProgressError && !foreignConflict)
-        ) {
-          this._backingStateUncertain = true;
-          if (error instanceof ACLOperationInProgressError) {
-            throw new Error(
-              `${operationName} reported a retry conflict after invocation; backing state is uncertain`,
-            );
-          }
-        }
-        throw error;
-      }
-      if (this._backingReentryAttempts !== reentryAttempts) {
-        this._backingStateUncertain = true;
-        throw new Error(
-          `${operationName} attempted to reenter the UCAN ACL; backing state is uncertain`,
-        );
-      }
-
-      try {
-        const finalize = this._invokeBacking(() => {
-          if (
-            (typeof claim !== 'object' || claim === null) &&
-            typeof claim !== 'function'
-          ) {
-            throw new TypeError(
-              `Backing ACL ${changeName} commit claim must be an object`,
-            );
-          }
-          const finalizeProperty = readDataProperty(
-            claim,
-            'finalize',
-            `Backing ACL ${changeName} commit claim finalizer`,
-          );
-          const capturedFinalize = finalizeProperty.value;
-          if (
-            !finalizeProperty.found ||
-            typeof capturedFinalize !== 'function'
-          ) {
-            throw new TypeError(
-              `Backing ACL ${changeName} commit claim must provide a finalize function`,
-            );
-          }
-          return {
-            receiver: claim,
-            method: capturedFinalize as (...args: never[]) => unknown,
-          };
-        });
-        if (this._backingReentryAttempts !== reentryAttempts) {
-          throw new Error(
-            `${operationName} attempted to reenter the UCAN ACL; backing state is uncertain`,
-          );
-        }
-        return finalize;
-      } catch (error) {
-        this._backingStateUncertain = true;
-        if (error instanceof ACLOperationInProgressError) {
-          throw new Error(
-            `${operationName} reported a retry conflict after returning a claim; backing state is uncertain`,
-          );
-        }
-        throw error;
-      }
-    } finally {
-      // A claim may reserve opaque private staged state even though it cannot
-      // change live membership. Rotate after success and uncertified failures
-      // so older stages and cached listings cannot survive that transition.
-      if (rotateBackingRevision) this._markBackingMutation();
-      finishBackingOperation();
-    }
-  }
-
-  private _runBackingClaimFinalizer(
-    finalizer: CapturedBackingFinalizer,
-  ): void {
-    const reentryAttempts = this._backingReentryAttempts;
-    try {
-      // A successful claim already proved every fallible precondition, and a
-      // composed commit may have installed other providers' claims. Poisoning
-      // after the claim keeps later operations closed but must not skip this
-      // transition and leave the composed commit partially applied.
-      if (this._backingInvocationDepth !== 0) {
-        this._backingReentryAttempts++;
-        throw new Error(
-          'Backing ACL commit claim finalizer cannot reenter the UCAN ACL from a backing ACL operation',
-        );
-      }
-      this._backingInvocationDepth++;
-      let result: unknown;
-      try {
-        result = reflectApply(
-          finalizer.method,
-          finalizer.receiver,
-          emptyBackingArguments,
-        );
-      } finally {
-        this._backingInvocationDepth--;
-      }
-      if (result !== undefined) {
-        this._backingSyncContractViolated = true;
-        if (
-          (typeof result === 'object' && result !== null) ||
-          typeof result === 'function'
-        ) {
-          observeInvalidNativePromiseReturn(
-            result,
-            'Backing ACL commit claim finalizer result',
-          );
-        }
-        throw new TypeError(
-          'Backing ACL commit claim finalizer must complete synchronously without a return value',
-        );
-      }
-      if (this._backingReentryAttempts !== reentryAttempts) {
-        throw new Error(
-          'Backing ACL commit claim finalizer attempted to reenter the UCAN ACL',
-        );
-      }
-    } catch (error) {
-      this._backingStateUncertain = true;
-      if (error instanceof ACLOperationInProgressError) {
-        throw new Error(
-          'Backing ACL commit claim finalizer reported a retry conflict; backing state is uncertain',
-        );
-      }
-      throw error;
-    }
   }
 
   private _isLocallyAuthorized(
     keyBase64: string,
     capability?: string,
   ): boolean {
-    // Membership queries report the replicated backing ACL so callers can
-    // detect and re-remove an identity that a remote change re-added.
     if (capability === undefined) {
       return true;
     }
@@ -1070,14 +404,17 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     prepareAdd: ACL<ChangesType, PublicKey>['prepareAdd'],
     allowActiveMutation = false,
   ): Promise<PreparedACLChange<ChangesType>> {
-    this._assertBackingOperationAvailable('Prepared ACL addition');
-    const prepared = await this._runBackingPreparation(() =>
+    this._guard.assertBackingOperationAvailable('Prepared ACL addition');
+    const prepared = await this._guard.runBackingPreparation(() =>
       reflectApply(prepareAdd, this._backing, [publicKey]),
     );
-    const captured = this._captureBackingPreparedChange(prepared, 'addition');
-    const backingRevision = this._backingRevision;
-    this._assertBackingOperationAvailable('Prepared ACL addition');
-    if (this._backingRevision !== backingRevision) {
+    const captured = this._guard.captureBackingPreparedChange<ChangesType>(
+      prepared,
+      'addition',
+    );
+    const backingRevision = this._guard.backingRevision;
+    this._guard.assertBackingOperationAvailable('Prepared ACL addition');
+    if (this._guard.backingRevision !== backingRevision) {
       throw new Error(
         'Prepared ACL addition became stale after backing ACL changed',
       );
@@ -1086,16 +423,18 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     let state: 'prepared' | 'claimed' | 'finalizing' | 'committed' | 'failed' =
       'prepared';
     const claimCommit = () => {
-      this._assertHealthy('Prepared ACL addition');
+      this._guard.assertHealthy('Prepared ACL addition');
       if (state !== 'prepared') {
         throw new Error(
           'Prepared ACL addition was already committed or claimed',
         );
       }
       if (!allowActiveMutation) {
-        this._assertPublicOperationAvailable('Prepared ACL addition claim');
+        this._guard.assertPublicOperationAvailable(
+          'Prepared ACL addition claim',
+        );
       }
-      if (this._backingRevision !== backingRevision) {
+      if (this._guard.backingRevision !== backingRevision) {
         throw new Error(
           'Prepared ACL addition became stale after backing ACL changed',
         );
@@ -1106,7 +445,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
       const committedEntries = new Map(this._entries);
       committedEntries.delete(keyBase64);
       const committedBackingRevision = {};
-      const finalizeBacking = this._runBackingClaim(
+      const finalizeBacking = this._guard.runBackingClaim(
         backingClaimCommit,
         'addition',
       );
@@ -1119,15 +458,15 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
           }
           state = 'finalizing';
           try {
-            this._runBackingClaimFinalizer(finalizeBacking);
+            this._guard.runBackingClaimFinalizer(finalizeBacking);
           } catch (error) {
-            this._backingRevision = committedBackingRevision;
+            this._guard.setBackingRevision(committedBackingRevision);
             state = 'failed';
             throw error;
           }
           this._revokedKeys = committedRevokedKeys;
           this._entries = committedEntries;
-          this._backingRevision = committedBackingRevision;
+          this._guard.setBackingRevision(committedBackingRevision);
           state = 'committed';
         },
       };
@@ -1182,14 +521,17 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     prepareRemove: ACL<ChangesType, PublicKey>['prepareRemove'],
     allowActiveMutation = false,
   ): Promise<PreparedACLChange<ChangesType>> {
-    this._assertBackingOperationAvailable('Prepared ACL removal');
-    const prepared = await this._runBackingPreparation(() =>
+    this._guard.assertBackingOperationAvailable('Prepared ACL removal');
+    const prepared = await this._guard.runBackingPreparation(() =>
       reflectApply(prepareRemove, this._backing, [publicKey]),
     );
-    const captured = this._captureBackingPreparedChange(prepared, 'removal');
-    const backingRevision = this._backingRevision;
-    this._assertBackingOperationAvailable('Prepared ACL removal');
-    if (this._backingRevision !== backingRevision) {
+    const captured = this._guard.captureBackingPreparedChange<ChangesType>(
+      prepared,
+      'removal',
+    );
+    const backingRevision = this._guard.backingRevision;
+    this._guard.assertBackingOperationAvailable('Prepared ACL removal');
+    if (this._guard.backingRevision !== backingRevision) {
       throw new Error(
         'Prepared ACL removal became stale after backing ACL changed',
       );
@@ -1198,16 +540,18 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
     let state: 'prepared' | 'claimed' | 'finalizing' | 'committed' | 'failed' =
       'prepared';
     const claimCommit = () => {
-      this._assertHealthy('Prepared ACL removal');
+      this._guard.assertHealthy('Prepared ACL removal');
       if (state !== 'prepared') {
         throw new Error(
           'Prepared ACL removal was already committed or claimed',
         );
       }
       if (!allowActiveMutation) {
-        this._assertPublicOperationAvailable('Prepared ACL removal claim');
+        this._guard.assertPublicOperationAvailable(
+          'Prepared ACL removal claim',
+        );
       }
-      if (this._backingRevision !== backingRevision) {
+      if (this._guard.backingRevision !== backingRevision) {
         throw new Error(
           'Prepared ACL removal became stale after backing ACL changed',
         );
@@ -1230,7 +574,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
         }
       }
       const committedBackingRevision = {};
-      const finalizeBacking = this._runBackingClaim(
+      const finalizeBacking = this._guard.runBackingClaim(
         backingClaimCommit,
         'removal',
       );
@@ -1243,15 +587,15 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
           }
           state = 'finalizing';
           try {
-            this._runBackingClaimFinalizer(finalizeBacking);
+            this._guard.runBackingClaimFinalizer(finalizeBacking);
           } catch (error) {
-            this._backingRevision = committedBackingRevision;
+            this._guard.setBackingRevision(committedBackingRevision);
             state = 'failed';
             throw error;
           }
           this._revokedKeys = committedRevokedKeys;
           this._entries = committedEntries;
-          this._backingRevision = committedBackingRevision;
+          this._guard.setBackingRevision(committedBackingRevision);
           state = 'committed';
         },
       };
@@ -1264,26 +608,18 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
   }
 
   current(): ChangesType {
-    this._assertPublicOperationAvailable('ACL current-state read');
-    return this._invokeSynchronousBacking(
+    this._guard.assertPublicOperationAvailable('ACL current-state read');
+    return this._guard.invokeSynchronousBacking(
       () => this._backing.current(),
       'Backing ACL current-state read',
     );
   }
 
-  /**
-   * Apply remote membership only while no local mutation is admitted or
-   * executing. Callers must retry the same changes after the local operation
-   * settles when this method rejects with a retryable conflict. A rejected
-   * backing merge does not poison the wrapper: remote changes may already
-   * change arbitrary memberships, so a partially applied merge leaves no local
-   * metadata invariant that depends on which memberships changed.
-   */
   merge(changes: ChangesType): boolean | void {
-    this._assertPublicOperationAvailable('ACL merge');
-    const finishBackingOperation = this._beginBackingOperation();
+    this._guard.assertPublicOperationAvailable('ACL merge');
+    const finishBackingOperation = this._guard.beginBackingOperation();
     try {
-      return this._invokeSynchronousBacking(
+      return this._guard.invokeSynchronousBacking(
         () => this._backing.merge(changes),
         'Backing ACL merge',
         'change-report',
@@ -1296,34 +632,30 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
       }
       throw error;
     } finally {
-      this._markBackingMutation();
+      this._guard.markBackingMutation();
       finishBackingOperation();
     }
   }
 
   async check(publicKey: PublicKey, capability?: string): Promise<boolean> {
-    if (capability !== undefined && (typeof capability !== 'string' || capability.length === 0)) {
-      throw new TypeError('capability must be a non-empty string when provided');
-    }
-    return this._runPublicOperation('ACL check', async () => {
-      const snapshot = await this._snapshotPublicKey(
-        publicKey,
-        'ACL check',
+    if (
+      capability !== undefined &&
+      (typeof capability !== 'string' || capability.length === 0)
+    ) {
+      throw new TypeError(
+        'capability must be a non-empty string when provided',
       );
-      // A claimed prepared commit may finalize while this read is pending, so
-      // only a read that spans no backing revision change is authoritative.
-      for (
-        let attempt = 0;
-        attempt < MAX_STABLE_READ_ATTEMPTS;
-        attempt++
-      ) {
-        const backingRevision = this._backingRevision;
+    }
+    return this._guard.runPublicOperation('ACL check', async () => {
+      const snapshot = await this._snapshotPublicKey(publicKey, 'ACL check');
+      for (let attempt = 0; attempt < MAX_STABLE_READ_ATTEMPTS; attempt++) {
+        const backingRevision = this._guard.backingRevision;
         const isMember =
-          (await this._runBackingRead(() =>
+          (await this._guard.runBackingRead(() =>
             this._backing.check(snapshot.publicKey),
           )) === true;
-        this._assertBackingOperationAvailable('ACL check');
-        if (this._backingRevision !== backingRevision) continue;
+        this._guard.assertBackingOperationAvailable('ACL check');
+        if (this._guard.backingRevision !== backingRevision) continue;
         return (
           isMember &&
           this._isLocallyAuthorized(snapshot.keyBase64, capability)
@@ -1336,17 +668,20 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
   }
 
   async users(capability?: string): Promise<PublicKey[]> {
-    if (capability !== undefined && (typeof capability !== 'string' || capability.length === 0)) {
-      throw new TypeError('capability must be a non-empty string when provided');
+    if (
+      capability !== undefined &&
+      (typeof capability !== 'string' || capability.length === 0)
+    ) {
+      throw new TypeError(
+        'capability must be a non-empty string when provided',
+      );
     }
-    return this._runPublicOperation('ACL listing', async () => {
-      for (
-        let attempt = 0;
-        attempt < MAX_STABLE_READ_ATTEMPTS;
-        attempt++
-      ) {
-        const backingRevision = this._backingRevision;
-        const allUsers = await this._runBackingRead(() => this._backing.users());
+    return this._guard.runPublicOperation('ACL listing', async () => {
+      for (let attempt = 0; attempt < MAX_STABLE_READ_ATTEMPTS; attempt++) {
+        const backingRevision = this._guard.backingRevision;
+        const allUsers = await this._guard.runBackingRead(() =>
+          this._backing.users(),
+        );
         const snapshotTasks: Array<
           Promise<{ publicKey: PublicKey; keyBase64: string }>
         > = [];
@@ -1362,15 +697,15 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
             !Number.isSafeInteger(length) ||
             (length as number) < 0
           ) {
-            throw new TypeError('Backing ACL listing must return a stable array');
+            throw new TypeError(
+              'Backing ACL listing must return a stable array',
+            );
           }
           if ((length as number) > MAX_UCAN_ACL_LISTING_IDENTITIES) {
             throw new RangeError(
               `Backing ACL listing exceeds ${MAX_UCAN_ACL_LISTING_IDENTITIES} identities`,
             );
           }
-          // Start each bounded codec before suspending so it captures every
-          // caller-owned identity in this listing before the caller can mutate it.
           for (let index = 0; index < (length as number); index++) {
             const property = String(index);
             if (!reflectApply(objectHasOwnProperty, allUsers, [property])) {
@@ -1378,7 +713,11 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
             }
             const user = reflectGet(allUsers, property) as PublicKey;
             snapshotTasks.push(
-              this._snapshotListedPublicKey(user, 'ACL listing', backingRevision),
+              this._snapshotListedPublicKey(
+                user,
+                'ACL listing',
+                backingRevision,
+              ),
             );
           }
         } catch (error) {
@@ -1391,8 +730,8 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
           if (result.status === 'rejected') throw result.reason;
           return result.value;
         });
-        this._assertBackingOperationAvailable('ACL listing');
-        if (this._backingRevision !== backingRevision) continue;
+        this._guard.assertBackingOperationAvailable('ACL listing');
+        if (this._guard.backingRevision !== backingRevision) continue;
         return snapshots
           .filter(({ keyBase64 }) =>
             this._isLocallyAuthorized(keyBase64, capability),
@@ -1438,7 +777,7 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
           epochId: stableEpochId,
           revoked: false,
         });
-        const changes = await this._runBackingMutation(() =>
+        const changes = await this._guard.runBackingMutation(() =>
           this._backing.add(snapshot.publicKey),
         );
         this._revokedKeys.delete(snapshot.keyBase64);
@@ -1463,12 +802,12 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
    * Get the ACL entry for a specific user.
    */
   async getEntry(publicKey: PublicKey): Promise<UCANACLEntry | undefined> {
-    return this._runPublicOperation('ACL entry lookup', async () => {
+    return this._guard.runPublicOperation('ACL entry lookup', async () => {
       const snapshot = await this._snapshotPublicKey(
         publicKey,
         'ACL entry lookup',
       );
-      this._assertBackingOperationAvailable('ACL entry lookup');
+      this._guard.assertBackingOperationAvailable('ACL entry lookup');
       const entry = this._entries.get(snapshot.keyBase64);
       return entry && copyUCANEntry(entry);
     });
@@ -1480,7 +819,9 @@ export class UCANACL<ChangesType, PublicKey> implements ACL<ChangesType, PublicK
  * collision-free, synchronous-capture and detached-deserialization contract
  * described by {@link UCANACL}.
  */
-export class UCANACLProvider<ChangesType, PublicKey> implements ACLProvider<ChangesType, PublicKey> {
+export class UCANACLProvider<ChangesType, PublicKey>
+  implements ACLProvider<ChangesType, PublicKey>
+{
   private readonly _initializedBackings = new WeakSet<object>();
 
   constructor(
