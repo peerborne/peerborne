@@ -709,11 +709,14 @@ test('an acceptance that is never produced is revoked when its offer expires', a
   const path = `/reshare/unsent-${crypto.randomUUID()}`;
   const [founder, member] = await network(t, path, 2);
   const document = await founded(founder, path, 'unsent');
+  let attempts = 0;
   const offer = await document.createInvitation({
     role: 'editor',
     rendezvous: [founder.circuit],
     expiresInMs: 60_000,
     beforeAcceptance: async () => {
+      attempts++;
+      if (attempts > 1) return;
       leaveRemaining(offer, 2_000);
       throw new Error('storage unavailable');
     },
@@ -737,6 +740,7 @@ test('an acceptance that is never produced is revoked when its offer expires', a
   await until(
     'unsent membership revocation',
     async () =>
+      attempts === 2 &&
       (await document._readers.check(member.identity.publicKey)) !== true &&
       document._beekem.hasOnlyLocalLiveLeaf(),
     10_000,
