@@ -27,7 +27,7 @@
   "resolutions": {
     "@libp2p/gossipsub": "patch:@libp2p/gossipsub@npm%3A17.2.5#~/.yarn/patches/@libp2p-gossipsub-npm-17.2.5-39b8e00c86.patch",
     "glob": "14.0.6",
-    "minimatch": "11.0.9",
+    "minimatch": "^11.0.10",
     "tar": "8.1.3",
     "uint8arraylist": "^3.0.2",
     "retimeable-signal@npm:^1.0.1": "patch:retimeable-signal@npm%3A1.0.1#~/.yarn/patches/retimeable-signal-npm-1.0.1-050ba40432.patch"

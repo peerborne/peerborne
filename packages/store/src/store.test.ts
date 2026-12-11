@@ -653,4 +653,74 @@ describe('framework-independent document store', () => {
     r2();
     await store.stop();
   });
+
+  test('connect during stop while open is pending activates a fresh handle', async () => {
+    const firstGate = deferred();
+    const first = new TestDocument();
+    first.document.title = 'First';
+    first.openGate = firstGate.promise;
+    const second = new TestDocument();
+    second.document.title = 'Second';
+    const handles = [first, second];
+    let created = 0;
+    const store = createDocumentStore(() => handles[created++]!);
+
+    const release1 = store.connect();
+    await Promise.resolve();
+    const stopPromise = store.stop();
+    const release2 = store.connect();
+
+    firstGate.resolve();
+    await stopPromise;
+    await settle();
+
+    expect(created).toBe(2);
+    expect(first.closeCount).toBe(1);
+    expect(second.openCount).toBe(1);
+    expect(second.closeCount).toBe(0);
+    expect(store.getSnapshot().status).toBe('ready');
+    expect(store.getSnapshot().data).toEqual({ title: 'Second' });
+
+    release1();
+    release2();
+    await store.stop();
+  });
+
+  test('connect during stop while change is in flight reopens after draining', async () => {
+    const changeGate = deferred();
+    const first = new TestDocument();
+    first.document.title = 'First';
+    first.writeGate = changeGate.promise;
+    const second = new TestDocument();
+    second.document.title = 'Second';
+    const handles = [first, second];
+    let created = 0;
+    const store = createDocumentStore(() => handles[created++]!);
+
+    const release1 = store.connect();
+    await settle();
+    expect(store.getSnapshot().status).toBe('ready');
+
+    const changePromise = store.change((doc) => {
+      doc.title = 'Updated';
+    });
+    const stopPromise = store.stop();
+    const release2 = store.connect();
+
+    changeGate.resolve();
+    await changePromise;
+    await stopPromise;
+    await settle();
+
+    expect(created).toBe(2);
+    expect(first.closeCount).toBe(1);
+    expect(second.openCount).toBe(1);
+    expect(second.closeCount).toBe(0);
+    expect(store.getSnapshot().status).toBe('ready');
+    expect(store.getSnapshot().data).toEqual({ title: 'Second' });
+
+    release1();
+    release2();
+    await store.stop();
+  });
 });

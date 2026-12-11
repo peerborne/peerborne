@@ -184,6 +184,12 @@ export class PeerborneNoteSession {
   private sharingTask?: Promise<void>;
   private sharingController?: AbortController;
   private sharingFailed = false;
+  private relayConnectTask?: Promise<void>;
+  private relayConnectController?: AbortController;
+  private readonly relayConnectWaiters = new Set<object>();
+  private readonly relayProgressListeners = new Set<
+    (event: ConnectionProgress) => void | Promise<void>
+  >();
 
   private constructor(
     private readonly identity: BrowserIdentity,
@@ -375,14 +381,9 @@ export class PeerborneNoteSession {
     let rendezvous: string;
     try {
       try {
-        await this.peerborne.connect([this.relayMultiaddr], {
-          signal: controller.signal,
-          maxAttempts: 3,
-          retryDelayMs: 5000,
-          onProgress: (event) => {
-            lastProgress = event;
-            return onProgress?.(event);
-          },
+        await this.ensureRelayConnected(controller.signal, (event) => {
+          lastProgress = event;
+          return onProgress?.(event);
         });
       } catch (error) {
         throw new NoteSharingError(
@@ -489,6 +490,12 @@ export class PeerborneNoteSession {
     }
     await this.revokeCollaborators(document);
     await this.persistDocument(false);
+    if ((await this.readMembers(document)).collaborators.length === 0) {
+      this.sharingActive = false;
+      clearTimeout(this.sharingTimer);
+      this.sharingTimer = undefined;
+      this.emitNetwork();
+    }
   }
 
   private async revokeCollaborators(document: NoteDocument): Promise<void> {
@@ -670,7 +677,9 @@ export class PeerborneNoteSession {
     this.sharingActive = false;
     clearTimeout(this.sharingTimer);
     this.sharingController?.abort();
+    this.relayConnectController?.abort();
     await this.sharingTask?.catch(() => undefined);
+    await this.relayConnectTask?.catch(() => undefined);
     this.peerborne.unsubscribeFromPeerConnect(PEER_SUBSCRIBER_ID);
     this.peerborne.unsubscribeFromPeerDisconnect(PEER_SUBSCRIBER_ID);
     if (this.document) {
@@ -705,6 +714,87 @@ export class PeerborneNoteSession {
     maintain();
   }
 
+  private isRelayConnected(): boolean {
+    if (!this.relayPeerId) return false;
+    return this.peerborne.libp2p
+      .getConnections()
+      .some(
+        (connection) =>
+          connection.remotePeer.toString() === this.relayPeerId &&
+          connection.status === 'open',
+      );
+  }
+
+  private async ensureRelayConnected(
+    signal: AbortSignal,
+    onProgress?: (event: ConnectionProgress) => void | Promise<void>,
+  ): Promise<void> {
+    if (this.isRelayConnected()) return;
+    if (!this.relayMultiaddr) {
+      throw new Error('No relay is configured');
+    }
+    if (signal.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const waiter = {};
+    this.relayConnectWaiters.add(waiter);
+    if (onProgress) this.relayProgressListeners.add(onProgress);
+    try {
+      if (!this.relayConnectTask) {
+        const controller = new AbortController();
+        this.relayConnectController = controller;
+        const task = this.peerborne
+          .connect([this.relayMultiaddr], {
+            signal: controller.signal,
+            maxAttempts: 3,
+            retryDelayMs: 5000,
+            onProgress: async (event) => {
+              for (const listener of [...this.relayProgressListeners]) {
+                await listener(event);
+              }
+            },
+          })
+          .finally(() => {
+            if (this.relayConnectTask === task) {
+              this.relayConnectTask = undefined;
+            }
+            if (this.relayConnectController === controller) {
+              this.relayConnectController = undefined;
+            }
+          });
+        task.catch(() => undefined);
+        this.relayConnectTask = task;
+      }
+      const currentTask = this.relayConnectTask;
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        currentTask.then(
+          () => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          },
+          (error) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(error);
+          },
+        );
+      });
+    } finally {
+      this.relayConnectWaiters.delete(waiter);
+      if (onProgress) this.relayProgressListeners.delete(onProgress);
+      if (this.relayConnectWaiters.size === 0) {
+        this.relayConnectController?.abort();
+      }
+    }
+  }
+
   private async reconnectSharing(): Promise<void> {
     const controller = new AbortController();
     this.sharingController = controller;
@@ -714,22 +804,9 @@ export class PeerborneNoteSession {
     );
     let errorType: ConnectionProgress['errorType'];
     try {
-      const connected = this.peerborne.libp2p
-        .getConnections()
-        .some(
-          (connection) =>
-            connection.remotePeer.toString() === this.relayPeerId &&
-            connection.status === 'open',
-        );
-      if (!connected)
-        await this.peerborne.connect([this.relayMultiaddr!], {
-          signal: controller.signal,
-          maxAttempts: 3,
-          retryDelayMs: 5000,
-          onProgress: (event) => {
-            errorType = event.errorType;
-          },
-        });
+      await this.ensureRelayConnected(controller.signal, (event) => {
+        errorType = event.errorType;
+      });
       if (!this.sharingActive) return;
       // Reconnecting is enough: Peerborne's automatic catch-up asks for
       // missed updates when the relay re-announces the note's topic.
