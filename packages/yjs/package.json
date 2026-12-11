@@ -54,7 +54,7 @@
     "node": ">=26.13.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.7",
+    "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "jest": "^30.5.2",
