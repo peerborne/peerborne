@@ -329,7 +329,7 @@ export class IDBIndexStorage implements IndexStorage {
       if (!db.objectStoreNames.contains(indexName)) return undefined;
 
       const record = await db.get(indexName, documentPath) as { documentPath: string; fields: Record<string, unknown> } | undefined;
-      return record ? { ...record.fields } : undefined;
+      return record ? structuredClone(record.fields) : undefined;
     });
   }
 

@@ -7,7 +7,7 @@ import {
   verifyDistributedIndexManifest,
 } from './distributed-manifest.js';
 import { encodeBase64Url } from './encoding.js';
-import { MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES } from './distributed-limits.js';
+import { MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES } from './distributed-codec.js';
 import {
   RoutingAdvertisementRegistry,
   RoutingAdvertisementV1,

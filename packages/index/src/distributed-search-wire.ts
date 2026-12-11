@@ -1,15 +1,20 @@
 import { QueryAst } from './types.js';
-import { DistributedSearchAuthorizer, DistributedSearchSigner, validateApplicationId } from './distributed-auth.js';
+import { DistributedSearchAuthorizer, DistributedSearchSigner } from './distributed-auth.js';
 import {
+  MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES,
   assertExactKeys,
   canonicalBytes,
   encodeJson,
-  parseBoundedJson,
+  parseSignedDistributedEnvelope,
+  signDistributedEnvelope,
   validateBoundedText,
 } from './distributed-codec.js';
-import { decodeBase64Url, encodeBase64Url, isRecord, sha256Hex } from './encoding.js';
-import { MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES } from './distributed-limits.js';
-import { VerifiedDistributedIndexManifest } from './distributed-manifest.js';
+import { encodeBase64Url, isRecord, sha256Hex } from './encoding.js';
+import { hasSafeIndexFieldPathSegments } from './field-path.js';
+import {
+  matchesVerifiedManifest,
+  VerifiedDistributedIndexManifest,
+} from './distributed-manifest.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_REQUEST_LIFETIME_MS = 30_000;
@@ -102,13 +107,8 @@ export async function signDistributedSearchRequest(
   signer: DistributedSearchSigner,
   now = Date.now(),
 ): Promise<SignedDistributedSearchRequestV1> {
-  const request = validateRequest(JSON.parse(JSON.stringify(requestInput)), manifest, now);
-  validateApplicationId(signer.applicationId);
-  return {
-    request,
-    signerApplicationId: signer.applicationId,
-    signature: encodeBase64Url(await signer.sign(requestSigningBytes(signer.applicationId, request))),
-  };
+  const request = validateRequest(JSON.parse(JSON.stringify(requestInput)), manifest, now, false);
+  return signDistributedEnvelope('request', request, signer, requestSigningBytes);
 }
 
 export async function verifyDistributedSearchRequest(
@@ -120,28 +120,27 @@ export async function verifyDistributedSearchRequest(
   now = Date.now(),
 ): Promise<VerifiedDistributedSearchRequest> {
   try {
-    const parsed = parseBoundedJson(
+    const envelope = parseSignedDistributedEnvelope(
       input,
+      'request',
       Math.min(MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES, manifest.manifest.limits.maxRequestBytes),
+      'request envelope',
     );
-    if (!isRecord(parsed)) throw new SearchWireError('invalid', 'request envelope must be an object');
-    assertExactKeys(parsed, ['request', 'signerApplicationId', 'signature']);
-    validateApplicationId(parsed.signerApplicationId);
-    const request = validateRequest(parsed.request, manifest, now);
+    const request = validateRequest(envelope.payload, manifest, now, false);
     if (request.sourcePeerId !== transportPeerId || request.recipientPeerId !== recipientPeerId) {
       throw new SearchWireError('wrong-peer', 'request peer binding is invalid');
     }
-    if (!await authorizer.authorize(parsed.signerApplicationId, 'query', request.collectionId)) {
+    if (!await authorizer.authorize(envelope.signerApplicationId, 'query', request.collectionId)) {
       throw new SearchWireError('unauthorized', 'request signer is not authorized');
     }
     if (!await authorizer.verify(
-      parsed.signerApplicationId,
-      requestSigningBytes(parsed.signerApplicationId, request),
-      decodeBase64Url(parsed.signature, 1024),
+      envelope.signerApplicationId,
+      requestSigningBytes(envelope.signerApplicationId, request),
+      envelope.signature,
     )) throw new SearchWireError('invalid', 'request signature is invalid');
     return {
       request,
-      signerApplicationId: parsed.signerApplicationId,
+      signerApplicationId: envelope.signerApplicationId,
       requestHash: await sha256Hex(canonicalBytes(request)),
     };
   } catch (error) {
@@ -156,13 +155,8 @@ export async function signDistributedSearchResponse(
   signer: DistributedSearchSigner,
   now = Date.now(),
 ): Promise<SignedDistributedSearchResponseV1> {
-  const response = validateResponse(JSON.parse(JSON.stringify(responseInput)), request, now);
-  validateApplicationId(signer.applicationId);
-  return {
-    response,
-    signerApplicationId: signer.applicationId,
-    signature: encodeBase64Url(await signer.sign(responseSigningBytes(signer.applicationId, response))),
-  };
+  const response = validateResponse(JSON.parse(JSON.stringify(responseInput)), request, now, false);
+  return signDistributedEnvelope('response', response, signer, responseSigningBytes);
 }
 
 export async function verifyDistributedSearchResponse(
@@ -173,25 +167,27 @@ export async function verifyDistributedSearchResponse(
   now = Date.now(),
 ): Promise<VerifiedDistributedSearchResponse> {
   try {
-    const parsed = parseBoundedJson(input, MAX_RESPONSE_BYTES);
-    if (!isRecord(parsed)) throw new SearchWireError('invalid', 'response envelope must be an object');
-    assertExactKeys(parsed, ['response', 'signerApplicationId', 'signature']);
-    validateApplicationId(parsed.signerApplicationId);
-    const response = validateResponse(parsed.response, request, now);
+    const envelope = parseSignedDistributedEnvelope(
+      input,
+      'response',
+      MAX_RESPONSE_BYTES,
+      'response envelope',
+    );
+    const response = validateResponse(envelope.payload, request, now, false);
     if (response.sourcePeerId !== transportPeerId) {
       throw new SearchWireError('wrong-peer', 'response source does not match the transport peer');
     }
     if (!await authorizer.authorize(
-      parsed.signerApplicationId,
+      envelope.signerApplicationId,
       'advertise',
       request.request.collectionId,
     )) throw new SearchWireError('unauthorized', 'response signer is not authorized');
     if (!await authorizer.verify(
-      parsed.signerApplicationId,
-      responseSigningBytes(parsed.signerApplicationId, response),
-      decodeBase64Url(parsed.signature, 1024),
+      envelope.signerApplicationId,
+      responseSigningBytes(envelope.signerApplicationId, response),
+      envelope.signature,
     )) throw new SearchWireError('invalid', 'response signature is invalid');
-    return { response, signerApplicationId: parsed.signerApplicationId };
+    return { response, signerApplicationId: envelope.signerApplicationId };
   } catch (error) {
     if (error instanceof SearchWireError) throw error;
     throw new SearchWireError('invalid', error instanceof Error ? error.message : 'invalid response');
@@ -238,6 +234,7 @@ function validateRequest(
   input: unknown,
   manifest: VerifiedDistributedIndexManifest,
   now: number,
+  clone = true,
 ): DistributedSearchRequestV1 {
   if (!isRecord(input)) throw new SearchWireError('invalid', 'request must be an object');
   assertExactKeys(input, [
@@ -252,7 +249,7 @@ function validateRequest(
     ['sourcePeerId', input.sourcePeerId, 512], ['recipientPeerId', input.recipientPeerId, 512],
     ['requestId', input.requestId, 128],
   ] as const) validateBoundedText(value, label, max);
-  if (!sameRequestManifest(input, manifest)) {
+  if (!matchesVerifiedManifest(input, manifest)) {
     throw new SearchWireError('wrong-manifest', 'request does not match the manifest');
   }
   if (manifest.manifest.expiresAt <= now || input.deadline > manifest.manifest.expiresAt) {
@@ -278,7 +275,7 @@ function validateRequest(
   if (input.payload.mode === 'blind-equality' && input.payload.first > input.candidateLimit) {
     throw new SearchWireError('invalid', 'blind first exceeds the candidate limit');
   }
-  return structuredClone(input) as DistributedSearchRequestV1;
+  return (clone ? structuredClone(input) : input) as DistributedSearchRequestV1;
 }
 
 function validatePayload(input: unknown): void {
@@ -376,6 +373,7 @@ function validateResponse(
   input: unknown,
   request: VerifiedDistributedSearchRequest,
   now: number,
+  clone = true,
 ): DistributedSearchResponseV1 {
   if (request.request.deadline <= now) {
     throw new SearchWireError('expired', 'response arrived after the request deadline');
@@ -410,15 +408,13 @@ function validateResponse(
     throw new TypeError('response continuation semantics are invalid');
   }
   if (input.continuation !== undefined) validateBoundedText(input.continuation, 'continuation', 4096);
-  return structuredClone(input) as DistributedSearchResponseV1;
+  return (clone ? structuredClone(input) : input) as DistributedSearchResponseV1;
 }
 
 function validateWirePath(value: unknown): asserts value is string {
   validateBoundedText(value, 'query path', 512);
-  if (value.startsWith('.') || value.endsWith('.') || value.includes('..') ||
-      value.startsWith('__peerborne_internal_') ||
-      value.split('.').some((segment) =>
-        segment === '__proto__' || segment === 'prototype' || segment === 'constructor')) {
+  if (value.startsWith('__peerborne_internal_') ||
+      !hasSafeIndexFieldPathSegments(value.split('.'))) {
     throw new TypeError('wire query path is invalid');
   }
 }
@@ -435,16 +431,6 @@ function validateWireScalar(value: unknown): void {
     return;
   }
   if (typeof value !== 'boolean') throw new TypeError('wire query value must be a scalar');
-}
-
-function sameRequestManifest(
-  request: Record<string, unknown>,
-  manifest: VerifiedDistributedIndexManifest,
-): boolean {
-  const value = manifest.manifest;
-  return request.manifestHash === manifest.manifestHash && request.collectionId === value.collectionId &&
-    request.indexName === value.indexName && request.schemaHash === value.schemaHash &&
-    request.generation === value.generation && request.keyEpoch === value.keyEpoch;
 }
 
 function requestSigningBytes(applicationId: string, request: DistributedSearchRequestV1): Uint8Array {

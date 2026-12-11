@@ -33,12 +33,11 @@ export interface DistributedSearchRequestEncoder {
 /** Explicitly reveals the validated query AST to the remote peer. */
 export class PlaintextDistributedQueryEncoder implements DistributedSearchRequestEncoder {
   async encode(query: QueryAst, candidateLimit: number): Promise<DistributedSearchRequestPayload> {
+    const { after: _after, select: _select, ...wireQuery } = structuredClone(query);
     return {
       mode: 'query',
       query: {
-        ...structuredClone(query),
-        after: undefined,
-        select: undefined,
+        ...wireQuery,
         count: 'none',
         allowScan: false,
         consistency: 'eventual',

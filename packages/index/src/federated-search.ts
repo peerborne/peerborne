@@ -14,14 +14,11 @@ import {
 import {
   evaluateQueryExpression,
   hashQuery,
-  invalidIndexedValueReason,
-  projectFields,
-  resolvedGeneration,
+  projectIndexedDocumentFields,
   validateQueryAst,
 } from './query-ast.js';
-import { compareEntriesForQuery, createQueryCursor, isAfterQueryCursor, parseQueryCursor } from './query-cursor.js';
-import { extractField } from './field-extractor.js';
-import { FieldProjection } from './field-projection.js';
+import { compareEntriesForQuery } from './query-cursor.js';
+import { paginateQueryEntries } from './query-execution.js';
 
 export type FederatedCoverageReason =
   | 'byzantine-omission-possible'
@@ -116,7 +113,8 @@ export class FederatedSearchCoordinator<DocType> {
       if (sourceIds.has(source.id)) throw new TypeError(`duplicate source id: ${source.id}`);
       sourceIds.add(source.id);
     }
-    const definition = resolveDefinition(this._manager, queryInput);
+    const definition = this._manager.resolveDefinition(queryInput);
+    if (!definition) throw new Error('federated query does not resolve to a defined index');
     const query = validateQueryAst(queryInput, definition);
     const local = await this._manager.query({
       ...query,
@@ -228,10 +226,10 @@ export class FederatedSearchCoordinator<DocType> {
           );
           if (!resolved || resolved.documentPath !== candidate.documentPath ||
               (candidate.revision !== undefined && resolved.revision !== candidate.revision)) continue;
-          const fields = materializeIndexedFields(resolved.snapshot, definition);
-          if (!fields || !evaluateQueryExpression(fields, query.where, definition)) continue;
+          const projected = projectIndexedDocumentFields(resolved.snapshot, definition);
+          if (!projected.fields || !evaluateQueryExpression(projected.fields, query.where, definition)) continue;
           if (verified.has(candidate.documentPath)) continue;
-          verified.set(candidate.documentPath, { documentPath: candidate.documentPath, fields });
+          verified.set(candidate.documentPath, { documentPath: candidate.documentPath, fields: projected.fields });
           sourceExecutions[sourceIndex].candidatesAccepted++;
         } catch (error) {
           if (error instanceof SourceTimeoutError) {
@@ -248,7 +246,7 @@ export class FederatedSearchCoordinator<DocType> {
       clearTimeout(resolutionBudgetTimer);
     }
 
-    let merged = Array.from(verified.values());
+    const merged = Array.from(verified.values());
     merged.sort((left, right) => compareEntriesForQuery(
       left,
       right,
@@ -257,23 +255,12 @@ export class FederatedSearchCoordinator<DocType> {
     ));
     const verifiedCount = merged.length;
     const queryHash = await hashQuery(query);
-    if (query.after) {
-      const after = parseQueryCursor(
-        query.after,
-        queryHash,
-        local.execution.schemaHash,
-        resolvedGeneration(definition),
-        (query.orderBy ?? []).length,
-        (query.orderBy ?? []).map((clause) =>
-          definition.fields.find((field) => field.path === clause.path)!.type),
-      );
-      merged = merged.filter((entry) =>
-        isAfterQueryCursor(entry, after, query.orderBy ?? [], definition));
-    }
-    const total = merged.length;
-    const first = query.first ?? total;
-    const page = merged.slice(0, first);
-    const last = page.at(-1);
+    const { documents, pageInfo } = paginateQueryEntries(merged, {
+      query,
+      queryHash,
+      schemaHash: local.execution.schemaHash,
+      definition,
+    });
     const reasons = new Set<FederatedCoverageReason>();
     if (sources.length) reasons.add('byzantine-omission-possible');
     if (sourceExecutions.some((execution) => execution.status === 'timeout')) reasons.add('source-timeout');
@@ -290,29 +277,13 @@ export class FederatedSearchCoordinator<DocType> {
     if (resolutionError) reasons.add('candidate-resolution-error');
     if (resolutionBudgetExhausted) reasons.add('candidate-resolution-budget-exhausted');
     return {
-      documents: page.map((entry) => ({
-        documentPath: entry.documentPath,
-        snapshot: projectFields(entry.fields, query.select),
-      })),
+      documents,
       count: query.count === 'exact'
         ? sources.length
           ? { kind: 'verified-lower-bound', value: verifiedCount }
           : { kind: 'verified', value: verifiedCount }
         : { kind: 'none' },
-      pageInfo: {
-        hasMore: total > first,
-        ...(last ? {
-          cursor: createQueryCursor(
-            queryHash,
-            local.execution.schemaHash,
-            resolvedGeneration(definition),
-            last.documentPath,
-            last.fields,
-            query,
-            definition,
-          ),
-        } : {}),
-      },
+      pageInfo,
       coverage: {
         partial: reasons.size > 0,
         reasons: Array.from(reasons),
@@ -395,30 +366,6 @@ function requireOwnDataProperty(value: object, key: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   if (!descriptor || !('value' in descriptor)) throw new TypeError('invalid candidate result');
   return descriptor.value;
-}
-
-function resolveDefinition<DocType>(manager: IndexManager<DocType>, query: QueryAst): IndexDefinition {
-  const definitions = manager.getDefinitions();
-  const definition = query.indexName
-    ? definitions.find((candidate) => candidate.name === query.indexName)
-    : query.collectionPrefix
-      ? definitions.find((candidate) => candidate.collectionPrefix === query.collectionPrefix)
-      : definitions[0];
-  if (!definition) throw new Error('federated query does not resolve to a defined index');
-  return definition;
-}
-
-function materializeIndexedFields(
-  snapshot: Record<string, unknown>,
-  definition: IndexDefinition,
-): Record<string, unknown> | undefined {
-  const projection = new FieldProjection();
-  for (const field of definition.fields) {
-    const value = extractField(snapshot, field.path);
-    if (invalidIndexedValueReason(value, field)) return undefined;
-    projection.set(field.path, value);
-  }
-  return projection.fields;
 }
 
 function validCandidateValues(

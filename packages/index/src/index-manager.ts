@@ -1,4 +1,3 @@
-import { takeQueryPage } from "./query-order.js";
 import {
   IndexDefinition,
   IndexDiagnostic,
@@ -8,22 +7,19 @@ import {
   DocumentSnapshotExtractor,
 } from './types.js';
 import { IndexStorage } from './index-storage.js';
-import { extractField } from './field-extractor.js';
-import { FieldProjection } from './field-projection.js';
 import {
   hashIndexDefinition,
   hashQuery,
-  invalidIndexedValueReason,
   physicalIndexesFor,
-  projectFields,
+  projectIndexedDocumentFields,
   resolvedGeneration,
   resolvedInvalidValuePolicy,
   resolvedStorageMode,
   validateIndexDefinition,
   validateQueryAst,
 } from './query-ast.js';
+import { paginateQueryEntries } from './query-execution.js';
 import { planPhysicalIndexNames, planQuery, planScanKind } from './query-planner.js';
-import { createQueryCursor, isAfterQueryCursor, parseQueryCursor } from './query-cursor.js';
 
 interface IndexGeneration {
   ready: Promise<void>;
@@ -86,20 +82,19 @@ function projectIndexedDocument(
   definition: IndexDefinition,
   snapshot: Record<string, unknown>,
 ): IndexedDocumentProjection {
-  const projection = new FieldProjection();
-  for (const field of definition.fields) {
-    const value = extractField(snapshot, field.path);
-    const reason = invalidIndexedValueReason(value, field);
-    if (reason) {
-      const invalid = { fieldPath: field.path, reason };
-      if (resolvedInvalidValuePolicy(definition) === 'reject') {
-        throw new InvalidIndexedDocumentError(indexName, documentPath, invalid.fieldPath, reason);
-      }
-      return { invalid };
+  const projected = projectIndexedDocumentFields(snapshot, definition);
+  if (projected.invalid) {
+    if (resolvedInvalidValuePolicy(definition) === 'reject') {
+      throw new InvalidIndexedDocumentError(
+        indexName,
+        documentPath,
+        projected.invalid.fieldPath,
+        projected.invalid.reason,
+      );
     }
-    projection.set(field.path, value);
+    return { invalid: projected.invalid };
   }
-  return { fields: projection.fields };
+  return { fields: projected.fields };
 }
 
 /**
@@ -217,6 +212,18 @@ export class IndexManager<DocType> {
         cleanupAfterStartedFailure: false,
       },
     );
+  }
+
+  /**
+   * Resolve a registered index definition matching `indexName`, `collectionPrefix`, or the first defined index.
+   */
+  resolveDefinition(
+    query: Pick<QueryAst, 'indexName' | 'collectionPrefix'>,
+  ): IndexDefinition | undefined {
+    const indexName = this._resolveIndexName(query);
+    if (!indexName) return undefined;
+    const definition = this._definitions.get(indexName);
+    return definition ? structuredClone(definition) : undefined;
   }
 
   /**
@@ -354,48 +361,18 @@ export class IndexManager<DocType> {
     if (this._indexGenerations.get(indexName) !== generation) {
       throw new Error(`index generation changed while querying ${indexName}`);
     }
-    const orderBy = query.orderBy ?? [];
-    const cursor = query.after
-      ? parseQueryCursor(
-        query.after,
-        queryHash,
-        generation.schemaHash,
-        resolvedGeneration(definition),
-        orderBy.length,
-        orderBy.map((clause) =>
-          definition.fields.find((field) => field.path === clause.path)!.type),
-      )
-      : undefined;
-    const remaining = cursor
-      ? executed.entries.filter((entry) =>
-        isAfterQueryCursor(entry, cursor, orderBy, definition))
-      : executed.entries;
-    const first = query.first ?? remaining.length;
-    const pageEntries = takeQueryPage(remaining, first);
-    const hasMore = remaining.length > first;
-    const last = pageEntries[pageEntries.length - 1];
+    const { documents, pageInfo } = paginateQueryEntries(executed.entries, {
+      query,
+      queryHash,
+      schemaHash: generation.schemaHash,
+      definition,
+    });
     return {
-      documents: pageEntries.map((entry) => ({
-        documentPath: entry.documentPath,
-        snapshot: projectFields(entry.fields, query.select),
-      })),
+      documents,
       count: query.count === 'exact'
         ? { kind: 'verified', value: executed.totalCount ?? executed.rowsMatched }
         : { kind: 'none' },
-      pageInfo: {
-        hasMore,
-        ...(last ? {
-          cursor: createQueryCursor(
-            queryHash,
-            generation.schemaHash,
-            resolvedGeneration(definition),
-            last.documentPath,
-            last.fields,
-            query,
-            definition,
-          ),
-        } : {}),
-      },
+      pageInfo,
       execution: {
         source: 'local',
         indexName,
@@ -477,7 +454,7 @@ export class IndexManager<DocType> {
    * If indexName is specified, use it directly. Otherwise find an index
    * matching the collectionPrefix.
    */
-  private _resolveIndexName(options: QueryAst): string | undefined {
+  private _resolveIndexName(options: Pick<QueryAst, 'indexName' | 'collectionPrefix'>): string | undefined {
     if (options.indexName) {
       return this._definitions.has(options.indexName) ? options.indexName : undefined;
     }

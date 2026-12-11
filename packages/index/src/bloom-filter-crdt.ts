@@ -1,3 +1,5 @@
+import { popcountBytes } from './encoding.js';
+
 /**
  * A Bloom filter implemented as a grow-only CRDT.
  *
@@ -114,16 +116,7 @@ export class BloomFilterCRDT {
    * Useful for estimating false positive rate and deciding when to resize.
    */
   fillRatio(): number {
-    let count = 0;
-    for (let i = 0; i < this._bits.length; i++) {
-      // Count bits set in each byte (Brian Kernighan's method)
-      let byte = this._bits[i];
-      while (byte) {
-        byte &= byte - 1;
-        count++;
-      }
-    }
-    return count / this._sizeInBits;
+    return popcountBytes(this._bits) / this._sizeInBits;
   }
 
   private _setBit(index: number): void {

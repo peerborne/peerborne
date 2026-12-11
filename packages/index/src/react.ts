@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { IndexManager } from './index-manager.js';
-import { hashIndexDefinition } from './query-ast.js';
+import {
+  canonicalIndexDefinitionString,
+  canonicalJsonString,
+  resolvedStorageMode,
+  validateIndexDefinition,
+} from './query-ast.js';
 import { IndexDefinition, QueryAst, QueryAstResult } from './types.js';
 
 const managerDefinitionQueues = new WeakMap<
@@ -30,6 +35,15 @@ function enqueueManagerIndexOp(
   return next;
 }
 
+function serializeIndexDefinitionKey(definition: IndexDefinition): string {
+  try {
+    const normalized = validateIndexDefinition(definition);
+    return `${canonicalIndexDefinitionString(normalized)}:${resolvedStorageMode(normalized)}`;
+  } catch {
+    return canonicalJsonString(definition);
+  }
+}
+
 /**
  * React hook that subscribes to live index query results.
  * Re-runs the query when the result set changes and when options change.
@@ -44,7 +58,7 @@ export function useIndexQuery(
 ): QueryAstResult<Record<string, unknown>> | undefined {
   const [result, setResult] = useState<QueryAstResult<Record<string, unknown>>>();
 
-  const serializedOptions = useMemo(() => JSON.stringify(options), [options]);
+  const serializedOptions = useMemo(() => canonicalJsonString(options), [options]);
 
   useEffect(() => {
     setResult(undefined);
@@ -74,7 +88,7 @@ export function useDefineIndexes(
 ): boolean {
   const [ready, setReady] = useState(false);
   const serializedDefs = useMemo(
-    () => definitions.map((def) => `${def.name}:${hashIndexDefinition(def)}`).join('|'),
+    () => definitions.map(serializeIndexDefinitionKey).join('|'),
     [definitions],
   );
 

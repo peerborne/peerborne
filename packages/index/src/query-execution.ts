@@ -1,8 +1,80 @@
 import { StorageQueryRequest, StorageQueryResult, IndexEntry } from './index-storage.js';
-import { compareCodeUnits, evaluateQueryExpression } from './query-ast.js';
-import { compareEntriesForQuery } from './query-cursor.js';
+import { compareCodeUnits, takeQueryPage } from './query-order.js';
+import { evaluateQueryExpression, projectFields } from './query-evaluator.js';
+import { resolvedGeneration } from './schema-validation.js';
+import {
+  compareEntriesForQuery,
+  createQueryCursor,
+  isAfterQueryCursor,
+  parseQueryCursor,
+} from './query-cursor.js';
 import type { QueryIndexLookup } from './query-planner.js';
-import type { IndexScalar } from './types.js';
+import type {
+  IndexDefinition,
+  IndexScalar,
+  QueryAst,
+  QueryPageInfo,
+  QueryResultEntry,
+} from './types.js';
+
+export interface PaginateQueryEntriesOptions {
+  readonly query: QueryAst;
+  readonly queryHash: string;
+  readonly schemaHash: string;
+  readonly definition: IndexDefinition;
+}
+
+export interface PaginatedQueryEntries {
+  readonly documents: QueryResultEntry<Record<string, unknown>>[];
+  readonly pageInfo: QueryPageInfo;
+}
+
+export function paginateQueryEntries(
+  entries: readonly IndexEntry[],
+  { query, queryHash, schemaHash, definition }: PaginateQueryEntriesOptions,
+): PaginatedQueryEntries {
+  const orderBy = query.orderBy ?? [];
+  const generation = resolvedGeneration(definition);
+  const cursor = query.after
+    ? parseQueryCursor(
+      query.after,
+      queryHash,
+      schemaHash,
+      generation,
+      orderBy.length,
+      orderBy.map((clause) =>
+        definition.fields.find((field) => field.path === clause.path)!.type),
+    )
+    : undefined;
+  const remaining = cursor
+    ? entries.filter((entry) => isAfterQueryCursor(entry, cursor, orderBy, definition))
+    : entries;
+  const first = query.first ?? remaining.length;
+  const pageEntries = takeQueryPage(remaining, first);
+  const last = pageEntries[pageEntries.length - 1];
+  return {
+    documents: pageEntries.map((entry) => ({
+      documentPath: entry.documentPath,
+      snapshot: projectFields(entry.fields, query.select),
+    })),
+    pageInfo: {
+      hasMore: remaining.length > first,
+      ...(last
+        ? {
+            cursor: createQueryCursor(
+              queryHash,
+              schemaHash,
+              generation,
+              last.documentPath,
+              last.fields,
+              query,
+              definition,
+            ),
+          }
+        : {}),
+    },
+  };
+}
 
 export function matchIndexLookup<Key>(
   key: readonly Key[],

@@ -31,3 +31,15 @@ export function decodeBase64Url(value: unknown, maxBytes: number): Uint8Array {
     throw new TypeError('invalid base64url value');
   }
 }
+
+export function popcountBytes(bytes: Uint8Array): number {
+  let count = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    let value = bytes[i];
+    while (value) {
+      value &= value - 1;
+      count++;
+    }
+  }
+  return count;
+}

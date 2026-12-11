@@ -1,13 +1,14 @@
-import { DistributedSearchAuthorizer, DistributedSearchSigner, validateApplicationId } from './distributed-auth.js';
+import { DistributedSearchAuthorizer, DistributedSearchSigner } from './distributed-auth.js';
 import {
+  MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES,
   assertExactKeys,
   canonicalBytes,
-  parseBoundedJson,
+  parseSignedDistributedEnvelope,
+  signDistributedEnvelope,
   validateBoundedText,
   validateUint64,
 } from './distributed-codec.js';
-import { decodeBase64Url, encodeBase64Url, isRecord, sha256Hex } from './encoding.js';
-import { MAX_DISTRIBUTED_SEARCH_REQUEST_BYTES } from './distributed-limits.js';
+import { isRecord, sha256Hex } from './encoding.js';
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_MANIFEST_LIFETIME_MS = 24 * 60 * 60 * 1000;
@@ -106,15 +107,26 @@ export function validateDistributedIndexManifest(
   }
 }
 
+export function matchesVerifiedManifest(
+  target: Record<string, unknown>,
+  manifest: VerifiedDistributedIndexManifest,
+): boolean {
+  const value = manifest.manifest;
+  return target.manifestHash === manifest.manifestHash &&
+    target.collectionId === value.collectionId &&
+    target.indexName === value.indexName &&
+    target.schemaHash === value.schemaHash &&
+    target.generation === value.generation &&
+    target.keyEpoch === value.keyEpoch;
+}
+
 export async function signDistributedIndexManifest(
   manifestInput: DistributedIndexManifestV1,
   signer: DistributedSearchSigner,
   now = Date.now(),
 ): Promise<SignedDistributedIndexManifestV1> {
   const manifest = validateDistributedIndexManifest(manifestInput, now);
-  validateApplicationId(signer.applicationId);
-  const signature = await signer.sign(manifestSigningBytes(signer.applicationId, manifest));
-  return { manifest, signerApplicationId: signer.applicationId, signature: encodeBase64Url(signature) };
+  return signDistributedEnvelope('manifest', manifest, signer, manifestSigningBytes);
 }
 
 export async function verifyDistributedIndexManifest(
@@ -122,27 +134,27 @@ export async function verifyDistributedIndexManifest(
   authorizer: DistributedSearchAuthorizer,
   now = Date.now(),
 ): Promise<VerifiedDistributedIndexManifest> {
-  let parsed: unknown;
   try {
-    parsed = parseBoundedJson(input, MAX_MANIFEST_BYTES);
-    if (!isRecord(parsed)) throw new TypeError('signed manifest must be an object');
-    assertExactKeys(parsed, ['manifest', 'signerApplicationId', 'signature']);
-    validateApplicationId(parsed.signerApplicationId);
-    const manifest = validateDistributedIndexManifest(parsed.manifest, now);
-    const signature = decodeBase64Url(parsed.signature, 1024);
-    if (!await authorizer.authorize(parsed.signerApplicationId, 'manage', manifest.collectionId)) {
+    const envelope = parseSignedDistributedEnvelope(
+      input,
+      'manifest',
+      MAX_MANIFEST_BYTES,
+      'signed manifest',
+    );
+    const manifest = validateDistributedIndexManifest(envelope.payload, now);
+    if (!await authorizer.authorize(envelope.signerApplicationId, 'manage', manifest.collectionId)) {
       throw new TypeError('manifest signer is not authorized');
     }
     if (!await authorizer.verify(
-      parsed.signerApplicationId,
-      manifestSigningBytes(parsed.signerApplicationId, manifest),
-      signature,
+      envelope.signerApplicationId,
+      manifestSigningBytes(envelope.signerApplicationId, manifest),
+      envelope.signature,
     )) {
       throw new TypeError('manifest signature is invalid');
     }
     return {
       manifest,
-      signerApplicationId: parsed.signerApplicationId,
+      signerApplicationId: envelope.signerApplicationId,
       manifestHash: await sha256Hex(canonicalBytes(manifest)),
     };
   } catch (error) {
