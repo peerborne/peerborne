@@ -27,6 +27,7 @@ import {
 } from './initial-load-challenge.js';
 import {
   CRDTChangeNodeWire,
+  describeValue,
   deserializeChangeNodeFromJSON,
   serializeChangeNodeForJSON,
 } from './merkle-dag-serialization.js';
@@ -538,5 +539,319 @@ export class JSONSerializer<ChangesType>
         ? deserializeInitialLoadChallengeFromWire(value)
         : value,
     ));
+  }
+}
+
+export abstract class EncodedChangesJSONSerializer<
+  ChangesType,
+  WireChangesType,
+> extends JSONSerializer<ChangesType> {
+  protected abstract encodeChangesForWire(
+    changes: ChangesType,
+  ): WireChangesType;
+
+  protected abstract decodeChangesLeafFromWire(
+    wire: WireChangesType,
+  ): ChangesType;
+
+  protected abstract encodeSnapshotStateForWire(state: unknown): unknown;
+
+  protected abstract decodeSyncChangesFieldFromWire(
+    raw: unknown,
+    fieldLabel: 'snapshot.state' | 'keychainChanges',
+  ): ChangesType;
+
+  override serializeSyncMessage(
+    message: CRDTSyncMessage<ChangesType>,
+  ): Uint8Array {
+    if (message.signerAuthority !== undefined) {
+      validateInitialLoadSignerAuthority(message.signerAuthority);
+    }
+    let snapshotForWire: Record<string, unknown> | undefined;
+    if (message.snapshot) {
+      snapshotForWire = {
+        ...(message.snapshot as unknown as Record<string, unknown>),
+      };
+      const encodedState = this.encodeSnapshotStateForWire(
+        snapshotForWire.state,
+      );
+      if (encodedState !== snapshotForWire.state) {
+        snapshotForWire.state = encodedState;
+      }
+      if (snapshotForWire.signature instanceof Uint8Array) {
+        snapshotForWire.signature = Base64.fromUint8Array(
+          snapshotForWire.signature,
+        );
+      }
+    }
+    return this.encode(
+      this.serializeNormalizedSyncWireValue({
+        ...message,
+        changes:
+          message.changes === undefined
+            ? undefined
+            : serializeChangeNodeForJSON(message.changes, (leaf) =>
+                this.encodeChangesForWire(leaf),
+              ),
+        keychainChanges:
+          message.keychainChanges &&
+          this.encodeChangesForWire(message.keychainChanges),
+        welcomeEpochId:
+          message.welcomeEpochId &&
+          Base64.fromUint8Array(message.welcomeEpochId),
+        welcomeRecipient: message.welcomeRecipient,
+        welcomeRecipientKemPublicKey:
+          message.welcomeRecipientKemPublicKey &&
+          Base64.fromUint8Array(message.welcomeRecipientKemPublicKey),
+        eciesSealed:
+          message.eciesSealed && Base64.fromUint8Array(message.eciesSealed),
+        pathUpdate: message.pathUpdate,
+        pathUpdateEpochId:
+          message.pathUpdateEpochId &&
+          Base64.fromUint8Array(message.pathUpdateEpochId),
+        tipsHash: message.tipsHash && Base64.fromUint8Array(message.tipsHash),
+        tips: message.tips,
+        signerAuthority: message.signerAuthority,
+        loadSecurityState:
+          message.loadSecurityState === undefined
+            ? undefined
+            : serializeLoadSecurityCommitmentsForWire(
+                message.loadSecurityState,
+              ),
+        loadChallenge:
+          message.loadChallenge === undefined
+            ? undefined
+            : serializeInitialLoadChallengeForWire(message.loadChallenge),
+        snapshot: snapshotForWire,
+      }),
+    );
+  }
+
+  override deserializeSyncMessage(
+    message: Uint8Array,
+  ): CRDTSyncMessage<ChangesType> {
+    const decoded = this.deserialize(this.decode(message));
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      Array.isArray(decoded)
+    ) {
+      throw new Error(
+        `Invalid sync message: expected a plain object (got ${describeValue(
+          decoded,
+        )})`,
+      );
+    }
+    const raw = decoded as {
+      documentId?: unknown;
+      signatureContext?: unknown;
+      changeId?: unknown;
+      changes?: unknown;
+      keychainChanges?: unknown;
+      welcomeEpochId?: unknown;
+      welcomeRecipient?: unknown;
+      welcomeRecipientKemPublicKey?: unknown;
+      eciesSealed?: unknown;
+      pathUpdate?: unknown;
+      pathUpdateEpochId?: unknown;
+      tipsHash?: unknown;
+      tips?: unknown;
+      loadSecurityState?: unknown;
+      loadChallenge?: unknown;
+      signerAuthority?: unknown;
+      snapshot?: unknown;
+      signature?: unknown;
+    };
+    if (typeof raw.documentId !== 'string') {
+      throw new Error(
+        `Invalid sync message: 'documentId' must be a string (got ${describeValue(
+          raw.documentId,
+        )})`,
+      );
+    }
+    if (!isSyncMessageSignatureContext(raw.signatureContext)) {
+      throw new Error(
+        `Invalid sync message: 'signatureContext' is not a supported exact tag (got ${describeValue(
+          raw.signatureContext,
+        )})`,
+      );
+    }
+    if (raw.changeId !== undefined && typeof raw.changeId !== 'string') {
+      throw new Error(
+        `Invalid sync message: 'changeId' must be a string when present (got ${describeValue(
+          raw.changeId,
+        )})`,
+      );
+    }
+    if (raw.signature !== undefined && typeof raw.signature !== 'string') {
+      throw new Error(
+        `Invalid sync message: 'signature' must be a string when present (got ${describeValue(
+          raw.signature,
+        )})`,
+      );
+    }
+
+    let snapshot: Record<string, unknown> | undefined;
+    if (raw.snapshot !== undefined) {
+      if (
+        raw.snapshot === null ||
+        typeof raw.snapshot !== 'object' ||
+        Array.isArray(raw.snapshot)
+      ) {
+        throw new Error(
+          `Invalid sync message: 'snapshot' must be an object when present (got ${describeValue(
+            raw.snapshot,
+          )})`,
+        );
+      }
+      snapshot = { ...(raw.snapshot as Record<string, unknown>) };
+      if (snapshot.state !== undefined) {
+        snapshot.state = this.decodeSyncChangesFieldFromWire(
+          snapshot.state,
+          'snapshot.state',
+        );
+      }
+      if (snapshot.signature !== undefined) {
+        if (typeof snapshot.signature !== 'string') {
+          throw new Error(
+            `Invalid sync message: 'snapshot.signature' must be a string when present (got ${describeValue(
+              snapshot.signature,
+            )})`,
+          );
+        }
+        snapshot.signature = Base64.toUint8Array(snapshot.signature);
+      }
+    }
+
+    const keychainChanges =
+      raw.keychainChanges === undefined
+        ? undefined
+        : this.decodeSyncChangesFieldFromWire(
+            raw.keychainChanges,
+            'keychainChanges',
+          );
+
+    const decodeOptionalBase64 = (
+      value: unknown,
+      field: string,
+    ): Uint8Array | undefined => {
+      if (value === undefined) return undefined;
+      if (typeof value !== 'string') {
+        throw new Error(
+          `Invalid sync message: '${field}' must be a string when present (got ${describeValue(
+            value,
+          )})`,
+        );
+      }
+      return Base64.toUint8Array(value);
+    };
+
+    const welcomeEpochId = decodeOptionalBase64(
+      raw.welcomeEpochId,
+      'welcomeEpochId',
+    );
+    let welcomeRecipient: string | undefined;
+    if (raw.welcomeRecipient !== undefined) {
+      if (typeof raw.welcomeRecipient !== 'string') {
+        throw new Error(
+          `Invalid sync message: 'welcomeRecipient' must be a string when present (got ${describeValue(
+            raw.welcomeRecipient,
+          )})`,
+        );
+      }
+      welcomeRecipient = raw.welcomeRecipient;
+    }
+    const welcomeRecipientKemPublicKey = decodeOptionalBase64(
+      raw.welcomeRecipientKemPublicKey,
+      'welcomeRecipientKemPublicKey',
+    );
+    const eciesSealed = decodeOptionalBase64(raw.eciesSealed, 'eciesSealed');
+
+    let pathUpdate: unknown;
+    if (raw.pathUpdate !== undefined) {
+      if (
+        raw.pathUpdate === null ||
+        typeof raw.pathUpdate !== 'object' ||
+        Array.isArray(raw.pathUpdate)
+      ) {
+        throw new Error(
+          `Invalid sync message: 'pathUpdate' must be an object when present (got ${describeValue(
+            raw.pathUpdate,
+          )})`,
+        );
+      }
+      pathUpdate = raw.pathUpdate;
+    }
+    const pathUpdateEpochId = decodeOptionalBase64(
+      raw.pathUpdateEpochId,
+      'pathUpdateEpochId',
+    );
+    const tipsHash = decodeOptionalBase64(raw.tipsHash, 'tipsHash');
+    if (tipsHash !== undefined && tipsHash.length !== TIPS_HASH_LENGTH) {
+      throw new Error(
+        `Invalid sync message: 'tipsHash' must decode to exactly ` +
+          `${TIPS_HASH_LENGTH} bytes (SHA-256 digest); got ${tipsHash.length} bytes`,
+      );
+    }
+
+    let tips: string[] | undefined;
+    if (raw.tips !== undefined) {
+      if (!Array.isArray(raw.tips)) {
+        throw new Error(
+          `Invalid sync message: 'tips' must be an array when present (got ${describeValue(
+            raw.tips,
+          )})`,
+        );
+      }
+      for (const entry of raw.tips) {
+        if (typeof entry !== 'string') {
+          throw new Error(
+            `Invalid sync message: 'tips' entries must be strings (got ${describeValue(
+              entry,
+            )})`,
+          );
+        }
+      }
+      tips = raw.tips as string[];
+    }
+
+    const loadSecurityState =
+      raw.loadSecurityState === undefined
+        ? undefined
+        : deserializeLoadSecurityCommitmentsFromWire(raw.loadSecurityState);
+    if (raw.signerAuthority !== undefined) {
+      validateInitialLoadSignerAuthority(raw.signerAuthority);
+    }
+    const loadChallenge =
+      raw.loadChallenge === undefined
+        ? undefined
+        : deserializeInitialLoadChallengeFromWire(raw.loadChallenge);
+
+    return this.orderDecodedSyncFields(raw, {
+      documentId: raw.documentId,
+      signatureContext: raw.signatureContext,
+      changeId: raw.changeId as string | undefined,
+      signature: raw.signature as string | undefined,
+      changes:
+        raw.changes === undefined
+          ? undefined
+          : deserializeChangeNodeFromJSON(
+              raw.changes as CRDTChangeNodeWire<WireChangesType>,
+              (leaf) => this.decodeChangesLeafFromWire(leaf),
+            ),
+      keychainChanges,
+      welcomeEpochId,
+      welcomeRecipient,
+      welcomeRecipientKemPublicKey,
+      eciesSealed,
+      pathUpdate: pathUpdate as CRDTSyncMessage<ChangesType>['pathUpdate'],
+      pathUpdateEpochId,
+      tipsHash,
+      tips,
+      loadSecurityState,
+      loadChallenge,
+      signerAuthority: raw.signerAuthority as string | undefined,
+      snapshot: snapshot as CRDTSyncMessage<ChangesType>['snapshot'],
+    });
   }
 }

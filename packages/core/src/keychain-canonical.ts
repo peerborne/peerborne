@@ -20,6 +20,7 @@ import {
   MAX_KEYCHAIN_EPOCHS,
 } from './keychain.js';
 import type { KeychainAppendIntent } from './keychain.js';
+import type { LRUCache } from './lru-cache.js';
 import type { PreparedCommitClaim } from './prepared-commit.js';
 import { bytesToHex, tryDecodeLowercaseHex } from './internal/hex.js';
 
@@ -302,6 +303,154 @@ function deserializeKey(
   };
 }
 
+const deserializeAesGcmDocumentKey = deserializeKey(
+  { name: 'AES-GCM', length: 256 },
+  ['encrypt', 'decrypt'],
+);
+
+async function generateRandomDocumentKey(): Promise<{
+  readonly keyId: Uint8Array;
+  readonly key: CryptoKey;
+}> {
+  const keyId = crypto.getRandomValues(new Uint8Array(KEY_ID_LENGTH_BYTES));
+  const key = await crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt'],
+  );
+  return { keyId, key };
+}
+
+function createEpochKeyClaim(options: {
+  readonly isBaseCurrent: () => boolean;
+  readonly finalizeCache: () => void;
+  readonly publish: () => void;
+}): {
+  readonly claimCommit: () => PreparedCommitClaim;
+  readonly commit: () => void;
+} {
+  let state: 'prepared' | 'claimed' | 'committed' = 'prepared';
+  const claimCommit = (): PreparedCommitClaim => {
+    if (state !== 'prepared') {
+      throw new Error('Prepared epoch key was already committed or claimed');
+    }
+    if (!options.isBaseCurrent()) {
+      throw new Error('Keychain changed while epoch key was staged');
+    }
+    const claim: PreparedCommitClaim = {
+      finalize: () => {
+        if (state === 'committed') return;
+        options.finalizeCache();
+        options.publish();
+        state = 'committed';
+      },
+    };
+    state = 'claimed';
+    return claim;
+  };
+  return {
+    claimCommit,
+    commit: () => claimCommit().finalize(),
+  };
+}
+
+function assertCanonicalHistorySinceStart(
+  entries: readonly CanonicalKeychainEntry[],
+  keyID: Uint8Array,
+  adapterName: string,
+): void {
+  if (entries.length === 0) {
+    throw new Error("Can't get history-since from an empty keychain");
+  }
+  const cacheKey = keyIdToCacheKey(keyID);
+  let startIdx = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i]![0] !== cacheKey) continue;
+    if (startIdx !== -1) {
+      throw new Error('Ambiguous keychain history boundary');
+    }
+    startIdx = i;
+  }
+  if (startIdx === -1) {
+    throw new Error('Unknown keychain history boundary');
+  }
+  if (startIdx !== 0) {
+    throw new Error(
+      `${adapterName} cannot export this keychain suffix replay-safely`,
+    );
+  }
+}
+
+async function hydrateCachedKeychainEntry(
+  entry: CanonicalKeychainEntry,
+  keyCache: LRUCache<string, CryptoKey>,
+): Promise<[Uint8Array, CryptoKey]> {
+  const [keyID, serialized] = entry;
+  const keyIDBytes = cacheKeyToKeyId(keyID);
+  let key = keyCache.get(keyID);
+  if (!key) {
+    key = await deserializeAesGcmDocumentKey(serialized);
+    keyCache.set(keyID, key);
+  }
+  return [keyIDBytes, key];
+}
+
+function hydrateCachedKeychainEntries(
+  entries: readonly CanonicalKeychainEntry[],
+  keyCache: LRUCache<string, CryptoKey>,
+): Promise<[Uint8Array, CryptoKey][]> {
+  return Promise.all(
+    entries.map((entry) => hydrateCachedKeychainEntry(entry, keyCache)),
+  );
+}
+
+function classifyAppendIntentMerge(options: {
+  readonly baseEntries: readonly CanonicalKeychainEntry[];
+  readonly incomingEntries: readonly CanonicalKeychainEntry[] | undefined;
+  readonly isCanonicalProjection?: boolean;
+  readonly projectionErrorMessage: string;
+  readonly intent: CanonicalAppendIntent;
+}):
+  | { readonly mode: 'replay' }
+  | { readonly mode: 'append'; readonly projected: CanonicalKeychainEntry } {
+  const {
+    baseEntries,
+    incomingEntries,
+    isCanonicalProjection = true,
+    projectionErrorMessage,
+    intent,
+  } = options;
+  if (
+    !incomingEntries ||
+    incomingEntries.length !== 1 ||
+    !isCanonicalProjection
+  ) {
+    throw new Error(projectionErrorMessage);
+  }
+  const projected = incomingEntries[0]!;
+  if (projected[0] !== intent.newKeyId) {
+    throw new Error('Keychain projection does not match expected new key');
+  }
+  const current = baseEntries[baseEntries.length - 1];
+  if (current?.[0] === intent.newKeyId) {
+    const previous = baseEntries[baseEntries.length - 2];
+    if (
+      !sameKeychainEntry(current, projected) ||
+      previous?.[0] !== intent.previousKeyId
+    ) {
+      throw new Error('Keychain append replay does not match live history');
+    }
+    return { mode: 'replay' };
+  }
+  if (current?.[0] !== intent.previousKeyId) {
+    throw new Error('Keychain append predecessor does not match current key');
+  }
+  if (baseEntries.some(([keyID]) => keyID === projected[0])) {
+    throw new Error('Keychain append would replay an older key');
+  }
+  return { mode: 'append', projected };
+}
+
 /** @internal Canonical validation shared by the CRDT adapters. */
 export const canonicalKeychain = Object.freeze({
   toHex: bytesToHex,
@@ -323,4 +472,10 @@ export const canonicalKeychain = Object.freeze({
   createMergeClaim,
   orderKeychainHistory,
   keychainHistoryTailClock,
+  generateRandomDocumentKey,
+  createEpochKeyClaim,
+  assertCanonicalHistorySinceStart,
+  hydrateCachedKeychainEntry,
+  hydrateCachedKeychainEntries,
+  classifyAppendIntentMerge,
 });

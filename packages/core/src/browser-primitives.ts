@@ -2,8 +2,13 @@ export {
   ACLActorUnavailableError,
   ACLMergeDependencyError,
   ACLMergeRejectedError,
+  ACLMutationQueue,
   ACLOperationInProgressError,
+  createPreparedACLChange,
+  importCachedACLUsers,
+  wrapACLStagedMerge,
 } from './acl.js';
+export type { CreatePreparedACLChangeOptions } from './acl.js';
 export { PartialLocalChangeError } from './crdt-provider.js';
 export * from './crdt-actor-binding.js';
 export {
@@ -11,7 +16,10 @@ export {
   serializeChangeNodeForJSON,
   deserializeChangeNodeFromJSON,
 } from './merkle-dag-serialization.js';
-export { JSONSerializer } from './json-serializer.js';
+export {
+  EncodedChangesJSONSerializer,
+  JSONSerializer,
+} from './json-serializer.js';
 export { LRUCache } from './lru-cache.js';
 export { TIPS_HASH_LENGTH } from './tips-hash.js';
 export { SubtleCrypto } from './auth-subtlecrypto.js';

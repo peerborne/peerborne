@@ -1,11 +1,13 @@
 import {
-  AutomergeDocumentChangeHandler,
-  AutomergeProvider,
-  AutomergeJSONSerializer,
-  AutomergeACLProvider,
-  AutomergeKeychainProvider,
   AutomergeACL,
+  AutomergeACLProvider,
+  AutomergeDocumentChangeHandler,
+  AutomergeJSONSerializer,
   AutomergeKeychain,
+  AutomergeKeychainProvider,
+  AutomergeProvider,
+  deserializeKey,
+  serializeKey,
 } from './peerborne-automerge.js';
 
 export {
@@ -16,4 +18,6 @@ export {
   AutomergeDocumentChangeHandler,
   AutomergeProvider,
   AutomergeJSONSerializer,
+  serializeKey,
+  deserializeKey,
 };

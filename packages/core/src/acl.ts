@@ -1,4 +1,6 @@
 import type { PreparedCommitClaim } from './prepared-commit.js';
+import type { LRUCache } from './lru-cache.js';
+import { canonicalKeychain } from './keychain-canonical.js';
 
 /** A retryable conflict with an unresolved ACL operation. */
 export class ACLOperationInProgressError extends Error {
@@ -284,4 +286,154 @@ export interface PreparedACLChange<ChangesType> {
    * callers and requires fail-closed handling.
    */
   commit(): void;
+}
+
+/** Serializes local ACL mutations and tracks in-flight queued commits. */
+export class ACLMutationQueue<ChangesType> {
+  private _mutationTail: Promise<void> = Promise.resolve();
+  private _pendingMutations = 0;
+  private readonly _queuedCommits = new WeakSet<
+    PreparedACLChange<ChangesType>
+  >();
+
+  get hasPendingMutations(): boolean {
+    return this._pendingMutations !== 0;
+  }
+
+  get mutationTail(): Promise<void> {
+    return this._mutationTail;
+  }
+
+  isQueuedCommit(prepared: PreparedACLChange<ChangesType>): boolean {
+    return this._queuedCommits.has(prepared);
+  }
+
+  rejectIfMutating(operation: string): void {
+    if (this._pendingMutations !== 0) {
+      throw new ACLOperationInProgressError(operation, this._mutationTail);
+    }
+  }
+
+  run<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this._mutationTail;
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._mutationTail = turn;
+    this._pendingMutations++;
+    return (async () => {
+      await previous;
+      try {
+        return await operation();
+      } finally {
+        this._pendingMutations--;
+        release();
+      }
+    })();
+  }
+
+  commitStaged(
+    stage: () => Promise<PreparedACLChange<ChangesType>>,
+  ): Promise<ChangesType> {
+    return this.run(async () => {
+      const prepared = await stage();
+      this._queuedCommits.add(prepared);
+      try {
+        prepared.commit();
+      } finally {
+        this._queuedCommits.delete(prepared);
+      }
+      return prepared.changes;
+    });
+  }
+}
+
+export function wrapACLStagedMerge<Base>(
+  getBase: () => Base,
+  mergeStaged: () => boolean,
+): boolean {
+  const base = getBase();
+  try {
+    return mergeStaged();
+  } catch (error) {
+    if (
+      error instanceof ACLOperationInProgressError ||
+      error instanceof ACLMergeDependencyError ||
+      getBase() !== base
+    ) {
+      throw error;
+    }
+    throw new ACLMergeRejectedError(error);
+  }
+}
+
+export interface CreatePreparedACLChangeOptions<ChangesType> {
+  readonly changes: ChangesType;
+  readonly kind: 'addition' | 'removal';
+  readonly isCurrent: () => boolean;
+  readonly canCommit: (prepared: PreparedACLChange<ChangesType>) => boolean;
+  readonly onClaim?: () => () => void;
+  readonly apply?: () => void;
+}
+
+export function createPreparedACLChange<ChangesType>(
+  options: CreatePreparedACLChangeOptions<ChangesType>,
+): PreparedACLChange<ChangesType> {
+  let state: 'prepared' | 'claimed' | 'committed' = 'prepared';
+  let prepared!: PreparedACLChange<ChangesType>;
+  const claimCommit = (): PreparedCommitClaim => {
+    if (state !== 'prepared') {
+      throw new Error(
+        `Prepared ACL ${options.kind} was already committed or claimed`,
+      );
+    }
+    if (!options.canCommit(prepared)) {
+      throw new Error(
+        `Prepared ACL ${options.kind} cannot commit during a local ACL mutation`,
+      );
+    }
+    if (!options.isCurrent()) {
+      throw new Error(`ACL changed while ${options.kind} was staged`);
+    }
+    const finalizeClaim = options.onClaim ? options.onClaim() : options.apply;
+    const claim: PreparedCommitClaim = {
+      finalize: () => {
+        if (state === 'committed') return;
+        finalizeClaim?.();
+        state = 'committed';
+      },
+    };
+    state = 'claimed';
+    return claim;
+  };
+  prepared = {
+    changes: options.changes,
+    claimCommit,
+    commit: () => claimCommit().finalize(),
+  };
+  return prepared;
+}
+
+export async function importCachedACLUsers(
+  entries: readonly string[],
+  keyCache: LRUCache<string, CryptoKey>,
+  assertConsistentAfterImport: () => void,
+): Promise<CryptoKey[]> {
+  const importKey = canonicalKeychain.deserializeKey(
+    { name: 'ECDSA', namedCurve: 'P-384' },
+    ['verify'],
+  );
+  const users = await Promise.all(
+    entries.map(async (serializedKey) => {
+      let key = keyCache.get(serializedKey);
+      if (!key) {
+        key = await importKey(serializedKey);
+        keyCache.set(serializedKey, key);
+      }
+      return key;
+    }),
+  );
+  assertConsistentAfterImport();
+  return users;
 }

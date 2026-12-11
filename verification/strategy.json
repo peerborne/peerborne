@@ -49,8 +49,10 @@
         "packages/core/src/coordinated-document.ts",
         "packages/automerge/src/operation-targets.ts",
         "packages/automerge/src/peerborne-automerge.ts",
+        "packages/automerge/src/provider.ts",
         "packages/yjs/src/operation-targets.ts",
-        "packages/yjs/src/peerborne-yjs.ts"
+        "packages/yjs/src/peerborne-yjs.ts",
+        "packages/yjs/src/provider.ts"
       ]
     },
     {
@@ -105,7 +107,8 @@
       "sources": [
         "packages/core/src/policy/keychain-order.ts",
         "packages/core/src/keychain-canonical.ts",
-        "packages/yjs/src/peerborne-yjs.ts"
+        "packages/yjs/src/peerborne-yjs.ts",
+        "packages/yjs/src/keychain.ts"
       ]
     },
     {
@@ -276,7 +279,18 @@
       ],
       "sources": [
         "packages/automerge/src/peerborne-automerge.ts",
-        "packages/yjs/src/peerborne-yjs.ts"
+        "packages/automerge/src/chunk-header.ts",
+        "packages/automerge/src/actor-binding.ts",
+        "packages/automerge/src/provider.ts",
+        "packages/automerge/src/acl.ts",
+        "packages/automerge/src/keychain.ts",
+        "packages/automerge/src/serializer.ts",
+        "packages/yjs/src/peerborne-yjs.ts",
+        "packages/yjs/src/actor-binding.ts",
+        "packages/yjs/src/provider.ts",
+        "packages/yjs/src/acl.ts",
+        "packages/yjs/src/keychain.ts",
+        "packages/yjs/src/serializer.ts"
       ]
     },
     {
@@ -427,7 +441,9 @@
       "sources": [
         "packages/core/src/document-crdt-session.ts",
         "packages/automerge/src/peerborne-automerge.ts",
-        "packages/yjs/src/peerborne-yjs.ts"
+        "packages/automerge/src/provider.ts",
+        "packages/yjs/src/peerborne-yjs.ts",
+        "packages/yjs/src/provider.ts"
       ]
     },
     {
@@ -479,7 +495,9 @@
         "packages/core/src/document-crdt-session.ts",
         "packages/core/src/policy/document-content.ts",
         "packages/automerge/src/peerborne-automerge.ts",
-        "packages/yjs/src/peerborne-yjs.ts"
+        "packages/automerge/src/provider.ts",
+        "packages/yjs/src/peerborne-yjs.ts",
+        "packages/yjs/src/provider.ts"
       ]
     },
     {

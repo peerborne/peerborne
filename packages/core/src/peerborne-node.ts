@@ -239,3 +239,16 @@ export class PeerborneNode<
     await this.swarm.stop();
   }
 }
+
+export {
+  formatPeerborneDaemonUsage,
+  parsePeerborneDaemonArgs,
+  runPeerborneDaemon,
+} from './daemon-cli.js';
+export type {
+  ParsePeerborneDaemonArgsOptions,
+  PeerborneDaemonAdapters,
+  PeerborneDaemonCliOptions,
+  PeerborneDaemonParseResult,
+  RunPeerborneDaemonOptions,
+} from './daemon-cli.js';
