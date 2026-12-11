@@ -44,6 +44,10 @@ export {
 export {
   type PeerborneState,
   type PeerborneDocumentState,
+  type PeerborneStateSelector,
+} from './types.js';
+
+export {
   initialState,
   peerborneReducer,
 } from './reducers.js';

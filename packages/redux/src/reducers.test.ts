@@ -166,6 +166,7 @@ describe('peerborneReducer', () => {
       documentRef: docRef,
       document: docRef.document,
       peers: [],
+      revision: 0,
     });
   });
 
@@ -368,5 +369,21 @@ describe('peerborneReducer', () => {
     const newState = reducer(state, changeDocument('doc-1', updatedDoc));
     expect(newState.documents['doc-1'].documentRef).toBe(docRef);
     expect(newState.documents['doc-1'].peers).toEqual(['peer-a']);
+  });
+
+  test('revision initializes to 0 on OPEN_DOCUMENT and increments on CHANGE_DOCUMENT and SYNC_DOCUMENT', () => {
+    const mutableDoc = { text: 'v0' };
+    const docRef = { document: mutableDoc } as any;
+    const s0 = reducer(createMockState(), openDocument('doc-1', docRef));
+    expect(s0.documents['doc-1'].revision).toBe(0);
+
+    mutableDoc.text = 'v1';
+    const s1 = reducer(s0, changeDocument('doc-1', mutableDoc));
+    expect(s1.documents['doc-1'].revision).toBe(1);
+    expect(s1.documents['doc-1'].document).toBe(mutableDoc);
+
+    mutableDoc.text = 'v2';
+    const s2 = reducer(s1, syncDocument('doc-1', mutableDoc));
+    expect(s2.documents['doc-1'].revision).toBe(2);
   });
 });

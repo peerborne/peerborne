@@ -333,6 +333,10 @@
       ],
       "sources": [
         "packages/react/src/hooks-cache.ts",
+        "packages/react/src/context.ts",
+        "packages/react/src/document-activation.ts",
+        "packages/react/src/use-document-state.ts",
+        "packages/redux/src/types.ts",
         "packages/redux/src/reducers.ts",
         "packages/redux/src/actions.ts",
         "packages/redux/src/default-state-selector.ts",

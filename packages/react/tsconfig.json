@@ -31,9 +31,7 @@
     "src/test-utils.ts"
   ],
   "include": [
-    "src",
-    "types",
-    "bin"
+    "src"
   ],
   "references": [
     {
