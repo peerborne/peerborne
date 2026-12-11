@@ -36,7 +36,10 @@ import {
 import { CRDTProvider, PartialLocalChangeError } from './crdt-provider.js';
 import { SyncMessageSerializer } from './sync-message-serializer.js';
 import { ChangesSerializer } from './changes-serializer.js';
-import { JSONSerializer } from './json-serializer.js';
+import {
+  EncodedChangesJSONSerializer,
+  JSONSerializer,
+} from './json-serializer.js';
 import { SubtleCrypto } from './auth-subtlecrypto.js';
 import { assertCanonicalP384PublicKeyEncoding } from './serialized-public-key.js';
 import { ACLProvider } from './acl-provider.js';
@@ -47,10 +50,15 @@ import {
   ACLActorUnavailableError,
   ACLMergeDependencyError,
   ACLMergeRejectedError,
+  ACLMutationQueue,
   ACLOperationInProgressError,
+  type CreatePreparedACLChangeOptions,
+  createPreparedACLChange,
+  importCachedACLUsers,
   mergeACLChanges,
   PreparedACLChange,
   retryACLConflict,
+  wrapACLStagedMerge,
 } from './acl.js';
 import {
   Keychain,
@@ -191,10 +199,14 @@ export {
   ACLActorUnavailableError,
   ACLMergeDependencyError,
   ACLMergeRejectedError,
+  ACLMutationQueue,
   ACLOperationInProgressError,
+  createPreparedACLChange,
+  importCachedACLUsers,
   mergeACLChanges,
   PreparedACLChange,
   retryACLConflict,
+  wrapACLStagedMerge,
   ACLProvider,
   SubtleCrypto,
   Peerborne,
@@ -240,6 +252,7 @@ export {
   SyncMessageSerializer,
   LoadMessageSerializer,
   LoadRequestCompletionDetector,
+  EncodedChangesJSONSerializer,
   JSONSerializer,
   defaultConfig,
   defaultBootstrapConfig,
@@ -309,6 +322,7 @@ export {
   assertCanonicalP384PublicKeyEncoding,
 };
 
+export type { CreatePreparedACLChangeOptions };
 export type { NetworkStatsSnapshot } from './network-stats.js';
 export type { ConnectOptions, ConnectionProgress, ConnectionErrorType } from './connection.js';
 export type { CreateInvitationOptions } from './peerborne.js';
