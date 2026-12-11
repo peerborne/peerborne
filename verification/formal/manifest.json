@@ -436,7 +436,7 @@
       "witness": "commitLifecycle_domain",
       "consumers": [
         "packages/core/src/keychain-canonical.ts",
-        "packages/core/src/group-security-coordinator.ts"
+        "packages/core/src/group-security-anchored-store.ts"
       ],
       "verifiedTargets": [
         "claimPreparedCommit_ensures",
@@ -456,7 +456,10 @@
         "shouldPruneReplay"
       ],
       "witness": "replayWindow_domain",
-      "consumers": ["packages/core/src/group-security-coordinator.ts"],
+      "consumers": [
+        "packages/core/src/group-security-control-binding.ts",
+        "packages/core/src/group-security-control-verifier.ts"
+      ],
       "verifiedTargets": [
         "replayWindowFloor_ensures",
         "authorizationAnchorFloor_ensures",
@@ -576,7 +579,7 @@
       "witness": "controlChain_domain",
       "consumers": [
         "packages/core/src/membership-control-record.ts",
-        "packages/core/src/group-security-coordinator.ts"
+        "packages/core/src/group-security-control-verifier.ts"
       ],
       "verifiedTargets": [
         "isControlActionValid_ensures",
