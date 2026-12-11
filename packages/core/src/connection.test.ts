@@ -244,4 +244,96 @@ describe('connection recovery and diagnostics', () => {
     options.maxAttempts = 200;
     expect(captured.maxAttempts).toBe(2);
   });
+
+  test('retries native WebSocket Event("error") failures and preserves original Event on exhaustion', async () => {
+    const wsError = new Event('error');
+    const events: ConnectionProgress[] = [];
+    const dial = jest
+      .fn<Parameters<typeof connectWithRetry>[0]>()
+      .mockRejectedValueOnce(wsError)
+      .mockResolvedValueOnce({});
+
+    await connectWithRetry(
+      dial,
+      captureConnectOptions({
+        maxAttempts: 3,
+        retryDelayMs: 0,
+        onProgress: (event) => {
+          events.push(event);
+        },
+      }),
+      0,
+      1,
+    );
+    expect(dial).toHaveBeenCalledTimes(2);
+    expect(events.filter((e) => e.type === 'retrying')).toMatchObject([
+      { errorType: 'ConnectionFailedError', attempt: 1 },
+    ]);
+
+    const alwaysFail = jest
+      .fn<Parameters<typeof connectWithRetry>[0]>()
+      .mockRejectedValue(wsError);
+    await expect(
+      connectWithRetry(
+        alwaysFail,
+        captureConnectOptions({ maxAttempts: 2, retryDelayMs: 0 }),
+        0,
+        1,
+      ),
+    ).rejects.toBe(wsError);
+    expect(alwaysFail).toHaveBeenCalledTimes(2);
+  });
+
+  test('retries AggregateError only when every inner error is retryable', async () => {
+    const retryableAggregate = new AggregateError(
+      [new Event('error'), failure('TimeoutError')],
+      'All multiaddr dials failed',
+    );
+    const dial = jest
+      .fn<Parameters<typeof connectWithRetry>[0]>()
+      .mockRejectedValueOnce(retryableAggregate)
+      .mockResolvedValueOnce({});
+    const retryEvents: ConnectionProgress[] = [];
+    await connectWithRetry(
+      dial,
+      captureConnectOptions({
+        maxAttempts: 2,
+        retryDelayMs: 0,
+        onProgress: (event) => {
+          retryEvents.push(event);
+        },
+      }),
+      0,
+      1,
+    );
+    expect(dial).toHaveBeenCalledTimes(2);
+    expect(retryEvents.filter((e) => e.type === 'retrying')).toMatchObject([
+      { errorType: 'ConnectionFailedError', attempt: 1 },
+    ]);
+
+    const mixedAggregate = new AggregateError(
+      [new Event('error'), failure('EncryptionFailedError')],
+      'All multiaddr dials failed',
+    );
+    const mixedDial = jest
+      .fn<Parameters<typeof connectWithRetry>[0]>()
+      .mockRejectedValue(mixedAggregate);
+    const mixedEvents: ConnectionProgress[] = [];
+    await expect(
+      connectWithRetry(
+        mixedDial,
+        captureConnectOptions({
+          maxAttempts: 3,
+          retryDelayMs: 0,
+          onProgress: (event) => {
+            mixedEvents.push(event);
+          },
+        }),
+        0,
+        1,
+      ),
+    ).rejects.toBe(mixedAggregate);
+    expect(mixedDial).toHaveBeenCalledTimes(1);
+    expect(mixedEvents.at(-1)?.errorType).toBe('EncryptionFailedError');
+  });
 });

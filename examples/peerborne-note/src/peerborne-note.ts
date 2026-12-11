@@ -447,6 +447,25 @@ export class PeerborneNoteSession {
       this.recipientKemKeyPair = this.identity.kem;
     }
     const offer = decodeInvitationOffer(encodedOffer);
+    if (this.relayMultiaddr) {
+      assertTrustedRendezvous(offer.rendezvous, this.relayMultiaddr);
+      const controller = new AbortController();
+      const timeout = setTimeout(
+        () =>
+          controller.abort(
+            new DOMException(
+              'Relay readiness deadline exceeded',
+              'TimeoutError',
+            ),
+          ),
+        RESERVATION_TIMEOUT_MS,
+      );
+      try {
+        await this.ensureRelayConnected(controller.signal);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
     const document = await this.peerborne.acceptInvitation(
       offer,
       this.recipientKemKeyPair,
@@ -747,7 +766,7 @@ export class PeerborneNoteSession {
           .connect([this.relayMultiaddr], {
             signal: controller.signal,
             maxAttempts: 3,
-            retryDelayMs: 5000,
+            retryDelayMs: 10_000,
             onProgress: async (event) => {
               for (const listener of [...this.relayProgressListeners]) {
                 await listener(event);

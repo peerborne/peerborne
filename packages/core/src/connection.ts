@@ -67,7 +67,47 @@ export function captureConnectOptions(
   return Object.freeze({ signal, maxAttempts, retryDelayMs, onProgress });
 }
 
-function errorType(error: unknown): ConnectionErrorType {
+function isRetryableErrorType(type: ConnectionErrorType): boolean {
+  return (
+    type === 'ConnectionFailedError' ||
+    type === 'ConnectionClosedError' ||
+    type === 'TimeoutError'
+  );
+}
+
+function isWebSocketErrorEvent(error: unknown): boolean {
+  if (error instanceof Error || typeof error !== 'object' || error === null) {
+    return false;
+  }
+  try {
+    if (typeof Event !== 'undefined' && error instanceof Event) {
+      return error.type === 'error';
+    }
+    const tag = Object.prototype.toString.call(error);
+    return (
+      (tag === '[object Event]' || tag === '[object ErrorEvent]') &&
+      (error as { type?: unknown }).type === 'error'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function errorType(error: unknown, depth = 0): ConnectionErrorType {
+  if (isWebSocketErrorEvent(error)) {
+    return 'ConnectionFailedError';
+  }
+  if (depth < 4 && error instanceof AggregateError && error.errors.length > 0) {
+    let firstRetryable: ConnectionErrorType | undefined;
+    for (const inner of error.errors) {
+      const innerType = errorType(inner, depth + 1);
+      if (!isRetryableErrorType(innerType)) {
+        return innerType;
+      }
+      firstRetryable ??= innerType;
+    }
+    return firstRetryable ?? 'OtherError';
+  }
   let name: unknown;
   try {
     name = error instanceof Error ? error.name : undefined;
@@ -178,10 +218,7 @@ export async function connectWithRetry(
         return;
       } catch (error) {
         const type = errorType(error);
-        const retryable =
-          type === 'ConnectionFailedError' ||
-          type === 'ConnectionClosedError' ||
-          type === 'TimeoutError';
+        const retryable = isRetryableErrorType(type);
         if (
           !shouldRetryConnection(
             retryable,
