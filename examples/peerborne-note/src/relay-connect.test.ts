@@ -1,3 +1,4 @@
+import { from } from '@automerge/automerge';
 import type { ConnectionProgress, InvitationOfferV1 } from '@peerborne/core';
 import { PeerborneNoteSession } from './peerborne-note.js';
 
@@ -8,6 +9,8 @@ const CIRCUIT_ADDR = `${RELAY_MULTIADDR}/p2p-circuit/p2p/${LOCAL_PEER_ID}`;
 
 interface FakePeerborneState {
   connectCalls: number;
+  connectRetryDelays: Array<number | undefined>;
+  acceptCalls: number;
   connected: boolean;
   connectGate?: {
     promise: Promise<void>;
@@ -21,6 +24,8 @@ interface FakePeerborneState {
 
 const peerborneState: FakePeerborneState = {
   connectCalls: 0,
+  connectRetryDelays: [],
+  acceptCalls: 0,
   connected: false,
   onProgressCallbacks: [],
 };
@@ -37,7 +42,10 @@ jest.mock('@peerborne/core', () => ({
   defaultBootstrapConfig: () => ({}),
   defaultConfig: () => ({}),
   encodeInvitationOffer: () => new Uint8Array([1, 2, 3]),
-  decodeInvitationOffer: () => ({}),
+  decodeInvitationOffer: () => ({
+    role: 'editor',
+    rendezvous: [CIRCUIT_ADDR],
+  }),
   SubtleCrypto: class {
     async serializePublicKey(key: unknown): Promise<string> {
       return String(key);
@@ -70,15 +78,30 @@ jest.mock('@peerborne/core', () => ({
     async connect(
       _addresses: string[],
       options?: {
+        retryDelayMs?: number;
         onProgress?: (event: ConnectionProgress) => void | Promise<void>;
       },
     ): Promise<void> {
       peerborneState.connectCalls += 1;
+      peerborneState.connectRetryDelays.push(options?.retryDelayMs);
       peerborneState.onProgressCallbacks.push(options?.onProgress);
       if (peerborneState.connectGate) {
         await peerborneState.connectGate.promise;
       }
       peerborneState.connected = true;
+    }
+    async acceptInvitation(): Promise<unknown> {
+      peerborneState.acceptCalls += 1;
+      return {
+        documentPath: '/notes/accepted',
+        document: from({ body: 'accepted' }),
+        deliveryFailure: undefined,
+        subscribe: jest.fn(),
+        subscribeDeliveryState: jest.fn(),
+        unsubscribe: jest.fn(),
+        unsubscribeDeliveryState: jest.fn(),
+        close: jest.fn(async () => undefined),
+      };
     }
   },
 }));
@@ -158,6 +181,8 @@ function createSessionHarness() {
 
 beforeEach(() => {
   peerborneState.connectCalls = 0;
+  peerborneState.connectRetryDelays = [];
+  peerborneState.acceptCalls = 0;
   peerborneState.connected = false;
   peerborneState.connectGate = undefined;
   peerborneState.onProgressCallbacks = [];
@@ -180,6 +205,7 @@ test('concurrent startSharing and createInvitation share a single relay connect 
   const result = await invitePromise;
   expect(result.href).toContain('https://try.peerborne.io/');
   expect(peerborneState.connectCalls).toBe(1);
+  expect(peerborneState.connectRetryDelays).toEqual([10_000]);
 
   await session.close();
 });
@@ -211,4 +237,25 @@ test('removeCollaborator stops periodic sharing when zero collaborators remain w
   expect(peerborneState.connected).toBe(true);
 
   await session.close();
+});
+
+test('acceptInvitation pre-connects to the relay with 10s retry backoff and skips when already connected', async () => {
+  const { session, internal } = createSessionHarness();
+  internal.document = undefined as unknown as Record<string, unknown>;
+
+  await session.acceptInvitation(new Uint8Array([1, 2, 3]));
+  expect(peerborneState.connectCalls).toBe(1);
+  expect(peerborneState.connectRetryDelays).toEqual([10_000]);
+  expect(peerborneState.acceptCalls).toBe(1);
+  await session.close();
+
+  peerborneState.connectCalls = 0;
+  peerborneState.acceptCalls = 0;
+  peerborneState.connected = true;
+  const second = createSessionHarness();
+  second.internal.document = undefined as unknown as Record<string, unknown>;
+  await second.session.acceptInvitation(new Uint8Array([1, 2, 3]));
+  expect(peerborneState.connectCalls).toBe(0);
+  expect(peerborneState.acceptCalls).toBe(1);
+  await second.session.close();
 });
