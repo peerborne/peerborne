@@ -13,66 +13,16 @@ import {
 import {
   ACLProvider,
   AuthProvider,
-  ChangeDeliveryFailure,
   ChangesSerializer,
   Peerborne,
-  PeerborneDocument,
   CRDTProvider,
   KeychainProvider,
   LoadMessageSerializer,
   SyncMessageSerializer,
 } from '@peerborne/core';
+import type { PeerborneDocumentState, PeerborneState } from './types.js';
 
-export interface PeerborneDocumentState<
-  DocType,
-  ChangesType,
-  ChangeFnType,
-  PrivateKey,
-  PublicKey,
-  DocumentKey
-> {
-  documentRef: PeerborneDocument<
-    DocType,
-    ChangesType,
-    ChangeFnType,
-    PrivateKey,
-    PublicKey,
-    DocumentKey
-  >;
-  document: DocType;
-  peers?: string[];
-  /** The document's latest local change not known to have reached a member. */
-  deliveryFailure?: ChangeDeliveryFailure;
-}
-
-export interface PeerborneState<
-  DocType,
-  ChangesType,
-  ChangeFnType,
-  PrivateKey,
-  PublicKey,
-  DocumentKey
-> {
-  node: Peerborne<
-    DocType,
-    ChangesType,
-    ChangeFnType,
-    PrivateKey,
-    PublicKey,
-    DocumentKey
-  >;
-  documents: {
-    [documentPath: string]: PeerborneDocumentState<
-      DocType,
-      ChangesType,
-      ChangeFnType,
-      PrivateKey,
-      PublicKey,
-      DocumentKey
-    >;
-  };
-  peers: string[];
-}
+export type { PeerborneDocumentState, PeerborneState };
 
 export function initialState<
   DocType,
@@ -80,7 +30,7 @@ export function initialState<
   ChangeFnType,
   PrivateKey,
   PublicKey,
-  DocumentKey
+  DocumentKey,
 >(
   privateKey: PrivateKey,
   publicKey: PublicKey,
@@ -122,7 +72,7 @@ export function peerborneReducer<
   ChangeFnType,
   PrivateKey,
   PublicKey,
-  DocumentKey
+  DocumentKey,
 >(
   privateKey: PrivateKey,
   publicKey: PublicKey,
@@ -134,9 +84,32 @@ export function peerborneReducer<
   aclProvider: ACLProvider<ChangesType, PublicKey>,
   keychainProvider: KeychainProvider<ChangesType, DocumentKey>,
 ): (
-  state: PeerborneState<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey> | undefined,
-  action: PeerborneActions<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
-) => PeerborneState<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey> {
+  state:
+    | PeerborneState<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >
+    | undefined,
+  action: PeerborneActions<
+    DocType,
+    ChangesType,
+    ChangeFnType,
+    PrivateKey,
+    PublicKey,
+    DocumentKey
+  >,
+) => PeerborneState<
+  DocType,
+  ChangesType,
+  ChangeFnType,
+  PrivateKey,
+  PublicKey,
+  DocumentKey
+> {
   return (
     state: PeerborneState<
       DocType,
@@ -173,16 +146,8 @@ export function peerborneReducer<
     DocumentKey
   > => {
     switch (action.type) {
-      // Initialization
-      case INITIALIZE: {
-        // Changes happen within the node, force a change to redux by creating a new object.
-        return {
-          ...state,
-        };
-      }
-      // Connection
+      case INITIALIZE:
       case CONNECT: {
-        // Changes happen within the node, force a change to redux by creating a new object.
         return {
           ...state,
         };
@@ -198,6 +163,7 @@ export function peerborneReducer<
             documentRef: action.documentRef,
             document: action.documentRef.document,
             peers: [],
+            revision: 0,
             deliveryFailure: action.documentRef.deliveryFailure,
           },
         };
@@ -224,7 +190,6 @@ export function peerborneReducer<
           documents,
         };
       }
-      // Document Sync
       case CHANGE_DOCUMENT:
       case SYNC_DOCUMENT: {
         if (!Object.hasOwn(state.documents, action.documentId)) {
@@ -234,11 +199,13 @@ export function peerborneReducer<
           );
           return state;
         }
+        const existing = state.documents[action.documentId];
         const documents = {
           ...state.documents,
           [action.documentId]: {
-            ...state.documents[action.documentId],
+            ...existing,
             document: action.document,
+            revision: (existing.revision ?? 0) + 1,
           },
         };
         return {

@@ -1,7 +1,7 @@
 import { Action } from 'redux';
 import { ThunkAction } from 'redux-thunk';
-import { PeerborneState } from './reducers.js';
 import { defaultStateSelector } from './default-state-selector.js';
+import type { PeerborneState, PeerborneStateSelector } from './types.js';
 import {
   Peerborne,
   PeerborneDocument,
@@ -10,6 +10,36 @@ import {
   defaultBootstrapConfig,
   type ChangeDeliveryFailure,
 } from '@peerborne/core';
+
+const documentOperationQueues = new WeakMap<
+  object,
+  Map<string, Promise<void>>
+>();
+
+function enqueueDocumentOperation<T>(
+  node: object,
+  documentId: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let queues = documentOperationQueues.get(node);
+  if (!queues) {
+    queues = new Map();
+    documentOperationQueues.set(node, queues);
+  }
+  const previous = queues.get(documentId) ?? Promise.resolve();
+  const result = previous.then(operation);
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(documentId, settled);
+  void settled.finally(() => {
+    if (queues?.get(documentId) === settled) {
+      queues.delete(documentId);
+    }
+  });
+  return result;
+}
 
 /**
  * Captures the current call stack for debugging when in development mode.
@@ -74,15 +104,14 @@ export function initializeAsync<
   >,
 >(
   config: PeerborneConfig | undefined = undefined,
-  selectPeerborneState: (
-    rootState: RootStateType,
-  ) => PeerborneState<
+  selectPeerborneState: PeerborneStateSelector<
     DocType,
     ChangesType,
     ChangeFnType,
     PrivateKey,
     PublicKey,
-    DocumentKey
+    DocumentKey,
+    RootStateType
   > = defaultStateSelector,
 ): ThunkAction<
   Promise<
@@ -189,15 +218,14 @@ export function connectAsync<
   >,
 >(
   addresses: string[],
-  selectPeerborneState: (
-    rootState: RootStateType,
-  ) => PeerborneState<
+  selectPeerborneState: PeerborneStateSelector<
     DocType,
     ChangesType,
     ChangeFnType,
     PrivateKey,
     PublicKey,
-    DocumentKey
+    DocumentKey,
+    RootStateType
   > = defaultStateSelector,
 ): ThunkAction<Promise<void>, RootStateType, unknown, ConnectAction> {
   return async (dispatch, getState) => {
@@ -233,15 +261,14 @@ export function openDocumentAsync<
   >,
 >(
   documentId: string,
-  selectPeerborneState: (
-    rootState: RootStateType,
-  ) => PeerborneState<
+  selectPeerborneState: PeerborneStateSelector<
     DocType,
     ChangesType,
     ChangeFnType,
     PrivateKey,
     PublicKey,
-    DocumentKey
+    DocumentKey,
+    RootStateType
   > = defaultStateSelector,
   initialization: 'open' | 'create' = 'open',
 ): ThunkAction<
@@ -269,43 +296,44 @@ export function openDocumentAsync<
 > {
   return async (dispatch, getState) => {
     const { node } = requirePeerborneState(selectPeerborneState, getState());
-    // Close previous document if one is already open with this ID.
-    const { documents } = requirePeerborneState(selectPeerborneState, getState());
-    if (documents[documentId] && documents[documentId].documentRef) {
-      const prevRef = documents[documentId].documentRef;
-      releaseDocument(prevRef, documentId);
-      await prevRef.close();
-      dispatch(closeDocument(documentId, captureTrace()));
-    }
-
-    const documentRef = node.doc(documentId);
-    if (documentRef) {
-      documentRef.subscribe(
-        documentId,
-        (document) => {
-          dispatch(syncDocument(documentId, document, captureTrace()));
-        },
-        'remote',
-      );
-      try {
-        await documentRef[initialization]();
-      } catch (error) {
-        documentRef.unsubscribe(documentId);
-        await documentRef.close().catch(() => undefined);
-        throw error;
+    return enqueueDocumentOperation(node, documentId, async () => {
+      const { documents } = requirePeerborneState(selectPeerborneState, getState());
+      if (documents[documentId] && documents[documentId].documentRef) {
+        const prevRef = documents[documentId].documentRef;
+        releaseDocument(prevRef, documentId);
+        await prevRef.close();
+        dispatch(closeDocument(documentId, captureTrace()));
       }
-      dispatch(openDocument(documentId, documentRef, captureTrace()));
-      documentRef.subscribeDeliveryState(documentId, (failure) => {
-        const current =
-          selectPeerborneState(getState())?.documents?.[documentId];
-        if (current?.documentRef === documentRef)
-          dispatch(deliveryFailure(documentId, failure, captureTrace()));
-      });
-      return documentRef;
-    } else {
-      console.warn('Unable to find document:', documentId);
-      return null;
-    }
+
+      const documentRef = node.doc(documentId);
+      if (documentRef) {
+        documentRef.subscribe(
+          documentId,
+          (document) => {
+            dispatch(syncDocument(documentId, document, captureTrace()));
+          },
+          'remote',
+        );
+        try {
+          await documentRef[initialization]();
+        } catch (error) {
+          documentRef.unsubscribe(documentId);
+          await documentRef.close().catch(() => undefined);
+          throw error;
+        }
+        dispatch(openDocument(documentId, documentRef, captureTrace()));
+        documentRef.subscribeDeliveryState(documentId, (failure) => {
+          const current =
+            selectPeerborneState(getState())?.documents?.[documentId];
+          if (current?.documentRef === documentRef)
+            dispatch(deliveryFailure(documentId, failure, captureTrace()));
+        });
+        return documentRef;
+      } else {
+        console.warn('Unable to find document:', documentId);
+        return null;
+      }
+    });
   };
 }
 
@@ -375,15 +403,14 @@ export function closeDocumentAsync<
   >,
 >(
   documentId: string,
-  selectPeerborneState: (
-    rootState: RootStateType,
-  ) => PeerborneState<
+  selectPeerborneState: PeerborneStateSelector<
     DocType,
     ChangesType,
     ChangeFnType,
     PrivateKey,
     PublicKey,
-    DocumentKey
+    DocumentKey,
+    RootStateType
   > = defaultStateSelector,
 ): ThunkAction<
   Promise<void>,
@@ -392,15 +419,18 @@ export function closeDocumentAsync<
   CloseDocumentAction | SyncDocumentAction<DocType>
 > {
   return async (dispatch, getState) => {
-    const { documents } = requirePeerborneState(selectPeerborneState, getState());
-    if (documents[documentId] && documents[documentId].documentRef) {
-      const documentRef = documents[documentId].documentRef;
-      releaseDocument(documentRef, documentId);
-      await documentRef.close();
-      dispatch(closeDocument(documentId, captureTrace()));
-    } else {
-      console.warn('Closing a document that was not opened:', documentId);
-    }
+    const { node } = requirePeerborneState(selectPeerborneState, getState());
+    return enqueueDocumentOperation(node, documentId, async () => {
+      const { documents } = requirePeerborneState(selectPeerborneState, getState());
+      if (documents[documentId] && documents[documentId].documentRef) {
+        const documentRef = documents[documentId].documentRef;
+        releaseDocument(documentRef, documentId);
+        await documentRef.close();
+        dispatch(closeDocument(documentId, captureTrace()));
+      } else {
+        console.warn('Closing a document that was not opened:', documentId);
+      }
+    });
   };
 }
 
@@ -447,15 +477,14 @@ export function changeDocumentAsync<
   documentId: string,
   changeFn: ChangeFnType,
   message?: string,
-  selectPeerborneState: (
-    rootState: RootStateType,
-  ) => PeerborneState<
+  selectPeerborneState: PeerborneStateSelector<
     DocType,
     ChangesType,
     ChangeFnType,
     PrivateKey,
     PublicKey,
-    DocumentKey
+    DocumentKey,
+    RootStateType
   > = defaultStateSelector,
 ): ThunkAction<
   Promise<DocType>,

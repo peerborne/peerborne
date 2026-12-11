@@ -282,4 +282,39 @@ describe('peerborne-redux async thunks', () => {
     ).rejects.toThrow('write denied');
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  test('serializes concurrent openDocumentAsync and closeDocumentAsync on the same document', async () => {
+    const reducer = peerborneReducer(...Array(9).fill({}));
+    let state: any = { node: mockNode, documents: {}, peers: [] };
+    dispatch = jest.fn((action: any) => {
+      state = reducer(state, action);
+    });
+    getState = () => state;
+
+    let releaseFirstOpen!: () => void;
+    const firstOpenStarted = new Promise<void>((resolve) => {
+      mockDocRef.open.mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            resolve();
+            releaseFirstOpen = done;
+          }),
+      );
+    });
+    mockNode.doc.mockReturnValue(mockDocRef);
+
+    const openPromise = actions.openDocumentAsync('/doc')(dispatch, getState);
+    await firstOpenStarted;
+    const closePromise = actions.closeDocumentAsync('/doc')(dispatch, getState);
+
+    expect(mockDocRef.close).not.toHaveBeenCalled();
+    releaseFirstOpen();
+    await Promise.all([openPromise, closePromise]);
+
+    expect(mockDocRef.open).toHaveBeenCalledTimes(1);
+    expect(mockDocRef.close).toHaveBeenCalledTimes(1);
+    expect(mockDocRef.unsubscribe).toHaveBeenCalledWith('/doc');
+    expect(mockDocRef.unsubscribeDeliveryState).toHaveBeenCalledWith('/doc');
+    expect(state.documents['/doc']).toBeUndefined();
+  });
 });
