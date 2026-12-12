@@ -35,6 +35,7 @@
       "sources": [
         "packages/core/src/policy/document-admission.ts",
         "packages/core/src/document-block-reader.ts",
+        "packages/core/src/document-block-store.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -163,7 +164,10 @@
         "packages/core/src/beekem/beekem.ts",
         "packages/core/src/beekem/beekem-crypto.ts",
         "packages/core/src/beekem/beekem-validation.ts",
+        "packages/core/src/document-beekem-session.ts",
         "packages/core/src/document-checkpoint.ts",
+        "packages/core/src/document-checkpoint-session.ts",
+        "packages/core/src/document-membership-manager.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/policy/beekem-transition.ts"
       ]
@@ -250,6 +254,7 @@
       "sources": [
         "packages/core/src/policy/welcome-admission.ts",
         "packages/core/src/pending-welcome-buffer.ts",
+        "packages/core/src/document-beekem-session.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
