@@ -14,6 +14,11 @@
       "evidence": ["packages/core/src/document-catch-up-properties.test.ts"],
       "sources": [
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-frame-buffers.ts",
+        "packages/core/src/coordinated-sealed-crypto.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
+        "packages/core/src/coordinated-catch-up.ts",
         "packages/core/src/document-catch-up-wire.ts",
         "packages/core/src/policy/document-catch-up.ts",
         "packages/core/src/policy/document-journal.ts",
@@ -47,6 +52,8 @@
         "packages/core/src/document-authority-log.ts",
         "packages/core/src/captured-document-authority.ts",
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
         "packages/automerge/src/operation-targets.ts",
         "packages/automerge/src/peerborne-automerge.ts",
         "packages/automerge/src/provider.ts",
@@ -480,6 +487,11 @@
       "sources": [
         "packages/core/src/document-redelivery-wire.ts",
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-frame-buffers.ts",
+        "packages/core/src/coordinated-sealed-crypto.ts",
+        "packages/core/src/coordinated-redelivery.ts",
+        "packages/core/src/coordinated-transport-session.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -491,6 +503,10 @@
       ],
       "sources": [
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
+        "packages/core/src/coordinated-redelivery.ts",
+        "packages/core/src/coordinated-transport-session.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/document-replay-journal.ts",
         "packages/core/src/document-replay-journal-types.ts",
@@ -507,6 +523,10 @@
       "sources": [
         "packages/core/src/document-catch-up-wire.ts",
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-sealed-crypto.ts",
+        "packages/core/src/coordinated-catch-up.ts",
+        "packages/core/src/coordinated-transport-session.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/__testutils__/coordinated-scenarios.ts"
       ]
@@ -521,6 +541,8 @@
       ],
       "sources": [
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-frame-buffers.ts",
         "packages/core/src/document-crdt-session.ts",
         "packages/core/src/policy/document-content.ts",
         "packages/automerge/src/peerborne-automerge.ts",
@@ -539,6 +561,8 @@
         "packages/core/src/document-replay-journal-codec.ts",
         "packages/core/src/document-field-authorization.ts",
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
         "packages/core/src/policy/document-journal.ts",
         "packages/core/src/policy/field-authorization.ts"
       ]
@@ -555,6 +579,13 @@
       ],
       "sources": [
         "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts",
+        "packages/core/src/coordinated-frame-buffers.ts",
+        "packages/core/src/coordinated-sealed-crypto.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
+        "packages/core/src/coordinated-redelivery.ts",
+        "packages/core/src/coordinated-catch-up.ts",
+        "packages/core/src/coordinated-transport-session.ts",
         "packages/core/src/document-security-wire.ts",
         "packages/core/src/document-authority-log.ts",
         "packages/core/src/document-replay-journal.ts",
@@ -620,7 +651,8 @@
       "sources": [
         "packages/core/src/policy/authority-capture.ts",
         "packages/core/src/captured-document-authority.ts",
-        "packages/core/src/coordinated-document.ts"
+        "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-document-types.ts"
       ]
     },
     {

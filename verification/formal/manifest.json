@@ -675,7 +675,12 @@
         "contentRolePermits"
       ],
       "witness": "documentContent_domain",
-      "consumers": ["packages/core/src/coordinated-document.ts"],
+      "consumers": [
+        "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-publication-ledger.ts",
+        "packages/core/src/coordinated-redelivery.ts",
+        "packages/core/src/coordinated-catch-up.ts"
+      ],
       "verifiedTargets": [
         "admitContentSequence_ensures",
         "nextContentSequence_ensures",
@@ -705,7 +710,8 @@
         "packages/core/src/document-replay-journal.ts",
         "packages/core/src/document-authority-log.ts",
         "packages/core/src/document-journal-store-idb.ts",
-        "packages/core/src/coordinated-document.ts"
+        "packages/core/src/coordinated-document.ts",
+        "packages/core/src/coordinated-catch-up.ts"
       ],
       "verifiedTargets": [
         "classifyDocumentJournalRecovery_ensures",
@@ -881,7 +887,7 @@
       "path": "packages/core/src/policy/document-catch-up.ts",
       "functions": ["admitDocumentCatchUpReceipt"],
       "witness": "documentCatchUpReceipt_domain",
-      "consumers": ["packages/core/src/coordinated-document.ts"],
+      "consumers": ["packages/core/src/coordinated-catch-up.ts"],
       "verifiedTargets": [
         "admitDocumentCatchUpReceipt_ensures",
         "CatchUpReceiptHistory"
