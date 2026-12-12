@@ -3,13 +3,13 @@ import {
   type CoordinatedAuthorityUpdateResult,
   type CoordinatedDocumentOptions,
 } from './coordinated-document.js';
-import { MAX_DOCUMENT_SECURITY_FRAME_BYTES } from './document-security-wire.js';
-import { isDocumentRedeliveryFrame } from './document-redelivery-wire.js';
 import {
-  isDocumentCatchUpCheckpointFrame,
-  isDocumentCatchUpRefusalFrame,
-  isDocumentCatchUpRequestFrame,
-} from './document-catch-up-wire.js';
+  CATCH_UP_MIN_RETRY_MS,
+  CoordinatedTransportSession,
+  gossipSender,
+  unrefTimer,
+  type SecurityPublicationReport,
+} from './coordinated-transport-session.js';
 import {
   AntiEntropy,
   antiEntropyBudgetFor,
@@ -406,67 +406,7 @@ const loadCandidateResponders = new WeakMap<object, string>();
 const FRAME_CID_PLACEHOLDER = `bafy${'a'.repeat(60)}`;
 const FRAME_SIGNATURE_PLACEHOLDER = 'A'.repeat(1024);
 
-/** Above the 2 s a responder waits between answers to one member. */
-const REDELIVERY_MIN_SPACING_MS = 2_500;
-/** One subscribing peer triggers at most one request in this interval. */
-const REDELIVERY_PEER_DEBOUNCE_MS = 30_000;
-const REDELIVERY_SETTLE_MS = [200, 800] as const;
-/** A request soon after a frame applies shows its author the new heads. */
-const REDELIVERY_ACKNOWLEDGE_MS = [1_000, 2_000] as const;
-/**
- * An automatic request waits up to this long for received frames to be
- * processed, so answers do not repeat frames already on their way.
- */
-const REDELIVERY_BACKLOG_WAIT_MS = 5_000;
-const REDELIVERY_BACKLOG_POLL_MS = 250;
-const REDELIVERY_PERIOD_MS = [30_000, 60_000] as const;
-/** Non-authors answer in roster order, one step apart, so the first answer suppresses the rest. */
-const REDELIVERY_RESPONSE_STEP_MS = 200;
-const REDELIVERY_RESPONSE_MAX_RANK = 8;
-const REDELIVERY_RESPONSE_JITTER_MS = [100, 200] as const;
-/** A joining member asks for a checkpoint shortly after its first redelivery request. */
-const CATCH_UP_SETTLE_MS = [1_000, 1_500] as const;
-/** Answers to a redelivery request arrive within this, or it made no progress. */
-const CATCH_UP_REDELIVERY_WAIT_MS = 3_000;
-/** While no checkpoint arrives, requests back off from 5 s to 2 min. */
-const CATCH_UP_MIN_RETRY_MS = 5_000;
-const CATCH_UP_MAX_RETRY_MS = 120_000;
-/** Subscribing peers bring a joining member's next request forward at most this often. */
-const CATCH_UP_PULL_INTERVAL_MS = 30_000;
-
-function jitter([low, high]: readonly [number, number]): number {
-  return low + Math.random() * (high - low);
-}
-
-function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
-  (timer as { unref?: () => void }).unref?.();
-}
-
-/** GossipSub publisher of a message, for per-sender receive admission. */
-function gossipSender(message: Message): string {
-  return message.type === 'signed' ? message.from.toString() : '';
-}
-
-/** Outcome of one coordinated publication pass. */
-export interface SecurityPublicationReport {
-  /** Publications handed to at least one topic peer in this pass. */
-  readonly sent: number;
-  /**
-   * Whether publications stay queued: until a peer that proved it serves a
-   * member receives them, or a member's signed request shows it holds them,
-   * or until their frames are re-signed into the current group context.
-   */
-  readonly pending: boolean;
-  /** Frames removed because they were sealed for an earlier context or authority. */
-  readonly dropped: number;
-}
-
-/** A publish allowed with zero topic peers reports an empty recipient list. */
-function securityPublicationReachedPeers(result: unknown): boolean {
-  if (typeof result !== 'object' || result === null) return true;
-  const recipients: unknown = Reflect.get(result, 'recipients');
-  return !Array.isArray(recipients) || recipients.length > 0;
-}
+export type { SecurityPublicationReport };
 
 function throwIfLoadAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
@@ -2022,27 +1962,30 @@ export class PeerborneDocument<
   // Handler for listening for sync messages on the document topic. Is `undefined` until
   // the document is `.open()`-ed.
   private _pubsubHandler: EventHandler<CustomEvent<Message>> | undefined;
-  private _securitySubscriptionHandler:
-    | EventHandler<CustomEvent<SubscriptionChangeData>>
-    | undefined;
-  private _redeliveryTimer?: ReturnType<typeof setTimeout>;
-  private _redeliveryDue = 0;
-  private _redeliverySentAt = -Infinity;
-  private _redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
-  private _redeliveryHeldSeen = 0;
-  private _redeliveryDeferredUntil?: number;
-  private readonly _redeliveryPeers = new Map<string, number>();
-  private _securityDisconnectHandler?: EventHandler<CustomEvent<unknown>>;
-  private _redeliveryProgressTimer?: ReturnType<typeof setTimeout>;
-  private _redeliveryProgressMark = 0;
-  private _catchUpTimer?: ReturnType<typeof setTimeout>;
-  private _catchUpDue = 0;
-  private _catchUpSentAt = -Infinity;
-  private _catchUpRetryAt = -Infinity;
-  private _catchUpBackoff = CATCH_UP_MIN_RETRY_MS;
-  private _catchUpPulledAt = -Infinity;
-  // Frames stayed held after a redelivery request made no progress.
-  private _catchUpForHeld = false;
+  private readonly _coordinatedTransport?: CoordinatedTransportSession<
+    DocType,
+    ChangesType,
+    ChangeFnType,
+    PrivateKey,
+    PublicKey,
+    DocumentKey
+  >;
+  private get _redeliveryTimer(): ReturnType<typeof setTimeout> | undefined {
+    return this._coordinatedTransport?.redeliveryTimer;
+  }
+  private get _redeliveryDue(): number {
+    return this._coordinatedTransport?.redeliveryDue ?? 0;
+  }
+  private get _redeliverySentAt(): number {
+    return this._coordinatedTransport?.redeliverySentAt ?? -Infinity;
+  }
+  private get _catchUpBackoff(): number {
+    return this._coordinatedTransport?.catchUpBackoff ?? CATCH_UP_MIN_RETRY_MS;
+  }
+  private set _catchUpBackoff(value: number) {
+    if (this._coordinatedTransport)
+      this._coordinatedTransport.catchUpBackoff = value;
+  }
   private _gossipReceiveAdmission?: GossipReceiveAdmission;
   private _remoteBlockFetches?: RemoteBlockFetches;
 
@@ -2222,6 +2165,80 @@ export class PeerborneDocument<
         },
       );
       this._topic = `${DEFAULT_COORDINATED_TOPIC_PREFIX}${this._coordinated.routingId}`;
+      this._coordinatedTransport = new CoordinatedTransportSession(
+        this._coordinated,
+        {
+          documentPath: this.documentPath,
+          getTopic: () => this._topic,
+          isSubscribed: () => this._subscribed,
+          setSubscribed: (value) => {
+            this._subscribed = value;
+          },
+          isClosed: () => this._gcClosed,
+          isPreOpenAuthorityPathReserved: () =>
+            this._preOpenAuthorityPathReserved,
+          setPreOpenAuthorityPathReserved: (value) => {
+            this._preOpenAuthorityPathReserved = value;
+          },
+          isActivationInProgress: () => this._activationInProgress,
+          setActivationInProgress: (value) => {
+            this._activationInProgress = value;
+          },
+          validateDocumentPath: async () =>
+            this.swarm.validateDocumentPath
+              ? (await this.swarm.validateDocumentPath(
+                  this.documentPath,
+                  this._userPublicKey,
+                )) === true
+              : true,
+          registerDocument: () => {
+            this.swarm.registerDocument(this.documentPath, this);
+          },
+          getPubsub: () =>
+            this.swarm.heliaNode.libp2p.services.pubsub as GossipSub,
+          getLibp2p: () =>
+            this.swarm.heliaNode.libp2p as {
+              peerId?: { toString(): string };
+              addEventListener?: (type: string, listener: EventListener) => void;
+              removeEventListener?: (
+                type: string,
+                listener: EventListener,
+              ) => void;
+            },
+          getLocalPeerId: () => this._localPeerId(),
+          closeDocument: () => this.close(),
+          fireStrictRemoteHandlers: (rosterIsCurrent) =>
+            this._fireStrictCoordinatedUpdateHandlers(
+              Object.values(this._remoteHandlers),
+              rosterIsCurrent,
+            ),
+          fireNonStrictRemoteHandlers: async (document) => {
+            this._document = document;
+            const readers = await this.getReaders(),
+              writers = await this.getWriters();
+            this._dispatchUpdateHandlers({
+              handlers: Object.values(this._remoteHandlers),
+              document: this._document,
+              readers,
+              writers,
+              hashes: [],
+            });
+          },
+          fireStrictLocalHandlers: (rosterIsCurrent) => {
+            void this._fireStrictCoordinatedUpdateHandlers(
+              Object.values(this._localHandlers),
+              rosterIsCurrent,
+              () => this._reportLocalUpdateHandlerFailure(undefined, true),
+            ).catch(() => this._reportLocalUpdateHandlerFailure());
+          },
+          fireNonStrictLocalHandlers: (document) => {
+            this._document = document;
+            void this._fireLocalUpdateHandlers([]).catch(() =>
+              this._reportLocalUpdateHandlerFailure(),
+            );
+          },
+        },
+      );
     } else if (this.swarm.beekemForkStore) {
       this._beekemForkGuard = new BeeKEMForkQuarantine(
         this.swarm.beekemForkStore,
@@ -11179,166 +11196,14 @@ export class PeerborneDocument<
   }
 
   private async _openCoordinated(): Promise<boolean> {
-    if (this._subscribed) throw new Error('Document is already open');
-    const engine = this._coordinated!;
-    let registered = this._preOpenAuthorityPathReserved;
-    let registering = false;
-    try {
-      if (
-        this.swarm.validateDocumentPath &&
-        (await this.swarm.validateDocumentPath(
-          this.documentPath,
-          this._userPublicKey,
-        )) !== true
-      )
-        throw new Error('Document path is not authorized');
-      if (this._gcClosed) throw new Error('Coordinated document is closed');
-      const pubsub = this.swarm.heliaNode.libp2p.services.pubsub as GossipSub;
-      if (!registered) {
-        registering = true;
-        this.swarm.registerDocument(this.documentPath, this);
-        registered = true;
-      }
-      await engine.activate();
-      if (this._gcClosed) throw new Error('Coordinated document is closed');
-      this._pubsubHandler = (event) => {
-        if (event.detail.topic !== this._topic) return;
-        const data = event.detail.data;
-        const from =
-          event.detail.type === 'signed'
-            ? event.detail.from.toString()
-            : undefined;
-        if (isDocumentRedeliveryFrame(data)) {
-          void this._answerSecurityRedelivery(data, from).catch(() => {});
-          return;
-        }
-        if (isDocumentCatchUpRequestFrame(data)) {
-          void this._answerSecurityCatchUp(data, from).catch(() => {});
-          return;
-        }
-        if (
-          isDocumentCatchUpCheckpointFrame(data) ||
-          isDocumentCatchUpRefusalFrame(data)
-        ) {
-          void this._receiveSecurityCatchUp(data, from).catch(() => {});
-          return;
-        }
-        void this._receiveSecurityFrame(
-          event.detail.data,
-          gossipSender(event.detail),
-        ).catch(() => {});
-      };
-      this._securitySubscriptionHandler = (event) => {
-        if (
-          !this._subscribed ||
-          !event.detail?.subscriptions?.some(
-            (subscription) =>
-              subscription.subscribe && subscription.topic === this._topic,
-          )
-        )
-          return;
-        void this.retrySecurityPublications().catch(() => {});
-        const peer = String(event.detail.peerId);
-        const now = Date.now();
-        // The subscriber may be the controller coming online. Any peer can
-        // subscribe, so this happens at most once per interval per document.
-        if (
-          this._coordinated?.needsJoinCatchUp() &&
-          now - this._catchUpPulledAt >= CATCH_UP_PULL_INTERVAL_MS
-        ) {
-          this._catchUpPulledAt = now;
-          this._scheduleSecurityCatchUp(jitter(CATCH_UP_SETTLE_MS), true);
-        }
-        if (now - (this._redeliveryPeers.get(peer) ?? -Infinity) < REDELIVERY_PEER_DEBOUNCE_MS)
-          return;
-        this._redeliveryPeers.delete(peer);
-        this._redeliveryPeers.set(peer, now);
-        if (this._redeliveryPeers.size > 256)
-          this._redeliveryPeers.delete(this._redeliveryPeers.keys().next().value!);
-        this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
-      };
-      // A peer that reconnects subscribes again; its first subscription since
-      // disconnecting asks at once instead of waiting out the debounce.
-      this._securityDisconnectHandler = (event) => {
-        this._redeliveryPeers.delete(String(event.detail));
-      };
-      const libp2p = this.swarm.heliaNode.libp2p as {
-        addEventListener?: (type: string, listener: EventListener) => void;
-      };
-      libp2p.addEventListener?.(
-        'peer:disconnect',
-        this._securityDisconnectHandler as EventListener,
-      );
-      pubsub.addEventListener('message', this._pubsubHandler as EventListener);
-      pubsub.addEventListener(
-        'subscription-change',
-        this._securitySubscriptionHandler as EventListener,
-      );
-      pubsub.subscribe(this._topic);
-      this._subscribed = true;
-      // Peers connected before open announced their subscriptions already, so
-      // restored publications cannot wait for a subscription change.
-      void this.retrySecurityPublications().catch(() => {});
-      this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
-      if (engine.needsJoinCatchUp())
-        this._scheduleSecurityCatchUp(jitter(CATCH_UP_SETTLE_MS));
-      return true;
-    } catch (error) {
-      if (registered) await this.close();
-      else if (registering) await engine.close();
-      throw error;
-    }
+    return this._coordinatedTransport!.open();
   }
 
   /** Accept only the encrypted, signed coordinator document format. */
   public async receiveSecurityFrame(frame: Uint8Array): Promise<boolean> {
-    return this._receiveSecurityFrame(frame);
-  }
-
-  private async _receiveSecurityFrame(
-    frame: Uint8Array,
-    sender?: string,
-  ): Promise<boolean> {
-    const engine = this._coordinated;
-    if (!engine)
+    if (!this._coordinatedTransport)
       throw new Error('Document does not use coordinated security');
-    if (!this._subscribed) throw new Error('Coordinated document is not open');
-    let applied: boolean;
-    try {
-      applied = await engine.receive(frame, sender);
-    } finally {
-      // Ask soon only when a frame newly starts waiting; repeats follow the backoff.
-      if (engine.heldGeneration !== this._redeliveryHeldSeen) {
-        this._redeliveryHeldSeen = engine.heldGeneration;
-        this._redeliveryBackoff = REDELIVERY_MIN_SPACING_MS;
-        this._scheduleSecurityRedelivery(jitter(REDELIVERY_SETTLE_MS));
-      }
-    }
-    if (applied) {
-      // The request's heads let the frame's author release it from its
-      // outbox when GossipSub handed it only to a relay, and ask for what an
-      // answer cut short left out.
-      this._scheduleSecurityRedelivery(jitter(REDELIVERY_ACKNOWLEDGE_MS));
-      const rosterIsCurrent = engine.captureStrictNotificationGuard();
-      if (rosterIsCurrent) {
-        await this._fireStrictCoordinatedUpdateHandlers(
-          Object.values(this._remoteHandlers),
-          rosterIsCurrent,
-        );
-        return true;
-      }
-      this._document = engine.document;
-      const readers = await this.getReaders(),
-        writers = await this.getWriters();
-      this._dispatchUpdateHandlers({
-        handlers: Object.values(this._remoteHandlers),
-        document: this._document,
-        readers,
-        writers,
-        hashes: [],
-      });
-    }
-    return applied;
+    return this._coordinatedTransport.receiveSecurityFrame(frame);
   }
 
   /**
@@ -11352,28 +11217,9 @@ export class PeerborneDocument<
    * request, automatic requests stop until this is called again.
    */
   public async requestSecurityCatchUp(): Promise<void> {
-    const engine = this._catchUpEngine();
-    if (!engine.topicCatchUpEnabled)
-      throw new Error('Authenticated document catch-up is disabled');
-    engine.resumeCatchUp();
-    await this._sendSecurityCatchUp();
-  }
-
-  private async _sendSecurityCatchUp(): Promise<void> {
-    const engine = this._catchUpEngine();
-    const peer = this.swarm.heliaNode.libp2p.peerId?.toString();
-    if (!peer) return;
-    const now = Date.now();
-    this._catchUpSentAt = now;
-    this._catchUpRetryAt = now + this._catchUpBackoff;
-    this._scheduleSecurityCatchUp(this._catchUpBackoff, false, true);
-    this._catchUpBackoff = Math.min(
-      this._catchUpBackoff * 2,
-      CATCH_UP_MAX_RETRY_MS,
-    );
-    const frame = await engine.createTopicCatchUpRequest(peer);
-    engine.assertPublicationDispatchAllowed();
-    await this.swarm.heliaNode.libp2p.services.pubsub.publish(this._topic, frame);
+    if (!this._coordinatedTransport)
+      throw new Error('Coordinated document is not open');
+    return this._coordinatedTransport.requestSecurityCatchUp();
   }
 
   /**
@@ -11381,135 +11227,32 @@ export class PeerborneDocument<
    * because their issue time was more than 60 s from this node's clock.
    */
   public get securityCatchUpStaleRequests(): number {
-    return this._coordinated?.staleCatchUpRequests ?? 0;
-  }
-
-  private _securityCatchUpNeeded(): boolean {
-    const engine = this._coordinated;
-    if (!engine?.canRequestCatchUp() || !this._subscribed || this._gcClosed)
-      return false;
-    if (this._catchUpForHeld && !engine.hasHeldFrames())
-      this._catchUpForHeld = false;
-    return this._catchUpForHeld || engine.needsJoinCatchUp();
-  }
-
-  /**
-   * Schedule a request while one is needed. Requests keep their backoff, which
-   * resets only once a checkpoint meets the need; a subscribing peer brings a
-   * joining member's next request forward to 5 s after the last.
-   */
-  private _scheduleSecurityCatchUp(
-    delayMs: number,
-    soon = false,
-    replace = false,
-  ): void {
-    if (
-      !this._coordinated?.topicCatchUpEnabled ||
-      !this._subscribed ||
-      this._gcClosed
-    )
-      return;
-    const now = Date.now();
-    const due = Math.max(
-      now + delayMs,
-      soon
-        ? this._catchUpSentAt + CATCH_UP_MIN_RETRY_MS
-        : this._catchUpRetryAt,
-    );
-    if (this._catchUpTimer !== undefined) {
-      if (!replace && this._catchUpDue <= due) return;
-      clearTimeout(this._catchUpTimer);
-    }
-    this._catchUpDue = due;
-    this._catchUpTimer = setTimeout(() => {
-      this._catchUpTimer = undefined;
-      if (this._securityCatchUpNeeded())
-        void this._sendSecurityCatchUp().catch(() => {});
-    }, due - now);
-    unrefTimer(this._catchUpTimer);
-  }
-
-  private _resetSecurityCatchUp(): void {
-    if (this._catchUpTimer !== undefined) clearTimeout(this._catchUpTimer);
-    this._catchUpTimer = undefined;
-    this._catchUpForHeld = false;
-    this._catchUpRetryAt = -Infinity;
-    this._catchUpBackoff = CATCH_UP_MIN_RETRY_MS;
-  }
-
-  /** Answer a verified member's topic request when this replica is the controller. */
-  private async _answerSecurityCatchUp(
-    frame: Uint8Array,
-    from: string | undefined,
-  ): Promise<void> {
-    const engine = this._coordinated;
-    if (!engine || !this._subscribed || this._gcClosed) return;
-    const checkpoint = await engine.answerTopicCatchUp(frame, from);
-    if (!checkpoint || !this._subscribed || this._gcClosed) return;
-    engine.assertPublicationDispatchAllowed();
-    await this.swarm.heliaNode.libp2p.services.pubsub.publish(
-      this._topic,
-      checkpoint,
-    );
-  }
-
-  /** Merge a checkpoint, or accept a refusal, that answers one of this replica's topic requests. */
-  private async _receiveSecurityCatchUp(
-    frame: Uint8Array,
-    from: string | undefined,
-  ): Promise<void> {
-    const engine = this._coordinated;
-    if (!engine || !this._subscribed || this._gcClosed) return;
-    if (isDocumentCatchUpRefusalFrame(frame)) {
-      if (
-        (await engine.receiveTopicCatchUpRefusal(frame, from)) &&
-        this._catchUpTimer !== undefined
-      ) {
-        clearTimeout(this._catchUpTimer);
-        this._catchUpTimer = undefined;
-      }
-      return;
-    }
-    if (!(await engine.receiveTopicCatchUp(frame, from))) return;
-    if (!this._securityCatchUpNeeded()) this._resetSecurityCatchUp();
-    const rosterIsCurrent = engine.captureStrictNotificationGuard()!;
-    await this._fireStrictCoordinatedUpdateHandlers(
-      Object.values(this._remoteHandlers),
-      rosterIsCurrent,
-    );
+    return this._coordinatedTransport?.securityCatchUpStaleRequests ?? 0;
   }
 
   /** Create an encrypted request for the current controller to relay through the application. */
   public async createSecurityCatchUpRequest(): Promise<Uint8Array> {
-    return this._catchUpEngine().createCatchUpRequest();
+    if (!this._coordinatedTransport)
+      throw new Error('Coordinated document is not open');
+    return this._coordinatedTransport.createSecurityCatchUpRequest();
   }
 
   /** Answer an authenticated current member's request with an encrypted checkpoint. */
   public async createSecurityCatchUpCheckpoint(
     request: Uint8Array,
   ): Promise<Uint8Array> {
-    return this._catchUpEngine().createCatchUpCheckpoint(request);
+    if (!this._coordinatedTransport)
+      throw new Error('Coordinated document is not open');
+    return this._coordinatedTransport.createSecurityCatchUpCheckpoint(request);
   }
 
   /** Durably merge a solicited current-controller checkpoint with accepted local state. */
   public async applySecurityCatchUpCheckpoint(
     checkpoint: Uint8Array,
   ): Promise<void> {
-    const engine = this._catchUpEngine();
-    await engine.applyCatchUpCheckpoint(checkpoint);
-    const rosterIsCurrent = engine.captureStrictNotificationGuard()!;
-    void this._fireStrictCoordinatedUpdateHandlers(
-      Object.values(this._remoteHandlers),
-      rosterIsCurrent,
-    ).catch(() =>
-      console.error(`Remote update handler failed for ${this.documentPath}`),
-    );
-  }
-
-  private _catchUpEngine() {
-    if (!this._coordinated || !this._subscribed || this._gcClosed)
+    if (!this._coordinatedTransport)
       throw new Error('Coordinated document is not open');
-    return this._coordinated;
+    return this._coordinatedTransport.applySecurityCatchUpCheckpoint(checkpoint);
   }
 
   private async _fireStrictCoordinatedUpdateHandlers(
@@ -11544,15 +11287,9 @@ export class PeerborneDocument<
   public async applySecurityAuthorityUpdate(
     encoded: Uint8Array,
   ): Promise<CoordinatedAuthorityUpdateResult> {
-    if (!this._coordinated)
+    if (!this._coordinatedTransport)
       throw new Error('Document does not use coordinated security');
-    if (!this._subscribed) throw new Error('Coordinated document is not open');
-    const result = await this._coordinated.applyAuthorityUpdate(encoded);
-    if (result.resent > 0 || result.waiting > 0)
-      void this.retrySecurityPublications().catch(() => {});
-    if (this._coordinated.needsJoinCatchUp())
-      this._scheduleSecurityCatchUp(jitter(CATCH_UP_SETTLE_MS));
-    return result;
+    return this._coordinatedTransport.applySecurityAuthorityUpdate(encoded);
   }
 
   /**
@@ -11563,41 +11300,20 @@ export class PeerborneDocument<
   public async applySecurityAuthorityUpdateBeforeOpen(
     encoded: Uint8Array,
   ): Promise<void> {
-    const engine = this._coordinated;
-    if (!engine)
+    if (!this._coordinatedTransport)
       throw new Error('Document does not use coordinated security');
-    if (this._activationInProgress || this._subscribed || this._gcClosed)
-      throw new Error('Authority recovery requires a fresh unopened document');
-    const owned = copyUnsharedUint8Array(
-      encoded, 1, MAX_DOCUMENT_SECURITY_FRAME_BYTES, 'authority update',
+    return this._coordinatedTransport.applySecurityAuthorityUpdateBeforeOpen(
+      encoded,
     );
-    this._activationInProgress = true;
-    try {
-      if (
-        this.swarm.validateDocumentPath &&
-        (await this.swarm.validateDocumentPath(
-          this.documentPath,
-          this._userPublicKey,
-        )) !== true
-      )
-        throw new Error('Document path is not authorized');
-      if (this._gcClosed)
-        throw new Error('Authority recovery requires a fresh unopened document');
-      if (!this._preOpenAuthorityPathReserved) {
-        this.swarm.registerDocument(this.documentPath, this);
-        this._preOpenAuthorityPathReserved = true;
-      }
-      try {
-        await engine.applyAuthorityUpdateBeforeOpen(owned);
-        if (this._gcClosed) throw new Error('Coordinated document is closed');
-      } catch (error) {
-        // A failed role check can still leave restored state in this session.
-        await this.close().catch(() => {});
-        throw error;
-      }
-    } finally {
-      this._activationInProgress = false;
-    }
+  }
+
+  /**
+   * Redelivery requests sealed under the current epoch key and ignored because
+   * their issue time was more than 60 s from this node's clock. Redelivery
+   * needs clocks within that range.
+   */
+  public get securityRedeliveryStaleRequests(): number {
+    return this._coordinatedTransport?.securityRedeliveryStaleRequests ?? 0;
   }
 
   /**
@@ -11608,134 +11324,11 @@ export class PeerborneDocument<
    * GossipSub signs as its sender, and its heads show each frame's author
    * which of its frames this member holds.
    */
-  /**
-   * Redelivery requests sealed under the current epoch key and ignored because
-   * their issue time was more than 60 s from this node's clock. Redelivery
-   * needs clocks within that range.
-   */
-  public get securityRedeliveryStaleRequests(): number {
-    return this._coordinated?.staleRedeliveryRequests ?? 0;
-  }
-
   public async requestSecurityRedelivery(): Promise<void> {
-    const engine = this._coordinated;
-    if (!engine || !this._subscribed || this._gcClosed)
+    if (!this._coordinatedTransport)
       throw new Error('Coordinated document is not open');
-    const peer = this.swarm.heliaNode.libp2p.peerId?.toString();
-    if (!peer) return;
-    this._redeliveryDeferredUntil = undefined;
-    this._redeliverySentAt = Date.now();
-    this._redeliveryBackoff = engine.hasHeldFrames()
-      ? Math.min(this._redeliveryBackoff * 2, REDELIVERY_PERIOD_MS[0])
-      : REDELIVERY_MIN_SPACING_MS;
-    this._scheduleSecurityRedelivery(
-      engine.hasHeldFrames() ? this._redeliveryBackoff : jitter(REDELIVERY_PERIOD_MS),
-      true,
-    );
-    const frame = await engine.createRedeliveryRequest(peer);
-    engine.assertPublicationDispatchAllowed();
-    await this.swarm.heliaNode.libp2p.services.pubsub.publish(this._topic, frame);
-    if (engine.canRequestCatchUp() && engine.hasHeldFrames())
-      this._awaitRedeliveryProgress(engine.heldProgress);
+    return this._coordinatedTransport.requestSecurityRedelivery();
   }
-
-  /** Ask the controller for a checkpoint when no held frame applies after a redelivery request. */
-  private _awaitRedeliveryProgress(mark: number): void {
-    if (!this._subscribed || this._gcClosed) return;
-    // Later requests, such as acknowledgments, keep the armed deadline unless
-    // a held frame or the gap before one made progress since it was armed.
-    if (this._redeliveryProgressTimer !== undefined) {
-      if (this._redeliveryProgressMark === mark) return;
-      clearTimeout(this._redeliveryProgressTimer);
-    }
-    this._redeliveryProgressMark = mark;
-    this._redeliveryProgressTimer = setTimeout(() => {
-      this._redeliveryProgressTimer = undefined;
-      const engine = this._coordinated;
-      if (
-        !engine ||
-        !this._subscribed ||
-        this._gcClosed ||
-        !engine.hasHeldFrames() ||
-        engine.heldProgress !== mark
-      )
-        return;
-      this._catchUpForHeld = true;
-      this._scheduleSecurityCatchUp(0);
-    }, CATCH_UP_REDELIVERY_WAIT_MS);
-    unrefTimer(this._redeliveryProgressTimer);
-  }
-
-  private _scheduleSecurityRedelivery(delayMs: number, replace = false): void {
-    if (!this._coordinated || !this._subscribed || this._gcClosed) return;
-    const now = Date.now();
-    const due = Math.max(
-      now + delayMs,
-      this._redeliverySentAt + REDELIVERY_MIN_SPACING_MS,
-    );
-    if (this._redeliveryTimer !== undefined) {
-      if (!replace && this._redeliveryDue <= due) return;
-      clearTimeout(this._redeliveryTimer);
-    }
-    this._redeliveryDue = due;
-    this._redeliveryTimer = setTimeout(() => {
-      this._redeliveryTimer = undefined;
-      if (!this._subscribed || this._gcClosed) return;
-      const now = Date.now();
-      this._redeliveryDeferredUntil ??= now + REDELIVERY_BACKLOG_WAIT_MS;
-      if (
-        this._coordinated?.hasReceivedBacklog() &&
-        now < this._redeliveryDeferredUntil
-      ) {
-        this._scheduleSecurityRedelivery(REDELIVERY_BACKLOG_POLL_MS);
-        return;
-      }
-      this._redeliveryDeferredUntil = undefined;
-      void this.requestSecurityRedelivery().catch(() => {});
-    }, due - now);
-    unrefTimer(this._redeliveryTimer);
-  }
-
-  /** Resend retained frames a verified member asked for; others' after a pause. */
-  private async _answerSecurityRedelivery(
-    frame: Uint8Array,
-    from: string | undefined,
-  ): Promise<void> {
-    const engine = this._coordinated;
-    if (!engine || !this._subscribed || this._gcClosed) return;
-    const answer = await engine.answerRedelivery(frame, from);
-    // Outbox frames the requester holds can leave the outbox.
-    if (answer.delivered && this._subscribed && !this._gcClosed)
-      void this.retrySecurityPublications().catch(() => {});
-    const publish = async (frames: readonly Uint8Array[]) => {
-      for (const value of frames) {
-        if (!this._subscribed || this._gcClosed) return;
-        engine.assertPublicationDispatchAllowed();
-        await this.swarm.heliaNode.libp2p.services.pubsub.publish(
-          this._topic,
-          value,
-        );
-      }
-    };
-    await publish(answer.own);
-    if (answer.others.length === 0) return;
-    await new Promise<void>((resolve) =>
-      unrefTimer(
-        setTimeout(
-          resolve,
-          Math.min(answer.rank, REDELIVERY_RESPONSE_MAX_RANK) *
-            REDELIVERY_RESPONSE_STEP_MS +
-            jitter(REDELIVERY_RESPONSE_JITTER_MS),
-        ),
-      ),
-    );
-    if (this._subscribed && !this._gcClosed)
-      await publish(engine.unansweredRedeliveries(answer));
-  }
-
-  private _securityPublicationTask?: Promise<SecurityPublicationReport>;
-  private _securityPublicationQueued?: Promise<SecurityPublicationReport>;
-
 
   /**
    * Retry durable encrypted publications without running local change
@@ -11748,100 +11341,16 @@ export class PeerborneDocument<
    * drop, including those of background retries.
    */
   public async retrySecurityPublications(): Promise<SecurityPublicationReport> {
-    const engine = this._coordinated;
-    if (!engine || !this._subscribed)
+    if (!this._coordinatedTransport)
       throw new Error('Coordinated document is not open');
-    if (this._securityPublicationQueued) return this._securityPublicationQueued;
-    const previous = this._securityPublicationTask ?? Promise.resolve();
-    const task: Promise<SecurityPublicationReport> = previous
-      .catch(() => {})
-      .then(async () => {
-        if (this._securityPublicationQueued === task)
-          this._securityPublicationQueued = undefined;
-        const pubsub = this.swarm.heliaNode.libp2p.services.pubsub;
-        // Without topic peers a publish reaches nobody; skip reading the outbox.
-        const unreachable =
-          typeof pubsub.getSubscribers === 'function' &&
-          pubsub.getSubscribers(this._topic).length === 0;
-        if (unreachable) {
-          const pending = await engine.hasQueuedPublications();
-          if (pending !== undefined) return { sent: 0, pending, dropped: 0 };
-        }
-        let sent = 0,
-          dropped = 0,
-          waiting = false,
-          undelivered = false;
-        do {
-          const batch = await engine.dispatchablePublications();
-          dropped += batch.dropped;
-          waiting = batch.waiting;
-          undelivered = batch.undelivered;
-          if (unreachable)
-            return {
-              sent,
-              pending:
-                batch.publications.length !== 0 || undelivered || waiting,
-              dropped,
-            };
-          for (const { row, send } of batch.publications) {
-            engine.assertPublicationDispatchAllowed();
-            const result: unknown = await pubsub.publish(this._topic, send);
-            // Keep these frames and their successors until a topic peer receives them.
-            if (!securityPublicationReachedPeers(result))
-              return { sent, pending: true, dropped };
-            // A relay that never proved membership does not count as delivery.
-            if (
-              !(await engine.publicationDispatched(
-                row,
-                send,
-                publicationRecipients(result, this._localPeerId()),
-              ))
-            )
-              undelivered = true;
-            sent++;
-          }
-          // Re-signed retired frames that waited for outbox space follow.
-        } while (await engine.continueResend());
-        return { sent, pending: waiting || undelivered, dropped };
-      })
-      .finally(() => {
-        if (this._securityPublicationTask === task)
-          this._securityPublicationTask = undefined;
-        if (this._securityPublicationQueued === task)
-          this._securityPublicationQueued = undefined;
-      });
-    this._securityPublicationTask = task;
-    this._securityPublicationQueued = task;
-    return task;
+    return this._coordinatedTransport.retrySecurityPublications();
   }
 
   private async _changeCoordinated(
     change: ChangeFnType,
     message?: string,
   ): Promise<void> {
-    if (!this._subscribed) throw new Error('Coordinated document is not open');
-    const engine = this._coordinated!;
-    await engine.change(change, message);
-    const rosterIsCurrent = engine.captureStrictNotificationGuard();
-    if (rosterIsCurrent) {
-      void this._fireStrictCoordinatedUpdateHandlers(
-        Object.values(this._localHandlers),
-        rosterIsCurrent,
-        () => this._reportLocalUpdateHandlerFailure(undefined, true),
-      ).catch(() => this._reportLocalUpdateHandlerFailure());
-    } else {
-      this._document = engine.document;
-      void this._fireLocalUpdateHandlers([]).catch(() =>
-        this._reportLocalUpdateHandlerFailure(),
-      );
-    }
-    try {
-      await this.retrySecurityPublications();
-    } catch {
-      throw new Error(
-        'Document change committed; call retrySecurityPublications to retry encrypted delivery',
-      );
-    }
+    return this._coordinatedTransport!.change(change, message);
   }
 
   /** Cheap authenticity check for a frame skipped by receive admission. */
@@ -12336,13 +11845,7 @@ export class PeerborneDocument<
     this._advertisedLoadResponses().clear();
     this._gcClosed = true;
     this._gcLifecycle = {};
-    if (this._redeliveryTimer !== undefined) clearTimeout(this._redeliveryTimer);
-    this._redeliveryTimer = undefined;
-    if (this._redeliveryProgressTimer !== undefined)
-      clearTimeout(this._redeliveryProgressTimer);
-    this._redeliveryProgressTimer = undefined;
-    if (this._catchUpTimer !== undefined) clearTimeout(this._catchUpTimer);
-    this._catchUpTimer = undefined;
+    this._coordinatedTransport?.closeTimers();
     if (this._loadCoverageTimer !== undefined) clearTimeout(this._loadCoverageTimer);
     this._loadCoverageTimer = undefined;
     const coordinatedClose = this._coordinated?.close();
@@ -12350,6 +11853,11 @@ export class PeerborneDocument<
     await coordinatedClose;
     // Use the cached topic for cleanup; it is initialized in the constructor.
     const topic = this._topic;
+
+    this._coordinatedTransport?.detachListeners(
+      this.swarm.heliaNode.libp2p.services.pubsub as GossipSub,
+      topic,
+    );
 
     if (this._pubsubHandler) {
       const pubsub = this.swarm.heliaNode.libp2p.services
@@ -12365,22 +11873,6 @@ export class PeerborneDocument<
 
       // Cast required: see addEventListener comment above
       pubsub.removeEventListener('message', this._pubsubHandler as EventListener);
-      if (this._securitySubscriptionHandler)
-        pubsub.removeEventListener(
-          'subscription-change',
-          this._securitySubscriptionHandler as EventListener,
-        );
-      this._securitySubscriptionHandler = undefined;
-      if (this._securityDisconnectHandler)
-        (
-          this.swarm.heliaNode.libp2p as {
-            removeEventListener?: (type: string, listener: EventListener) => void;
-          }
-        ).removeEventListener?.(
-          'peer:disconnect',
-          this._securityDisconnectHandler as EventListener,
-        );
-      this._securityDisconnectHandler = undefined;
 
       if (
         this._topicValidator &&
