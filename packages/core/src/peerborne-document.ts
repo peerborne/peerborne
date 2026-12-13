@@ -65,26 +65,140 @@ import {
   syncResponseAllowed,
 } from './policy/sync-request.js';
 import {
-  assertCheckpointChangeHistory,
-  assertCheckpointStorageKey,
-  captureDocumentCheckpoint,
-  captureEncryptedDocumentCheckpoint,
-  checkpointChanges,
-  checkpointChangesByteLength,
-  decodeCheckpointState,
-  digestDocumentCheckpointPayload,
-  encodeCheckpointState,
   isSnapshotBoundary,
-  openSealedDocumentCheckpoint,
-  restoreCheckpointChanges,
-  sealDocumentCheckpoint,
   type CheckpointChanges,
   type CheckpointDocumentForm,
   type DocumentCheckpoint,
   type DocumentCheckpointState,
 } from './document-checkpoint.js';
-import { canCommitBeeKEMPathUpdate, checkpointCommitmentPermitsRestore } from './policy/beekem-transition.js';
-import { serializeBeeKEMWelcomeV2ForWire, deserializeBeeKEMWelcomeV2FromWire, serializeBeeKEMLocalRecovery, deserializeBeeKEMLocalRecovery } from './beekem-welcome-wire.js';
+import {
+  awaitLoadWork,
+  consumeDocumentChangeFetchBytes,
+  retryLoadACLConflict,
+  throwIfLoadAborted,
+  type BeeKEMWelcomeApplicationOutcome,
+  type CapturedCommitFinalizer,
+  type CapturedDataMethod,
+  type CapturedPreparedReaderChange,
+  type CapturedPreparedWriterChange,
+  type DocumentChangeFetchBudget,
+  type InvitationBootstrapCapacityPlan,
+  type LoadResponseState,
+  type PostPublishCommit,
+  type PreparedBeeKEMReaderRegistration,
+} from './document-prepared-commit.js';
+import {
+  decodeEncryptedDocumentBlock,
+  decryptDocumentBlock,
+  getEncryptedDocumentBlock,
+  payloadAAD,
+  putEncryptedDocumentBlock,
+  readEncryptedDocumentBlock,
+  type DocumentBlockStoreHost,
+} from './document-block-store.js';
+import {
+  buildCheckpointDocument,
+  exportDocumentCheckpoint,
+  exportEncryptedDocumentCheckpoint,
+  exportPlaintextDocumentCheckpoint,
+  restoreEncryptedDocumentCheckpoint,
+  restorePlaintextDocumentCheckpoint,
+  type DocumentCheckpointHost,
+} from './document-checkpoint-session.js';
+import {
+  InvitationStateIncompleteError,
+  acceptDocumentInvitationBootstrap,
+  activateAcceptedDocumentInvitationBootstrap,
+  assertAcceptedDocumentInvitationMembership,
+  assertCanCreateInitialDocumentInvitation,
+  assertDocumentInitialInvitationCapacityProfile,
+  assertDocumentInvitationStateComplete,
+  buildDocumentInvitationBootstrap,
+  buildDocumentInvitationBootstrapUnlocked,
+  canReplaceRevokedFounderTree,
+  documentInvitationCheckpointMark,
+  initialDocumentInvitationMembershipState,
+  invitationBeeKEMMemberCount,
+  prepareDocumentInvitationBootstrapCapacity,
+  type DocumentInvitationBootstrapHost,
+  type InvitationBootstrapBlockRetention,
+  type InvitationBootstrapBundle,
+} from './document-invitation-bootstrap.js';
+import {
+  acceptsDocumentBeeKEMWelcome,
+  assertDocumentKemPublicKeyAvailableForNewLeaf,
+  bufferDocumentPendingWelcome,
+  distributeDocumentBeeKEMPathUpdate,
+  drainDocumentPendingWelcomesUnlocked,
+  evaluateAndApplyDocumentBeeKEMWelcome,
+  handleDocumentBeeKEMPathUpdateRequestDataUnlocked,
+  handleDocumentBeeKEMWelcomeRequestDataUnlocked,
+  prepareDocumentBeeKEMReaderRegistration,
+  sendDocumentBeeKEMWelcome,
+  setDocumentKemKeyPairUnlocked,
+  type DocumentBeeKEMSessionHost,
+} from './document-beekem-session.js';
+import {
+  admitDocumentACLChange,
+  admitDocumentACLEntries,
+  admitDocumentAuthoredChange,
+  admitDocumentAuthoredChanges,
+  attachDocumentSnapshotActors,
+  authorDocumentACLChange,
+  authorDocumentLocalChange,
+  bareDocumentSnapshotState,
+  bindDocumentACLActor,
+  createNewDocumentLocalActor,
+  deriveDocumentActorBindings,
+  getAdmittedACLOutcome,
+  getChangeAuthorKey,
+  getCurrentWriterAuthorities,
+  getDocumentACLBindings,
+  getDocumentActorBinding,
+  getLocalSignerAuthority,
+  prepareDocumentLocalActor,
+  recordDocumentActorBindings,
+  rememberDocumentACLAdmission,
+  reserveDocumentActor,
+  restoreDocumentACLActorBindings,
+  stageDocumentACLChange,
+  verifyDocumentACLChange,
+  verifyDocumentActorRegistration,
+  verifyDocumentAuthoredChange,
+  verifyDocumentSnapshotActors,
+  type DocumentActorAuthorshipHost,
+} from './document-actor-authorship.js';
+import {
+  LastWriterRemovalError,
+  addDocumentReader,
+  addDocumentReaderUnlocked,
+  addDocumentWriter,
+  addDocumentWriterUnlocked,
+  captureDocumentPreparedWriterChange,
+  claimDocumentPreparedCommit,
+  getDocumentReaders,
+  getDocumentWriterKeys,
+  getDocumentWriters,
+  hasOtherDocumentWriter,
+  mergeDocumentWriters,
+  prepareDocumentReaderAdd,
+  prepareDocumentReaderRemove,
+  prepareDocumentReaderRevocationEpoch,
+  prepareDocumentWriterAdd,
+  prepareDocumentWriterRemove,
+  publishDocumentPreparedReaderChange,
+  publishDocumentPreparedWriterChange,
+  removeDocumentReader,
+  removeDocumentReaderUnlocked,
+  removeDocumentWriter,
+  removeDocumentWriterUnlocked,
+  revokeUnacceptedDocumentInvitationMember,
+  runDocumentWriterMutation,
+  snapshotDocumentMembershipPublicKey,
+  startDocumentMembershipPublicKeySnapshot,
+  type DocumentMembershipHost,
+  type RemoveWriterOptions,
+} from './document-membership-manager.js';
 import { captureTrustedLoadSecurityCommitments, loadSecurityCommitmentsEqual, type LoadSecurityCommitments } from './load-security-state.js';
 import { captureInitialLoadSignerAuthorities, createInitialLoadSignerLookup, validateInitialLoadSignerAuthority } from './initial-load-trust.js';
 import {
@@ -199,7 +313,6 @@ import {
   documentPayloadAAD,
   type DocumentPayloadKind,
 } from './document-payload-aad.js';
-import { isWellFormedUtf16 } from './internal/canonical-encoding.js';
 import {
   CRDTChangeNode,
   crdtChangeNodeDeferred,
@@ -408,484 +521,15 @@ const FRAME_SIGNATURE_PLACEHOLDER = 'A'.repeat(1024);
 
 export type { SecurityPublicationReport };
 
-function throwIfLoadAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) return;
-  throw signal.reason instanceof Error
-    ? signal.reason
-    : new Error('Document load was aborted');
-}
-
-async function awaitLoadWork<T>(
-  work: T | PromiseLike<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return await work;
-  let onAbort!: () => void;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      try {
-        throwIfLoadAborted(signal);
-      } catch (error) {
-        reject(error);
-      }
-    };
-    if (signal.aborted) onAbort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
-async function retryLoadACLConflict<T>(
-  operation: () => T | PromiseLike<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return retryACLConflict(operation);
-  for (;;) {
-    throwIfLoadAborted(signal);
-    try {
-      return await awaitLoadWork(operation(), signal);
-    } catch (error) {
-      throwIfLoadAborted(signal);
-      if (!(error instanceof ACLOperationInProgressError)) throw error;
-      await awaitLoadWork(error.waitForSettlement(), signal);
-    }
-  }
-}
-
-interface DocumentChangeFetchBudget {
-  readonly maxBytes: number;
-  consumedBytes: number;
-}
-
-function consumeDocumentChangeFetchBytes(
-  budget: DocumentChangeFetchBudget,
-  byteLength: number,
-): void {
-  const nextTotal = budget.consumedBytes + byteLength;
-  if (!Number.isSafeInteger(nextTotal) || nextTotal > budget.maxBytes) {
-    throw new DocumentBlockReadLimitError(
-      'Missing change block byte budget exceeded',
-    );
-  }
-  budget.consumedBytes = nextTotal;
-}
-
-/** Opaque, recipient-bound material returned by the invitation join handler. */
-export interface InvitationBootstrapBundle {
-  welcomeEpochId: Uint8Array;
-  sealedWelcome: Uint8Array;
-  encryptedBootstrap: Uint8Array;
-}
-
-/** @internal How long an invitation bootstrap's cited blocks stay stored. */
-export interface InvitationBootstrapBlockRetention {
-  /** The join request the bootstrap answers. */
-  readonly request: string;
-  readonly untilMs: number;
-}
-
-const documentReflectApply = Reflect.apply;
-const documentGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const documentGetPrototypeOf = Object.getPrototypeOf;
-const documentObjectConstructor = Object;
-const documentObjectPrototype = Object.prototype;
-const emptyCommitArguments: never[] = [];
-const documentPromisePrototype = Promise.prototype;
-
-interface CapturedDataMethod {
-  readonly receiver: object;
-  readonly method: (...args: unknown[]) => unknown;
-}
-
-interface CapturedCommitFinalizer {
-  readonly receiver: object;
-  readonly finalize: (...args: unknown[]) => unknown;
-}
-
-interface CapturedPreparedKeychainMerge {
-  readonly keyIds: readonly Uint8Array[];
-  readonly currentKeyId: Uint8Array;
-  readonly hydrateKeys: CapturedDataMethod;
-  readonly getKey: CapturedDataMethod;
-  readonly claimCommit: CapturedDataMethod;
-}
-
-type BeeKEMWelcomeApplicationOutcome = 'applied' | 'terminal' | 'retry';
-
-function preparedDataProperty(
-  value: unknown,
-  property: PropertyKey,
-  label: string,
-): { readonly found: boolean; readonly value?: unknown } {
-  if (
-    (typeof value !== 'object' || value === null) &&
-    typeof value !== 'function'
-  ) {
-    throw new TypeError(`${label} must be provided by an object`);
-  }
-  return readDataProperty(value as object, property, label);
-}
-
-function capturePreparedDataMethod(
-  value: unknown,
-  property: PropertyKey,
-  label: string,
-): CapturedDataMethod {
-  const captured = preparedDataProperty(value, property, label);
-  if (!captured.found || typeof captured.value !== 'function') {
-    throw new TypeError(`${label} must be a function`);
-  }
-  return {
-    receiver: value as object,
-    method: captured.value as (...args: unknown[]) => unknown,
-  };
-}
-
-function boundedPreparedArrayLength(
-  value: unknown,
-  minimumLength: number,
-  maximumLength: number,
-  label: string,
-): number {
-  if (!Array.isArray(value)) {
-    throw new TypeError(`${label} must be an array`);
-  }
-  const lengthDescriptor = documentReflectApply(
-    documentGetOwnPropertyDescriptor,
-    documentObjectConstructor,
-    [value, 'length'],
-  ) as PropertyDescriptor | undefined;
-  if (
-    lengthDescriptor === undefined ||
-    !('value' in lengthDescriptor) ||
-    !Number.isSafeInteger(lengthDescriptor.value) ||
-    lengthDescriptor.value < minimumLength ||
-    lengthDescriptor.value > maximumLength
-  ) {
-    throw new TypeError(`${label} has an invalid length`);
-  }
-  return lengthDescriptor.value as number;
-}
-
-function preparedArrayDataEntry(
-  value: readonly unknown[],
-  index: number,
-  label: string,
-): unknown {
-  const descriptor = documentReflectApply(
-    documentGetOwnPropertyDescriptor,
-    documentObjectConstructor,
-    [value, String(index)],
-  ) as PropertyDescriptor | undefined;
-  if (descriptor === undefined || !('value' in descriptor)) {
-    throw new TypeError(`${label} must be a data property`);
-  }
-  return descriptor.value;
-}
-
-function capturePreparedKeychainMerge(
-  prepared: unknown,
-): CapturedPreparedKeychainMerge {
-  const hydrateKeys = capturePreparedDataMethod(
-    prepared,
-    'hydrateKeys',
-    'Prepared Welcome keychain hydrateKeys',
-  );
-  const getKey = capturePreparedDataMethod(
-    prepared,
-    'getKey',
-    'Prepared Welcome keychain getKey',
-  );
-  const claimCommit = capturePreparedDataMethod(
-    prepared,
-    'claimCommit',
-    'Prepared Welcome keychain claimCommit',
-  );
-  const currentKeyIdProperty = preparedDataProperty(
-    prepared,
-    'currentKeyId',
-    'Prepared Welcome keychain currentKeyId',
-  );
-  if (!currentKeyIdProperty.found) {
-    throw new TypeError(
-      'Prepared Welcome keychain must provide currentKeyId',
-    );
-  }
-  const currentKeyId = copyUnsharedUint8Array(
-    currentKeyIdProperty.value,
-    EPOCH_ID_LENGTH,
-    EPOCH_ID_LENGTH,
-    'Prepared Welcome keychain currentKeyId',
-  );
-  const keyIdsProperty = preparedDataProperty(
-    prepared,
-    'keyIds',
-    'Prepared Welcome keychain keyIds',
-  );
-  if (!keyIdsProperty.found) {
-    throw new TypeError('Prepared Welcome keychain must provide keyIds');
-  }
-  const keyCount = boundedPreparedArrayLength(
-    keyIdsProperty.value,
-    1,
-    MAX_KEYCHAIN_EPOCHS,
-    'Prepared Welcome keychain keyIds',
-  );
-  const rawKeyIds = keyIdsProperty.value as readonly unknown[];
-  const keyIds: Uint8Array[] = [];
-  const seenKeyIds = new Set<string>();
-  for (let index = 0; index < keyCount; index++) {
-    const keyId = copyUnsharedUint8Array(
-      preparedArrayDataEntry(
-        rawKeyIds,
-        index,
-        `Prepared Welcome keychain keyIds[${index}]`,
-      ),
-      EPOCH_ID_LENGTH,
-      EPOCH_ID_LENGTH,
-      `Prepared Welcome keychain keyIds[${index}]`,
-    );
-    const encodedKeyId = bytesToHex(keyId);
-    if (seenKeyIds.has(encodedKeyId)) {
-      throw new TypeError('Prepared Welcome keychain has duplicate key IDs');
-    }
-    seenKeyIds.add(encodedKeyId);
-    keyIds.push(keyId);
-  }
-  if (!equalBytes(currentKeyId, keyIds[keyIds.length - 1])) {
-    throw new TypeError(
-      'Prepared Welcome keychain currentKeyId must be its final key ID',
-    );
-  }
-  return { keyIds, currentKeyId, hydrateKeys, getKey, claimCommit };
-}
-
-function hasCompleteHydratedKeychain(
-  hydrated: unknown,
-  keyIds: readonly Uint8Array[],
-): boolean {
-  const entryCount = boundedPreparedArrayLength(
-    hydrated,
-    1,
-    MAX_KEYCHAIN_EPOCHS,
-    'Prepared Welcome hydrated keys',
-  );
-  if (entryCount !== keyIds.length) return false;
-  const entries = hydrated as readonly unknown[];
-  for (let index = 0; index < entryCount; index++) {
-    const entry = preparedArrayDataEntry(
-      entries,
-      index,
-      `Prepared Welcome hydrated keys[${index}]`,
-    );
-    boundedPreparedArrayLength(
-      entry,
-      2,
-      2,
-      `Prepared Welcome hydrated keys[${index}]`,
-    );
-    const hydratedKeyId = copyUnsharedUint8Array(
-      preparedArrayDataEntry(
-        entry as readonly unknown[],
-        0,
-        `Prepared Welcome hydrated keys[${index}][0]`,
-      ),
-      EPOCH_ID_LENGTH,
-      EPOCH_ID_LENGTH,
-      `Prepared Welcome hydrated keys[${index}][0]`,
-    );
-    const key = preparedArrayDataEntry(
-      entry as readonly unknown[],
-      1,
-      `Prepared Welcome hydrated keys[${index}][1]`,
-    );
-    if (
-      key === undefined ||
-      !equalBytes(hydratedKeyId, keyIds[index])
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function invokePreparedCommitClaim(
-  claimCommit: CapturedDataMethod,
-  label: string,
-): CapturedCommitFinalizer {
-  const claim = documentReflectApply(
-    claimCommit.method,
-    claimCommit.receiver,
-    emptyCommitArguments,
-  );
-  if (
-    (typeof claim !== 'object' || claim === null) &&
-    typeof claim !== 'function'
-  ) {
-    throw new TypeError(`${label} returned an invalid claim record`);
-  }
-  let claimPrototype: object | null;
-  try {
-    claimPrototype = documentReflectApply(
-      documentGetPrototypeOf,
-      documentObjectConstructor,
-      [claim],
-    ) as object | null;
-  } catch {
-    throw new TypeError(`${label} returned an invalid claim record`);
-  }
-  if (
-    claimPrototype !== null &&
-    claimPrototype !== documentObjectPrototype &&
-    claimPrototype !== documentPromisePrototype
-  ) {
-    throw new TypeError(
-      `${label} returned an invalid asynchronous result: expected a plain claim record`,
-    );
-  }
-  let thenProperty: { readonly found: boolean; readonly value?: unknown };
-  try {
-    thenProperty = preparedDataProperty(
-      claim,
-      'then',
-      `${label} result then`,
-    );
-  } catch {
-    observeInvalidNativePromiseReturn(
-      claim,
-      `${label} result`,
-    );
-    throw new TypeError(`${label} returned an invalid asynchronous result`);
-  }
-  let observationIsSafe = false;
-  try {
-    observationIsSafe = canSafelyObserveNativePromise(
-      claim as object,
-      `${label} result`,
-    );
-  } catch {
-    observeInvalidNativePromiseReturn(
-      claim,
-      `${label} result`,
-    );
-    throw new TypeError(`${label} returned an invalid asynchronous result`);
-  }
-  if (!thenProperty.found && !observationIsSafe) {
-    observeInvalidNativePromiseReturn(claim, `${label} result`);
-    throw new TypeError(`${label} returned an invalid asynchronous result`);
-  }
-  const isNativePromise = observationIsSafe
-    ? observeNativePromiseSettlement(claim)
-    : false;
-  if (thenProperty.found || isNativePromise) {
-    throw new TypeError(`${label} must complete synchronously`);
-  }
-  if (claimPrototype === documentPromisePrototype) {
-    throw new TypeError(
-      `${label} returned an invalid asynchronous result: expected a plain claim record`,
-    );
-  }
-  const capturedFinalize = preparedDataProperty(
-    claim,
-    'finalize',
-    `${label} finalizer`,
-  );
-  if (
-    !capturedFinalize.found ||
-    typeof capturedFinalize.value !== 'function'
-  ) {
-    throw new TypeError(`${label} returned an invalid finalizer`);
-  }
-  return {
-    receiver: claim,
-    finalize: capturedFinalize.value as (...args: unknown[]) => unknown,
-  };
-}
-
-function finalizePreparedCommitClaim(
-  claim: CapturedCommitFinalizer,
-  label: string,
-): void {
-  const result = documentReflectApply(
-    claim.finalize,
-    claim.receiver,
-    emptyCommitArguments,
-  );
-  if (result !== undefined) {
-    if (
-      (typeof result === 'object' && result !== null) ||
-      typeof result === 'function'
-    ) {
-      observeInvalidNativePromiseReturn(
-        result,
-        `${label} finalizer result`,
-      );
-    }
-    throw new TypeError(`${label} finalizer must return undefined`);
-  }
-}
-
-
-interface InvitationBootstrapCapacityPlan<ChangesType> {
-  readonly keychainChanges: ChangesType;
-  readonly snapshot?: CRDTSnapshotNode<ChangesType>;
-  readonly serializedBootstrapBaselineBytes: number;
-  readonly welcomeWithoutBeeKEMBytes: number;
-}
-
-interface PostPublishCommit {
-  /** User-facing operation name used when reporting a handler failure. */
-  readonly operation: string;
-  /** Synchronous commit for state whose change was just published. */
-  readonly commit: () => void;
-}
-
-interface CapturedPreparedReaderChange<ChangesType> {
-  readonly changes: ChangesType;
-  readonly claimCommit: CapturedDataMethod;
-}
-
-interface CapturedPreparedWriterChange<ChangesType> {
-  readonly changes: ChangesType;
-  readonly commit: CapturedDataMethod;
-}
-
-interface LoadResponseState<ChangesType> {
-  readonly message?: CRDTSyncMessage<ChangesType>;
-  readonly snapshot?: CRDTSnapshotNode<ChangesType>;
-  readonly hashes: readonly string[];
-  readonly covered?: ReadonlySet<string>;
-}
-
-interface PreparedBeeKEMReaderRegistration {
-  readonly welcome: BeeKEMWelcomeV2;
-  readonly install?: () => void;
-}
-
-function copyBeeKEMWelcome(welcome: BeeKEMWelcomeV2): BeeKEMWelcomeV2 {
-  const copy: BeeKEMWelcomeV2 = {
-    version: 2,
-    generation: welcome.generation,
-    numLeaves: welcome.numLeaves,
-    leafIndex: welcome.leafIndex,
-    pathKeys: welcome.pathKeys.map((node) => ({
-      nodeIndex: node.nodeIndex,
-      publicKey: new Uint8Array(node.publicKey),
-      encryptedPrivateKey: new Uint8Array(node.encryptedPrivateKey),
-    })),
-    treeNodePublicKeys: welcome.treeNodePublicKeys.map((node) => ({
-      nodeIndex: node.nodeIndex,
-      publicKey:
-        node.publicKey === null ? null : new Uint8Array(node.publicKey),
-    })),
-    treeHash: new Uint8Array(welcome.treeHash),
-  };
-  return copy;
-}
+export {
+  InvitationStateIncompleteError,
+  type InvitationBootstrapBlockRetention,
+  type InvitationBootstrapBundle,
+} from './document-invitation-bootstrap.js';
+export {
+  LastWriterRemovalError,
+  type RemoveWriterOptions,
+} from './document-membership-manager.js';
 
 /**
  * Handler type for local-change (changes made on the current computer) and remote-change (changes made by a remote peer) events.
@@ -923,55 +567,6 @@ export type PeerborneDocumentDeliveryFailureHandler = (
 export type PeerborneDocumentDeliveryStateHandler = (
   failure: ChangeDeliveryFailure | undefined,
 ) => void;
-
-/** Options for {@link PeerborneDocument.removeWriter}. */
-export interface RemoveWriterOptions {
-  /**
-   * Reject with {@link LastWriterRemovalError} when no other writer would
-   * remain. The check runs inside the serialized membership operation that
-   * publishes the removal, so local role changes and remote ACL changes that
-   * this instance applies cannot interleave with it. It cannot stop
-   * concurrent removals issued by other peers from converging to an empty
-   * writer set.
-   */
-  readonly requireRemainingWriter?: boolean;
-}
-
-/** Thrown when an opted-in writer removal would leave no writer. */
-export class LastWriterRemovalError extends Error {
-  constructor(documentPath: string) {
-    super(
-      `Cannot remove the last writer from "${documentPath}". ` +
-        'Add another writer first.',
-    );
-    this.name = 'LastWriterRemovalError';
-  }
-}
-
-/**
- * Thrown by `Peerborne.acceptInvitation()` when the founder's bootstrap and
- * catch-up leave delivered changes waiting for history that neither carried,
- * as when the recipient rejects the snapshot beneath them. The document is
- * not opened. `waiting` counts the distinct waiting or missing changes; it is
- * 0 when only the CRDT reports pending changes. Retry with the same offer
- * and KEM key pair before the offer expires: the founder serves its cached
- * acceptance and a fresh catch-up. With a durable `beekemForkStore`, the
- * refused candidate keeps its fork anchor, so a retry on that store cannot
- * activate the document.
- */
-export class InvitationStateIncompleteError extends Error {
-  constructor(
-    readonly documentPath: string,
-    readonly waiting: number,
-  ) {
-    super(
-      `Invitation state for "${documentPath}" is incomplete: delivered ` +
-        'changes wait for history the founder did not convey. ' +
-        'Retry the invitation.',
-    );
-    this.name = 'InvitationStateIncompleteError';
-  }
-}
 
 interface DocumentUpdateNotification<DocType, PublicKey> {
   readonly handlers: PeerborneDocumentChangeHandler<DocType, PublicKey>[];
@@ -1115,31 +710,6 @@ const LOAD_COVERAGE_SPACING_FACTOR = 4;
 
 /** Bound ordinary encrypted snapshot/document responses before decoding. */
 export const MAX_DOCUMENT_LOAD_RESPONSE_SIZE = 10 * 1024 * 1024;
-
-function assertCanonicalACLIdentity(
-  value: unknown,
-): asserts value is string {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(
-      'AuthProvider.serializePublicKey must return a non-empty string',
-    );
-  }
-  if (!isWellFormedUtf16(value)) {
-    throw new TypeError(
-      'AuthProvider.serializePublicKey must return well-formed UTF-16',
-    );
-  }
-}
-
-/** Detach caller KEM bytes; `_addReaderUnlocked` validates the P-256 point. */
-function snapshotReaderKemPublicKey(value: Uint8Array): Uint8Array {
-  return copyUnsharedUint8Array(
-    value,
-    0,
-    Number.MAX_SAFE_INTEGER,
-    'readerKemPublicKey',
-  );
-}
 
 /**
  * Time a loader waits for a load response's first bytes, which a responder
@@ -1490,23 +1060,15 @@ export class PeerborneDocument<
   private async _setKemKeyPairUnlocked(
     keyPair: CryptoKeyPair | undefined,
   ): Promise<void> {
-    if (keyPair === undefined) {
-      this._kemKeyPair = undefined;
-      this._kemPublicKeyRaw = undefined;
-      return;
-    }
-
-    // Algorithm/curve/usages validation + eager raw-export, kept in
-    // a standalone helper so the validation surface can be unit-tested
-    // without standing up the full document dependency graph.
-    // Throws a clear, install-time error on misconfiguration.
-    const rawPublic = await validateAndExportKemKeyPair(keyPair);
-
-    this._kemKeyPair = keyPair;
-    // Defensive copy: ensure the cached bytes are isolated from the
-    // buffer returned by the helper so callers (and the helper's own
-    // internal state) cannot mutate `_kemPublicKeyRaw` after the fact.
-    this._kemPublicKeyRaw = new Uint8Array(rawPublic);
+    return setDocumentKemKeyPairUnlocked(
+      this as unknown as DocumentBeeKEMSessionHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      keyPair,
+    );
   }
 
   /**
@@ -1543,60 +1105,45 @@ export class PeerborneDocument<
 
   /** @internal Validate the deliberately narrow initial membership topology. */
   public async assertCanCreateInitialInvitation(): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    this._assertNoIncompleteBootstrapLoad();
-    this._assertInitialInvitationCapacityProfile();
-    await this._ensureCurrentUserCanWrite();
-    if (!this._createdLocally) {
-      throw new Error(
-        `Invitation creation for ${this.documentPath} is limited to the ` +
-          'founding identity that created or restored the document',
-      );
-    }
-    const [readers, writers] = await Promise.all([
-      retryACLConflict(() => this._readers.users()),
-      retryACLConflict(() => this._writers.users()),
-    ]);
-    if (writers.length !== 1) {
-      throw new Error(
-        `Invitation creation for ${this.documentPath} requires exactly one ` +
-          'founder writer before onboarding',
-      );
-    }
-    if (readers.length > 0) {
-      throw new Error(
-        `Invitation creation for ${this.documentPath} requires an empty ` +
-          'reader slot; the initial release supports one active collaborator',
-      );
-    }
-    assertInitialInvitationBeeKEMCapacity(
-      this._invitationBeeKEMMemberCount(),
-      false,
-      this.documentPath,
+    return assertCanCreateInitialDocumentInvitation(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
     );
   }
 
-  /**
-   * A founder tree whose every remote leaf has been revoked has no member that
-   * depends on it, and each revocation already rotated the document key. The
-   * next onboarding replaces it with a fresh founder-plus-one tree.
-   */
   private _canReplaceRevokedFounderTree(): boolean {
-    return (
-      this._createdLocally &&
-      this._beekemInitialized &&
-      this._beekem !== null &&
-      this._beekem.memberCount > 1 &&
-      this._beekem.hasOnlyLocalLiveLeaf() &&
-      this._readerKemPublicKeys.size === 0 &&
-      this._readerLeafIndices.size === 0 &&
-      this._beekemWelcomeByLeaf.size === 0
+    return canReplaceRevokedFounderTree(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
     );
   }
 
   private _invitationBeeKEMMemberCount(): number | undefined {
-    return this._canReplaceRevokedFounderTree() ? 1 : this._beekem?.memberCount;
+    return invitationBeeKEMMemberCount(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+    );
   }
 
   /**
@@ -1608,16 +1155,17 @@ export class PeerborneDocument<
   }
 
   private _assertInitialInvitationCapacityProfile(): void {
-    assertInitialInvitationCapacityProfile({
-      crdtProvider: this._crdtProvider,
-      aclProvider: this._aclProvider,
-      keychainProvider: this._keychainProvider,
-      changesSerializer: this._changesSerializer,
-      syncMessageSerializer: this._syncMessageSerializer,
-      authProvider: this._authProvider,
-      privateKey: this._userKey,
-      publicKey: this._userPublicKey,
-    });
+    assertDocumentInitialInvitationCapacityProfile(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+    );
   }
 
   // BeeKEM ratchet-tree state for cryptographic reader revocation.
@@ -2592,7 +2140,7 @@ export class PeerborneDocument<
   }
 
   private _payloadAAD(keyID: Uint8Array, kind: DocumentPayloadKind) {
-    return documentPayloadAAD(this.documentPath, keyID, kind);
+    return payloadAAD(this.documentPath, keyID, kind);
   }
 
   private async _decryptBlock(
@@ -2600,38 +2148,37 @@ export class PeerborneDocument<
     nonce: Uint8Array,
     data: Uint8Array,
     kind: DocumentPayloadKind,
-    getKey: (keyID: Uint8Array) => DocumentKey | undefined = (keyID) =>
-      this._keychain.getKey(keyID),
+    getKey?: (keyID: Uint8Array) => DocumentKey | undefined,
   ) {
-    // Inbound ciphertext is untrusted, so key misses and authentication
-    // failures stay silent here; callers decide whether a failure is reportable.
-    try {
-      const key = getKey(blockKeyID);
-      if (key) {
-        return await this._authProvider.decrypt(
-          data,
-          key,
-          nonce,
-          this._payloadAAD(blockKeyID, kind),
-        );
-      }
-    } catch {
-      return undefined;
-    }
-    return undefined;
+    return decryptDocumentBlock(
+      this as unknown as DocumentBlockStoreHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      blockKeyID,
+      nonce,
+      data,
+      kind,
+      getKey,
+    );
   }
 
   private async _readBlock(
     hash: CID,
     options?: DocumentBlockReadOptions,
   ): Promise<Uint8Array> {
-    throwIfLoadAborted(options?.signal);
-    const block = await awaitLoadWork(
-      readDocumentBlock(this.swarm.heliaNode.blockstore, hash, options),
-      options?.signal,
+    return readEncryptedDocumentBlock(
+      this as unknown as DocumentBlockStoreHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      hash,
+      options,
     );
-    throwIfLoadAborted(options?.signal);
-    return block;
   }
 
   private async _decodeBlock(
@@ -2640,25 +2187,18 @@ export class PeerborneDocument<
     signal?: AbortSignal,
     getKey?: (keyID: Uint8Array) => DocumentKey | undefined,
   ): Promise<ChangesType> {
-    const blockKeyID = block.slice(0, this._keychainProvider.keyIDLength);
-    const blockNonce = block.slice(
-      this._keychainProvider.keyIDLength,
-      this._keychainProvider.keyIDLength + this._authProvider.nonceBytes,
-    );
-    const blockData = block.slice(
-      this._keychainProvider.keyIDLength + this._authProvider.nonceBytes,
-    );
-    const content = await awaitLoadWork(
-      this._decryptBlock(blockKeyID, blockNonce, blockData, 'block', getKey),
+    return decodeEncryptedDocumentBlock(
+      this as unknown as DocumentBlockStoreHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      hash,
+      block,
       signal,
+      getKey,
     );
-    throwIfLoadAborted(signal);
-    if (!content) {
-      throw new Error(`Failed to decrypt block (CID: ${hash})`);
-    }
-    const changes = this._changesSerializer.deserializeChanges(content);
-    throwIfLoadAborted(signal);
-    return changes;
   }
 
   private async _getBlock(
@@ -2666,10 +2206,15 @@ export class PeerborneDocument<
     options?: DocumentBlockReadOptions,
     getKey?: (keyID: Uint8Array) => DocumentKey | undefined,
   ): Promise<ChangesType> {
-    return this._decodeBlock(
+    return getEncryptedDocumentBlock(
+      this as unknown as DocumentBlockStoreHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       hash,
-      await this._readBlock(hash, options),
-      options?.signal,
+      options,
       getKey,
     );
   }
@@ -2682,44 +2227,16 @@ export class PeerborneDocument<
     block: ChangesType,
     kind?: CRDTChangeNodeKind,
   ): Promise<string> {
-    const [documentKeyID, documentKey] = await this._keychain.current();
-    if (!documentKey) {
-      throw new Error(`Document ${this.documentPath} has an empty keychain!`);
-    }
-    const content = this._changesSerializer.serializeChanges(block);
-    const { nonce, data } = await this._authProvider.encrypt(
-      content,
-      documentKey,
-      this._payloadAAD(documentKeyID, 'block'),
+    return putEncryptedDocumentBlock(
+      this as unknown as DocumentBlockStoreHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      block,
+      kind,
     );
-    if (!nonce) {
-      throw new Error(`Failed to encrypt change block! Nonce cannot be empty`);
-    }
-    const encryptedBytes =
-      documentKeyID.byteLength + nonce.byteLength + data.byteLength;
-    if (encryptedBytes > MAX_DOCUMENT_BLOCK_BYTES) {
-      if (kind === crdtDocumentChangeNode) {
-        // Legacy providers may already have advanced their live causal state.
-        // Fence it before any further edit or checkpoint can retain that gap.
-        this._bootstrapLoadApplicationRevision++;
-        this._oversizedEditClose = Promise.resolve().then(() =>
-          this._closeDocument(),
-        );
-        void this._oversizedEditClose.catch(() => {});
-      }
-      throw new DocumentBlockReadLimitError(
-        'Encrypted document block exceeds the byte limit',
-      );
-    }
-    const blockData = concatBytes([documentKeyID, nonce, data]);
-    const cid = (await this.heliaFs.addBytes(blockData)).toString();
-    if (
-      kind === crdtDocumentChangeNode &&
-      this._compactionConfig.gcAfterPrune &&
-      this._compactionConfig.pruneAfterSnapshot
-    )
-      rememberOwnBlock(this._ownBlocks, this._gcCandidates, cid);
-    return cid;
   }
 
   /**
@@ -5376,40 +4893,14 @@ export class PeerborneDocument<
    *    mutation) and not adversarial.
    */
   private async _getWriterKeys(): Promise<ReadonlyArray<PublicKey>> {
-    while (true) {
-      if (
-        this._writerMutationsInFlight === 0 &&
-        this._cachedWriterKeys !== null
-      ) {
-        return this._cachedWriterKeys;
-      }
-      const versionAtStart = this._writerKeysVersion;
-      const fetched = await retryACLConflict(() => this._writers.users());
-      // Only commit to the cache if (a) the version is still current AND
-      // (b) no mutations are in flight. Either condition means the fetch
-      // could be racing a still-incomplete mutation; in that case return
-      // the freshly fetched list to the caller but leave the cache null
-      // so the next caller re-fetches.
-      if (
-        this._writerKeysVersion === versionAtStart &&
-        this._writerMutationsInFlight === 0
-      ) {
-        this._cachedWriterKeys = fetched;
-        return fetched;
-      }
-      if (this._writerKeysVersion !== versionAtStart) {
-        // Version advanced during fetch -- the fetched list reflects the
-        // pre-invalidation ACL. Discard it and retry with the post-
-        // invalidation state to avoid handing a stale list to signature
-        // verification.
-        continue;
-      }
-      // Mutation still in flight but version unchanged: the fetched list
-      // reflects whatever the ACL exposed at this moment, which is the
-      // best the caller can get. Don't cache (so subsequent reads see
-      // the post-mutation state once it lands), but return the value.
-      return fetched;
-    }
+    return getDocumentWriterKeys(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
   /** Bump the writer-keys version so any in-flight `_getWriterKeys` aborts
@@ -5419,361 +4910,196 @@ export class PeerborneDocument<
     this._writerKeysVersion++;
   }
 
-  /**
-   * Run a writer-ACL mutation under a guard that closes the gap between
-   * "underlying ACL state has changed" and "_getWriterKeys reflects the
-   * change." We invalidate the cache *before* the mutation (so any
-   * concurrent `_getWriterKeys` re-fetches against whatever state the
-   * ACL exposes at that moment) AND set a mutation-in-flight flag that
-   * forces `_getWriterKeys` to bypass the cache entirely while the
-   * mutation runs. Both bookkeeping operations live in the prelude/
-   * finally so they cannot drift out of sync with the underlying call.
-   */
   private async _runWriterMutation<T>(op: () => Promise<T> | T): Promise<T> {
-    this._writerMutationsInFlight++;
-    this._invalidateWriterKeyCache();
-    try {
-      return await op();
-    } finally {
-      this._writerMutationsInFlight--;
-      // Invalidate again post-mutation: the underlying ACL is now
-      // authoritative and any value that landed in the cache during the
-      // window must be discarded. Idempotent and cheap.
-      this._invalidateWriterKeyCache();
-    }
+    return runDocumentWriterMutation(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      op,
+    );
   }
 
-  /**
-   * Apply a writer ACL change and invalidate the cached key list unless the
-   * ACL reports that the merge left its state unchanged. Ordinary sync
-   * re-merges every inline writer node, so treating those re-merges as writer
-   * changes would spuriously invalidate loads and tip votes verified against
-   * the same writer set.
-   */
   private async _mergeWriters(
     changes: ChangesType,
     assertStillActive?: () => void,
     signal?: AbortSignal,
   ): Promise<boolean | void> {
-    // Keep the mutation marker set while a transient ACL conflict settles and
-    // the synchronous `merge()` is retried. A fetch that started before the
-    // merge captured the old version and retries if the post-merge
-    // invalidation below runs.
-    let changed: boolean | void = true;
-    let applied = false;
-    this._writerMutationsInFlight++;
-    try {
-      changed = await retryLoadACLConflict(async () => {
-        if (this._writerPublicationsInFlight > 0) {
-          throw new Error(
-            `Cannot merge a remote writer ACL change for ${this.documentPath} ` +
-              'while a staged local writer publication is in flight. Retry the ' +
-              'sync through the document membership queue.',
-          );
-        }
-        assertStillActive?.();
-        return await this._awaitACLMerge(
-          () => this._writers.merge(changes),
-          signal,
-          () => {
-            applied = true;
-          },
-        );
-      }, signal);
-      assertStillActive?.();
-    } catch (error) {
-      if (applied) this._markDocumentStatePoisoned();
-      throw error;
-    } finally {
-      this._writerMutationsInFlight--;
-      if (changed !== false) this._invalidateWriterKeyCache();
-    }
-    return changed;
+    return mergeDocumentWriters(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      changes,
+      assertStillActive,
+      signal,
+    );
   }
 
-  /** Stage a writer addition without changing live authorization. */
   private async _prepareWriterAdd(
     publicKey: PublicKey,
   ): Promise<CapturedPreparedWriterChange<ChangesType>> {
-    const prepareAdd = capturePreparedDataMethod(
-      this._writers,
-      'prepareAdd',
-      'Writer ACL prepareAdd',
+    return prepareDocumentWriterAdd(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      publicKey,
     );
-    const prepared = await this._stageACLChange(crdtWriterChangeNode, () =>
-      retryACLConflict(() =>
-        documentReflectApply(prepareAdd.method, prepareAdd.receiver, [
-          publicKey,
-        ]),
-      ),
-    );
-    return this._capturePreparedWriterChange(prepared, 'addition');
   }
 
-  /** Stage a writer removal without changing live authorization. */
   private async _prepareWriterRemove(
     publicKey: PublicKey,
   ): Promise<CapturedPreparedWriterChange<ChangesType>> {
-    const prepareRemove = capturePreparedDataMethod(
-      this._writers,
-      'prepareRemove',
-      'Writer ACL prepareRemove',
+    return prepareDocumentWriterRemove(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      publicKey,
     );
-    const prepared = await this._stageACLChange(crdtWriterChangeNode, () =>
-      retryACLConflict(() =>
-        documentReflectApply(prepareRemove.method, prepareRemove.receiver, [
-          publicKey,
-        ]),
-      ),
-    );
-    return this._capturePreparedWriterChange(prepared, 'removal');
   }
 
-  /** Capture a staged writer delta and its synchronous commit by identity. */
   private _capturePreparedWriterChange(
     prepared: unknown,
     changeName: 'addition' | 'removal',
   ): CapturedPreparedWriterChange<ChangesType> {
-    const changes = preparedDataProperty(
+    return captureDocumentPreparedWriterChange<ChangesType>(
       prepared,
-      'changes',
-      `Prepared writer ACL ${changeName} changes`,
+      changeName,
     );
-    if (!changes.found) {
-      throw new TypeError(
-        `Prepared writer ACL ${changeName} must provide changes`,
-      );
-    }
-    const commit = capturePreparedDataMethod(
-      prepared,
-      'commit',
-      `Prepared writer ACL ${changeName} commit`,
-    );
-    return {
-      changes: changes.value as ChangesType,
-      commit,
-    };
   }
 
-  /** Stage and capture a reader addition without changing live authorization. */
   private async _prepareReaderAdd(
     publicKey: PublicKey,
   ): Promise<CapturedPreparedReaderChange<ChangesType>> {
-    const prepareAdd = capturePreparedDataMethod(
-      this._readers,
-      'prepareAdd',
-      'Reader ACL prepareAdd',
+    return prepareDocumentReaderAdd(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      publicKey,
     );
-    const prepared = await this._stageACLChange(crdtReaderChangeNode, () =>
-      retryACLConflict(() =>
-        documentReflectApply(prepareAdd.method, prepareAdd.receiver, [
-          publicKey,
-        ]),
-      ),
-    );
-    const changes = preparedDataProperty(
-      prepared,
-      'changes',
-      'Prepared reader ACL changes',
-    );
-    if (!changes.found) {
-      throw new TypeError('Prepared reader ACL change must provide changes');
-    }
-    return {
-      changes: changes.value as ChangesType,
-      claimCommit: capturePreparedDataMethod(
-        prepared,
-        'claimCommit',
-        'Prepared reader ACL claimCommit',
-      ),
-    };
   }
 
-  /** Stage and capture a reader removal without changing live authorization. */
   private async _prepareReaderRemove(
     publicKey: PublicKey,
   ): Promise<CapturedPreparedReaderChange<ChangesType>> {
-    const prepareRemove = capturePreparedDataMethod(
-      this._readers,
-      'prepareRemove',
-      'Reader ACL prepareRemove',
+    return prepareDocumentReaderRemove(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      publicKey,
     );
-    const prepared = await this._stageACLChange(crdtReaderChangeNode, () =>
-      retryACLConflict(() =>
-        documentReflectApply(prepareRemove.method, prepareRemove.receiver, [
-          publicKey,
-        ]),
-      ),
-    );
-    const changes = preparedDataProperty(
-      prepared,
-      'changes',
-      'Prepared reader ACL changes',
-    );
-    if (!changes.found) {
-      throw new TypeError('Prepared reader ACL change must provide changes');
-    }
-    return {
-      changes: changes.value as ChangesType,
-      claimCommit: capturePreparedDataMethod(
-        prepared,
-        'claimCommit',
-        'Prepared reader ACL claimCommit',
-      ),
-    };
   }
 
-  /** Stage and capture the epoch-key side of a reader revocation. */
   private async _prepareReaderRevocationEpoch(
     epochId: Uint8Array,
     documentKey: DocumentKey,
   ): Promise<CapturedDataMethod> {
-    const prepareProperty = preparedDataProperty(
-      this._keychain,
-      'prepareEpochKey',
-      'Reader revocation keychain prepareEpochKey',
-    );
-    if (!prepareProperty.found || typeof prepareProperty.value !== 'function') {
-      throw new TypeError(
-        `Cannot remove reader from "${this.documentPath}": ` +
-          'Keychain.prepareEpochKey must be a function',
-      );
-    }
-    const prepared = await documentReflectApply(
-      prepareProperty.value,
-      this._keychain,
-      [epochId, documentKey],
-    );
-    return capturePreparedDataMethod(
-      prepared,
-      'claimCommit',
-      'Prepared reader-revocation epoch claimCommit',
+    return prepareDocumentReaderRevocationEpoch(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      epochId,
+      documentKey,
     );
   }
 
-  /** Invoke a captured provider claim and fail closed if its state is uncertain. */
   private _claimPreparedCommit(
     claimCommit: CapturedDataMethod,
     label: string,
   ): CapturedCommitFinalizer {
-    try {
-      return invokePreparedCommitClaim(claimCommit, label);
-    } catch (error) {
-      // Once a custom claim method is invoked it may have mutated provider
-      // state before throwing or returning an invalid asynchronous shape.
-      this._markDocumentStatePoisoned();
-      throw error;
-    }
+    return claimDocumentPreparedCommit(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      claimCommit,
+      label,
+    );
   }
 
-  /** Publish a staged writer change, then commit it before local handlers run. */
   private async _publishPreparedWriterChange(
     prepared: CapturedPreparedWriterChange<ChangesType>,
     operation: string,
   ): Promise<void> {
-    this._writerPublicationsInFlight++;
-    try {
-      const changes = await this._authorACLChange(
-        crdtWriterChangeNode,
-        prepared.changes,
-      );
-      await this._runWriterMutation(() =>
-        this._makeChange(changes, crdtWriterChangeNode, {
-          operation,
-          commit: () => {
-            finalizePreparedCommitClaim(
-              {
-                receiver: prepared.commit.receiver,
-                finalize: prepared.commit.method,
-              },
-              'Writer ACL staged commit',
-            );
-            // Commit is synchronous, so this version bump is the first
-            // observable step after live writer membership changes. Any
-            // users() read started against the pre-commit ACL must retry
-            // instead of returning that stale snapshot during handlers.
-            this._invalidateWriterKeyCache();
-          },
-        }),
-      );
-    } finally {
-      this._writerPublicationsInFlight--;
-    }
+    return publishDocumentPreparedWriterChange(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      prepared,
+      operation,
+    );
   }
 
-  /** Publish a staged reader change, then run its composed local commit. */
   private async _publishPreparedReaderChange(
     prepared: CapturedPreparedReaderChange<ChangesType>,
     operation: string,
     commit: () => void,
   ): Promise<void> {
-    this._readerPublicationsInFlight++;
-    try {
-      const changes = await this._authorACLChange(
-        crdtReaderChangeNode,
-        prepared.changes,
-      );
-      await this._makeChange(changes, crdtReaderChangeNode, {
-        operation,
-        commit,
-      });
-    } finally {
-      this._readerPublicationsInFlight--;
-      this._readerACLVersion = (this._readerACLVersion ?? 0) + 1;
-    }
+    return publishDocumentPreparedReaderChange(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      prepared,
+      operation,
+      commit,
+    );
   }
 
-  /** Reconstruct a detached identity from its canonical encoding. */
   private async _snapshotMembershipPublicKey(
     publicKey: PublicKey,
     featureName: string,
     serializePublicKey: (publicKey: PublicKey) => Promise<string>,
     deserializePublicKey: (serialized: string) => Promise<PublicKey>,
   ): Promise<{ publicKey: PublicKey; serialized: string }> {
-    const serialized: unknown = await serializePublicKey(publicKey);
-    assertCanonicalACLIdentity(serialized);
-    const mutableIdentity =
-      (typeof publicKey === 'object' && publicKey !== null) ||
-      typeof publicKey === 'function';
-    const stablePublicKey = await deserializePublicKey(serialized);
-    if (mutableIdentity && stablePublicKey === publicKey) {
-      throw new Error(
-        `${featureName} requires AuthProvider.deserializePublicKey to ` +
-          'return a detached identity',
-      );
-    }
-    if ((await serializePublicKey(stablePublicKey)) !== serialized) {
-      throw new Error(
-        `${featureName} rejected a non-canonical public-key round trip`,
-      );
-    }
-    return { publicKey: stablePublicKey, serialized };
-  }
-
-  /**
-   * Resolve the identity codecs synchronously, then start caller-input capture
-   * before waiting for the mutation queue.
-   */
-  private _startMembershipPublicKeySnapshot(
-    publicKey: PublicKey,
-    featureName: string,
-  ): Promise<{ publicKey: PublicKey; serialized: string }> {
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      featureName,
-    );
-    const deserializePublicKey = requireDeserializePublicKey(
-      this._authProvider,
-      featureName,
-    );
-    const snapshot = this._snapshotMembershipPublicKey(
+    return snapshotDocumentMembershipPublicKey(
       publicKey,
       featureName,
       serializePublicKey,
       deserializePublicKey,
     );
-    void snapshot.catch(() => undefined);
-    return snapshot;
+  }
+
+  private _startMembershipPublicKeySnapshot(
+    publicKey: PublicKey,
+    featureName: string,
+  ): Promise<{ publicKey: PublicKey; serialized: string }> {
+    return startDocumentMembershipPublicKeySnapshot(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      publicKey,
+      featureName,
+    );
   }
 
   /** Verify against current writers, reporting the signer to `verified`. */
@@ -10678,499 +10004,100 @@ export class PeerborneDocument<
   public async exportEncryptedCheckpoint(
     storageKey: CryptoKey,
   ): Promise<Uint8Array> {
-    assertCheckpointStorageKey(storageKey, 'encrypt');
-    return this._exportCheckpoint(async (checkpoint) => {
-      try {
-        return await sealDocumentCheckpoint(
-          checkpoint,
-          this.documentPath,
-          storageKey,
-        );
-      } finally {
-        checkpoint.payload.fill(0);
-      }
-    });
+    return exportEncryptedDocumentCheckpoint(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      storageKey,
+    );
   }
 
-  /**
-   * Capture a bounded, self-signed local checkpoint as plaintext. The payload
-   * is unencrypted binary holding this document's state and its raw document
-   * keys. Never store it unencrypted and never transmit it; use
-   * `exportEncryptedCheckpoint()` unless the application encrypts it at once
-   * with its own authenticated storage format. A state larger than
-   * `MAX_DOCUMENT_CHECKPOINT_BYTES` rejects with
-   * `DocumentCheckpointLimitError`. Local changes wait only while the state
-   * is captured, not while the checkpoint is signed, and exports resolve in
-   * the order they captured the state.
-   */
   public async exportPlaintextCheckpoint(): Promise<DocumentCheckpoint> {
-    return this._exportCheckpoint(async (checkpoint) => checkpoint);
+    return exportPlaintextDocumentCheckpoint(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
-  /**
-   * Capture the state under the state queue, then sign it and pass it to
-   * `finish` after every earlier export has finished.
-   */
   private async _exportCheckpoint<T>(
     finish: (checkpoint: DocumentCheckpoint) => Promise<T>,
   ): Promise<T> {
-    const exported = await this._runStateMutation(async () => {
-      if (this._inTransaction || this._hashes.size === 0)
-        throw new Error('No committed document state to checkpoint');
-      const message: CRDTSyncMessage<ChangesType> = {
-        documentId: this.documentPath,
-        signatureContext: 'ordinary-sync-v1',
-        ...(this._lastSyncMessage?.changeId === undefined
-          ? {}
-          : {
-              changeId: this._lastSyncMessage.changeId,
-              changes: this._lastSyncMessage.changes,
-            }),
-      };
-      assertCheckpointChangeHistory(this.documentPath, message, this._hashes);
-      if (this._beekemInitialized && !this._kemKeyPair)
-        throw new Error('Checkpoint requires the persistent KEM identity');
-      const beekem =
-        this._beekemInitialized && this._beekem
-          ? await this._beekem.exportLocalState(this._kemKeyPair!.publicKey)
-          : null;
-      const changes = (value: ChangesType) =>
-        checkpointChanges(value, this._changesSerializer);
-      const snapshot = this._latestSnapshot;
-      const snapshotState =
-        snapshot === undefined ? undefined : changes(snapshot.state);
-      const [documentForm, document] = this._checkpointDocument(snapshot);
-      const payload = encodeCheckpointState({
-        documentPath: this.documentPath,
-        owner: await requireSerializePublicKey(
-          this._authProvider,
-          'Local checkpoint',
-        )(this._userPublicKey),
-        documentForm,
-        document,
-        readers: changes(this._readers.current()),
-        writers: changes(this._writers.current()),
-        keychain: changes(this._keychain.history()),
-        actors: encodeCRDTActorManifest(this._actorBindings.registrations()),
-        writerActors: encodeCRDTActorManifest(
-          this._aclActorBindings?.[crdtWriterChangeNode].registrations() ?? [],
-        ),
-        readerActors: encodeCRDTActorManifest(
-          this._aclActorBindings?.[crdtReaderChangeNode].registrations() ?? [],
-        ),
-        message: this._syncMessageSerializer.serializeSyncMessage(message),
-        snapshot:
-          snapshot === undefined
-            ? null
-            : {
-                state: snapshotState!,
-                lastChangeNodeCID: snapshot.lastChangeNodeCID,
-                compactedCount: snapshot.compactedCount,
-                includes: [...(snapshot.includes ?? [])],
-                signature: snapshot.signature,
-                timestamp: snapshot.timestamp,
-              },
-        hashes: [...this._hashes],
-        ancestors: [...this._referencedAncestors],
-        recentTips: this._recentTips.map(({ cid, kind }) => [cid, kind]),
-        ...this._uncarriedACLTips(),
-        ownBlocks: [...this._ownBlocks],
-        gcCandidates: [...this._gcCandidates],
-        snapshotCovered:
-          snapshot === undefined
-            ? []
-            : [...(this._snapshotCovered ?? [])].filter((cid) =>
-                this._hashes.has(cid),
-              ),
-        documentChangeCount: this._documentChangeCount,
-        changesSinceSnapshot: this._changesSinceSnapshot,
-        historyVisibility: this._historyVisibility,
-        invitationEpoch: this._invitationEpoch ?? null,
-        beekem:
-          beekem === null
-            ? null
-            : {
-                generation: beekem.generation,
-                leafPublicKey: beekem.leafPublicKey,
-                sealedLeafPrivateKey: beekem.sealedLeafPrivateKey,
-                welcome:
-                  beekem.welcome === null
-                    ? null
-                    : serializeBeeKEMLocalRecovery(beekem.welcome),
-                digest: beekem.lastAppliedUpdateDigest,
-                parentTreeHash: beekem.lastAppliedParentTreeHash,
-              },
-        readerLeaves: [...this._readerLeafIndices],
-        readerKemKeys: [...this._readerKemPublicKeys],
-        welcomes: [...this._beekemWelcomeByLeaf].map(([leaf, welcome]) => [
-          leaf,
-          serializeBeeKEMWelcomeV2ForWire(welcome),
-        ]),
-      });
-      const result = this._checkpointOutput.then(async () => {
-        try {
-          const signature = copyUnsharedUint8Array(
-            await this._authProvider.sign(
-              new Uint8Array(payload),
-              this._userKey,
-            ),
-            1,
-            8192,
-            'Checkpoint signature',
-          );
-          return await finish({ payload, signature });
-        } catch (error) {
-          payload.fill(0);
-          throw error;
-        }
-      });
-      this._checkpointOutput = result.catch(() => undefined);
-      return { result };
-    });
-    return exported.result;
+    return exportDocumentCheckpoint(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      finish,
+    );
   }
 
-  /**
-   * The document state in its most compact form: the changes after the latest
-   * snapshot, which the checkpoint stores anyway, unless they outgrow the
-   * full state.
-   */
   private _checkpointDocument(
     snapshot: CRDTSnapshotNode<ChangesType> | undefined,
   ): [CheckpointDocumentForm, CheckpointChanges] {
-    const provider = this._crdtProvider;
-    const changes = (value: ChangesType) =>
-      checkpointChanges(value, this._changesSerializer);
-    const full = (): [CheckpointDocumentForm, CheckpointChanges] =>
-      provider.compactSnapshots &&
-      provider.getSnapshot &&
-      provider.applySnapshot
-        ? ['snapshot', changes(provider.getSnapshot(this._document))]
-        : ['history', changes(provider.getHistory(this._document))];
-    if (snapshot === undefined || !provider.getChangesSinceSnapshot)
-      return full();
-    const base = this._bareSnapshotState(snapshot.state);
-    let since: ChangesType | undefined;
-    try {
-      since = provider.getChangesSinceSnapshot(this._document, base);
-    } catch {
-      return full();
-    }
-    if (since === undefined) return full();
-    const sinceSnapshot = changes(since);
-    if (
-      checkpointChangesByteLength(sinceSnapshot) <=
-      checkpointChangesByteLength(changes(base))
-    )
-      return ['since-snapshot', sinceSnapshot];
-    const fallback = full();
-    return checkpointChangesByteLength(fallback[1]) <
-      checkpointChangesByteLength(sinceSnapshot)
-      ? fallback
-      : ['since-snapshot', sinceSnapshot];
+    return buildCheckpointDocument(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      snapshot,
+    );
   }
 
-  /**
-   * Restore a checkpoint from `exportEncryptedCheckpoint()` on a fresh
-   * instance, before `open()`. It must be sealed under `storageKey` for this
-   * document path and signed by this identity. Supply the independently
-   * trusted commitment that `documentCheckpointCommitment` computed from these
-   * bytes to restrict restoration to that exact checkpoint.
-   */
   public async restoreEncryptedCheckpoint(
     sealed: Uint8Array,
     storageKey: CryptoKey,
     expectedCommitment?: Uint8Array,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    assertCheckpointStorageKey(storageKey, 'decrypt');
-    const bytes = captureEncryptedDocumentCheckpoint(sealed);
-    const commitment =
-      expectedCommitment === undefined
-        ? undefined
-        : copyUnsharedUint8Array(expectedCommitment, 32, 32, 'Checkpoint commitment');
-    if (
-      !checkpointCommitmentPermitsRestore(
-        commitment !== undefined,
-        commitment !== undefined &&
-          equalBytes(commitment, await digestDocumentCheckpointPayload(bytes)),
-      )
-    )
-      throw new Error('Local checkpoint commitment mismatch');
-    const checkpoint = await openSealedDocumentCheckpoint(
-      bytes,
-      this.documentPath,
+    return restoreEncryptedDocumentCheckpoint(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      sealed,
       storageKey,
+      expectedCommitment,
     );
-    try {
-      await this.restorePlaintextCheckpoint(checkpoint);
-    } finally {
-      checkpoint.payload.fill(0);
-    }
   }
 
-  /**
-   * Restore this identity's authenticated plaintext checkpoint from
-   * `exportPlaintextCheckpoint()` on a fresh instance.
-   * All fallible decoding/provider work is staged before any live state changes.
-   * The next open activates the restored local state without a network load.
-   * Supply the independently trusted commitment from
-   * `documentCheckpointCommitment` to restrict restoration to that exact state.
-   * Applications must protect the pin and keep it current independently of the
-   * checkpoint. A signature alone cannot establish freshness.
-   */
   public async restorePlaintextCheckpoint(
     checkpoint: DocumentCheckpoint,
     expectedCommitment?: Uint8Array,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    const { payload, signature } = captureDocumentCheckpoint(checkpoint);
-    const commitment =
-      expectedCommitment === undefined
-        ? undefined
-        : copyUnsharedUint8Array(expectedCommitment, 32, 32, 'Checkpoint commitment');
-    return this._runStateMutation(async () => {
-      if (this._gcClosed) {
-        throw new Error('Document is closed');
-      }
-      if (
-        this._activationInProgress ||
-        this._subscribed ||
-        this._createdLocally ||
-        this._localCheckpointReady ||
-        this._hashes.size > 0 ||
-        this._lastSyncMessage !== undefined ||
-        this._latestSnapshot !== undefined ||
-        (await this._readers.users()).length > 0 ||
-        (await this._writers.users()).length > 0 ||
-        (await this._keychain.keys()).length > 0
-      )
-        throw new Error('Checkpoint restoration requires a fresh document');
-      if (
-        !checkpointCommitmentPermitsRestore(
-          commitment !== undefined,
-          commitment !== undefined &&
-            equalBytes(commitment, await digestDocumentCheckpointPayload(payload)),
-        )
-      ) {
-        throw new Error('Local checkpoint commitment mismatch');
-      }
-      if (
-        (await this._authProvider.verify(
-          new Uint8Array(payload),
-          this._userPublicKey,
-          new Uint8Array(signature),
-        )) !== true
-      ) {
-        throw new Error('Local checkpoint authentication failed');
-      }
-      const state = decodeCheckpointState(payload);
-      if (
-        state.documentPath !== this.documentPath ||
-        state.owner !==
-          (await requireSerializePublicKey(
-            this._authProvider,
-            'Local checkpoint',
-          )(this._userPublicKey))
-      ) {
-        throw new Error(
-          'Local checkpoint belongs to another document or identity',
-        );
-      }
-      const decodeChanges = (changes: CheckpointChanges) =>
-        restoreCheckpointChanges(changes, this._changesSerializer);
-      const readers = this._aclProvider.initialize();
-      const writers = this._aclProvider.initialize();
-      readers.merge(decodeChanges(state.readers));
-      writers.merge(decodeChanges(state.writers));
-      if (
-        !(await writers.check(this._userPublicKey)) &&
-        !(await readers.check(this._userPublicKey))
-      )
-        throw new Error('Checkpoint identity has no document access');
-      const keychain = this._keychainProvider.initialize();
-      const preparedKeychain = keychain.prepareMerge(
-        decodeChanges(state.keychain),
-      );
-      await preparedKeychain.hydrateKeys();
-      preparedKeychain.commit();
-      if ((await keychain.keys()).length === 0)
-        throw new Error('Checkpoint has no document keys');
-      const actorBindings = new CRDTActorBindings();
-      const binding = this._actorBinding();
-      const registrations = decodeCRDTActorManifest(
-        new Uint8Array(state.actors),
-      );
-      if (binding !== undefined) {
-        actorBindings.record(
-          await this._deriveActorBindings(binding, registrations),
-        );
-      } else if (registrations.length > 0) {
-        throw new CRDTActorBindingError(
-          'Checkpoint carries actor bindings this provider cannot check',
-        );
-      }
-      const aclActorBindings = {
-        [crdtWriterChangeNode]: await this._restoreACLActorBindings(
-          crdtWriterChangeNode,
-          writers,
-          state.writerActors,
-        ),
-        [crdtReaderChangeNode]: await this._restoreACLActorBindings(
-          crdtReaderChangeNode,
-          readers,
-          state.readerActors,
-        ),
-      };
-      const message = snapshotSyncMessageForContext<ChangesType>(
-        this._syncMessageSerializer.deserializeSyncMessage(
-          new Uint8Array(state.message),
-        ),
-        'ordinary-sync-v1',
-      );
-      if (message.snapshot !== undefined)
-        throw new Error('Invalid checkpoint change root');
-      const hashes = new Set(state.hashes);
-      assertCheckpointChangeHistory(this.documentPath, message, hashes);
-      const snapshot: CRDTSnapshotNode<ChangesType> | undefined =
-        state.snapshot === null
-          ? undefined
-          : {
-              state: decodeChanges(state.snapshot.state),
-              lastChangeNodeCID: state.snapshot.lastChangeNodeCID,
-              compactedCount: state.snapshot.compactedCount,
-              ...(state.snapshot.includes.length > 0
-                ? { includes: state.snapshot.includes }
-                : {}),
-              signature: state.snapshot.signature,
-              timestamp: state.snapshot.timestamp,
-            };
-      if (snapshot !== undefined) await this._snapshotId(snapshot);
-      const provider = this._crdtProvider;
-      const fromState = (value: ChangesType) =>
-        provider.applySnapshot
-          ? provider.applySnapshot(provider.newDocument(), value)
-          : provider.remoteChange(provider.newDocument(), value);
-      const stored = decodeChanges(state.document);
-      if (state.documentForm === 'snapshot' && !provider.applySnapshot)
-        throw new Error(
-          'Checkpoint state needs a provider that applies snapshots',
-        );
-      const document =
-        state.documentForm === 'history'
-          ? provider.remoteChange(provider.newDocument(), stored)
-          : state.documentForm === 'snapshot'
-            ? provider.applySnapshot!(provider.newDocument(), stored)
-            : provider.remoteChange(
-                fromState(this._bareSnapshotState(snapshot!.state)),
-                stored,
-              );
-      const beekem = state.beekem === null ? null : new BeeKEM();
-      if (beekem !== null && state.beekem !== null) {
-        if (!this._kemKeyPair)
-          throw new Error(
-            'Restore the persistent KEM identity before the checkpoint',
-          );
-        await beekem.restoreLocalState(
-          {
-            generation: state.beekem.generation,
-            leafPublicKey: state.beekem.leafPublicKey,
-            sealedLeafPrivateKey: state.beekem.sealedLeafPrivateKey,
-            welcome:
-              state.beekem.welcome === null
-                ? null
-                : deserializeBeeKEMLocalRecovery(state.beekem.welcome),
-            lastAppliedUpdateDigest: state.beekem.digest,
-            lastAppliedParentTreeHash: state.beekem.parentTreeHash,
-          },
-          this._kemKeyPair,
-        );
-      }
-      const readerKemKeys = new Map(state.readerKemKeys);
-      const welcomes = new Map(
-        state.welcomes.map(([leaf, welcome]) => [
-          leaf,
-          deserializeBeeKEMWelcomeV2FromWire(welcome),
-        ]),
-      );
-      const ancestors = new Set(state.ancestors);
-      const recentTips = state.recentTips.map(([cid, kind]) => ({
-        cid,
-        kind: kind as CRDTChangeNodeKind,
-      }));
-      // A snapshot never covers reader or writer changes, so the next local
-      // change carries the ACL tips the retained tree does not describe.
-      const tipNodes = new Map<
-        string,
-        { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
-      >();
-      let tipBytes = 0;
-      state.aclTips.forEach(([cid, kind], index) => {
-        const node: CRDTChangeNode<ChangesType> = {
-          kind,
-          change: this._changesSerializer.deserializeChanges(
-            new Uint8Array(state.aclTipChanges[index]!),
-          ),
-        };
-        const bytes = this._nodeFrameBytes(node);
-        tipBytes += bytes;
-        if (tipBytes > MAX_CHANGE_FRAME_BYTES)
-          throw new Error('Checkpoint ACL tips exceed one change frame');
-        tipNodes.set(cid, { node, bytes });
-      });
-      const readerLeaves = new Map(state.readerLeaves);
-      const invitationEpoch = state.invitationEpoch ?? undefined;
-      const restoredFounder =
-        state.invitationEpoch === null &&
-        (await writers.check(this._userPublicKey)) === true &&
-        (beekem === null
-          ? (await writers.users()).length === 1 &&
-            (await readers.users()).length === 0
-          : beekem.myLeafIndex === 0);
-      this._document = document;
-      this._actorBindings = actorBindings;
-      this._localActor = undefined;
-      this._aclActorBindings = aclActorBindings;
-      this._aclActors = undefined;
-      this._readers = readers;
-      this._writers = writers;
-      // Held ACL changes and waiting nodes belong to the replaced state.
-      this._heldACL = undefined;
-      this._mergedHeldACL = undefined;
-      this._waiting = undefined;
-      this._missingChanges = undefined;
-      this._tipNodes = tipNodes.size === 0 ? undefined : tipNodes;
-      this._waitingNodes = undefined;
-      this._heldFrames = undefined;
-      this._snapshotCovered =
-        snapshot === undefined || state.snapshotCovered.length === 0
-          ? undefined
-          : new Set(state.snapshotCovered);
-      this._keychain = keychain;
-      this._lastSyncMessage = message;
-      this._hashes = hashes;
-      this._referencedAncestors = ancestors;
-      this._recentTips = recentTips;
-      this._ownBlocks = new Set(state.ownBlocks);
-      this._gcCandidates = new Set(state.gcCandidates);
-      this._latestSnapshot = snapshot;
-      this._includedSnapshots = [...(snapshot?.includes ?? [])];
-      this._snapshotMergePending = false;
-      this._documentChangeCount = state.documentChangeCount;
-      this._changesSinceSnapshot = state.changesSinceSnapshot;
-      this._historyVisibility = state.historyVisibility;
-      this._invitationEpoch = invitationEpoch;
-      this._beekem = beekem;
-      this._beekemInitialized = beekem !== null;
-      this._readerLeafIndices = readerLeaves;
-      this._readerKemPublicKeys = readerKemKeys;
-      this._beekemWelcomeByLeaf = welcomes;
-      this._createdLocally = restoredFounder;
-      this._invalidateWriterKeyCache();
-      this._localCheckpointReady = true;
-    });
+    return restorePlaintextDocumentCheckpoint(
+      this as unknown as DocumentCheckpointHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      checkpoint,
+      expectedCommitment,
+    );
   }
 
   /**
@@ -13392,72 +12319,71 @@ export class PeerborneDocument<
   }
 
   private _actorBinding(): CRDTActorBinding<DocType, ChangesType> | undefined {
-    return this._coordinated ? undefined : this._crdtProvider?.actorBinding;
+    return getDocumentActorBinding(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
   private _localSignerAuthority(): Promise<string> {
-    return (this._localSigner ??= requireSerializePublicKey(
-      this._authProvider,
-      'CRDT actor binding',
-    )(this._userPublicKey));
+    return getLocalSignerAuthority(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
-  /**
-   * Select the derived actor the next local change is made under. A document
-   * that no longer writes under this instance's actor, such as a rollback
-   * copy or a restored checkpoint, gets a fresh nonce, so an actor whose
-   * position may already be published is never reused.
-   */
   private async _prepareLocalActor(): Promise<void> {
-    const binding = this._actorBinding();
-    if (
-      binding === undefined ||
-      (this._localActor !== undefined &&
-        binding.localActor(this._document) === this._localActor.actor)
-    )
-      return;
-    this._localActor = await this._newLocalActor(binding);
+    return prepareDocumentLocalActor(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
   private async _newLocalActor(
     binding: CRDTActorBinding<DocType, ChangesType>,
   ): Promise<{ actor: string; registration: CRDTSignedActorRegistration }> {
-    const registration = {
-      signer: await this._localSignerAuthority(),
-      nonce: createCRDTActorNonce(),
-    };
-    const registrationSignature = this._isSigningEnabled()
-      ? await this._authProvider.sign(
-          crdtActorRegistrationPayload(this.documentPath, registration),
-          this._userKey,
-        )
-      : new Uint8Array(0);
-    return {
-      actor: binding.actorFromDigest(
-        await deriveCRDTActorDigest(this.documentPath, registration),
-      ),
-      registration: { ...registration, registrationSignature },
-    };
+    return createNewDocumentLocalActor(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      binding,
+    );
   }
 
-  /**
-   * Register a fresh actor for a separate editing copy of this document, such
-   * as an editor mirror whose operations later enter through `change()`.
-   * Returns the provider's native actor identifier, or `undefined` when the
-   * provider does not bind actors. Release it with `releaseActor()` when the
-   * copy is discarded. An instance holds at most 64 reservations and refuses
-   * another until one is released.
-   */
   public async reserveActor(): Promise<string | undefined> {
-    const binding = this._actorBinding();
-    if (binding === undefined) return undefined;
-    if (this._reservedActors.size >= MAX_RESERVED_CRDT_ACTORS)
-      throw new CRDTActorBindingError(
-        `Release one of ${MAX_RESERVED_CRDT_ACTORS} reserved actors before reserving another`,
-      );
-    const { actor, registration } = await this._newLocalActor(binding);
-    this._reservedActors.set(actor, registration);
-    return actor;
+    return reserveDocumentActor(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
   /** Stop accepting local changes under an actor from `reserveActor()`. */
@@ -13465,212 +12391,118 @@ export class PeerborneDocument<
     this._reservedActors.delete(actor);
   }
 
-  /** Sign a local change and attach its authorship. */
   private async _authorLocalChange(changes: ChangesType): Promise<ChangesType> {
-    const binding = this._actorBinding();
-    if (binding === undefined) return changes;
-    const local = this._localActor;
-    if (local === undefined)
-      throw new CRDTActorBindingError('No local actor is prepared');
-    const actors = [...binding.changeActors(changes)];
-    const registrationOf = (actor: string) =>
-      actor === local.actor
-        ? local.registration
-        : this._reservedActors.get(actor);
-    const actor = actors[0] ?? local.actor;
-    const registration = registrationOf(actor);
-    if (
-      registration === undefined ||
-      actors.some((other) => registrationOf(other) !== registration)
-    )
-      throw new CRDTActorBindingError(
-        'A local change may only add operations under one of its own actors',
-      );
-    const signature = this._isSigningEnabled()
-      ? await this._authProvider.sign(
-          crdtChangeAuthorPayload(
-            this.documentPath,
-            registration,
-            this._changesSerializer.serializeChanges(changes),
-          ),
-          this._userKey,
-        )
-      : new Uint8Array(0);
-    if (actors.length > 0) await this._recordBindings([[actor, registration]]);
-    return binding.attach(
+    return authorDocumentLocalChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       changes,
-      encodeCRDTChangeAuthor({ ...registration, signature }),
     );
   }
 
-  /** The current writers' signer authorities, whose bindings are kept longest. */
   private _currentWriterAuthorities(): Promise<ReadonlySet<string>> {
-    const version = this._writerKeysVersion;
-    if (
-      this._writerAuthorities === undefined ||
-      this._writerAuthorities.version !== version
-    ) {
-      const authorities = Promise.resolve()
-        .then(() => this._getWriterKeys())
-        .then((keys) =>
-          Promise.all(
-            keys.map(
-              requireSerializePublicKey(
-                this._authProvider,
-                'CRDT actor binding',
-              ),
-            ),
-          ),
-        )
-        .then((serialized) => new Set(serialized) as ReadonlySet<string>)
-        .catch(() => new Set<string>() as ReadonlySet<string>);
-      this._writerAuthorities = { version, authorities };
-    }
-    return this._writerAuthorities.authorities;
+    return getCurrentWriterAuthorities(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
   private async _recordBindings(
     entries: readonly (readonly [string, CRDTSignedActorRegistration])[],
     bindings: CRDTActorBindings = this._actorBindings,
   ): Promise<void> {
-    if (entries.length === 0) return;
-    bindings.record(entries, await this._currentWriterAuthorities());
+    return recordDocumentActorBindings(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      entries,
+      bindings,
+    );
   }
 
   private _changeAuthorKey(signer: string): Promise<PublicKey> {
-    let key = this._changeAuthorKeys.get(signer);
-    if (key === undefined) {
-      key = (async () => {
-        let deserialized: PublicKey;
-        let canonical: string;
-        try {
-          deserialized = await requireDeserializePublicKey(
-            this._authProvider,
-            'CRDT actor binding',
-          )(signer);
-          canonical = await requireSerializePublicKey(
-            this._authProvider,
-            'CRDT actor binding',
-          )(deserialized);
-        } catch {
-          throw new CRDTActorBindingError('Invalid change signer');
-        }
-        if (canonical !== signer)
-          throw new CRDTActorBindingError('Noncanonical change signer');
-        return deserialized;
-      })();
-      if (this._changeAuthorKeys.size >= 256)
-        this._changeAuthorKeys.delete(this._changeAuthorKeys.keys().next().value!);
-      this._changeAuthorKeys.set(signer, key);
-      key.catch(() => {
-        if (this._changeAuthorKeys.get(signer) === key)
-          this._changeAuthorKeys.delete(signer);
-      });
-    }
-    return key;
+    return getChangeAuthorKey(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      signer,
+    );
   }
 
-  /**
-   * Check a registration this replica does not remember yet: the signature its
-   * signer made over the document path and nonce. A registration that
-   * conflicts with a remembered binding is rejected first.
-   */
   private async _verifyRegistration(
     actor: string,
     registration: CRDTSignedActorRegistration,
     bindings: CRDTActorBindings = this._actorBindings,
   ): Promise<void> {
-    const known = bindings.get(actor);
-    if (known !== undefined) {
-      if (sameCRDTActorRegistration(known, registration)) return;
-      bindings.check([[actor, registration]]);
-    }
-    if (!this._isSigningEnabled()) return;
-    const key = [
-      registration.signer,
-      bytesToHex(registration.nonce),
-      bytesToHex(registration.registrationSignature),
-    ].join('\0');
-    if (this._verifiedRegistrations.has(key)) {
-      this._verifiedRegistrations.delete(key);
-      this._verifiedRegistrations.add(key);
-      return;
-    }
-    if (
-      (await this._authProvider.verify(
-        crdtActorRegistrationPayload(this.documentPath, registration),
-        await this._changeAuthorKey(registration.signer),
-        registration.registrationSignature,
-      )) !== true
-    )
-      throw new CRDTActorBindingError('Invalid actor registration signature');
-    this._verifiedRegistrations.add(key);
-    if (this._verifiedRegistrations.size > MAX_CRDT_ACTOR_BINDINGS)
-      this._verifiedRegistrations.delete(
-        this._verifiedRegistrations.values().next().value!,
-      );
+    return verifyDocumentActorRegistration(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      actor,
+      registration,
+      bindings,
+    );
   }
 
-  /**
-   * Verify a remote document change before it is applied: its author's
-   * signatures, and that every actor it adds operations for is the actor its
-   * author's registration derives and is not bound to another registration.
-   * Nothing is recorded; the returned binding is recorded by the caller.
-   */
   private async _verifyAuthoredChange(changes: ChangesType): Promise<{
     readonly changes: ChangesType;
     readonly binding?: readonly [string, CRDTSignedActorRegistration];
   }> {
-    const binding = this._actorBinding()!;
-    const [prefix, bare] = binding.detach(changes);
-    const author = decodeCRDTChangeAuthor(prefix);
-    const actors = binding.changeActors(bare);
-    const actor = binding.actorFromDigest(
-      await deriveCRDTActorDigest(this.documentPath, author),
+    return verifyDocumentAuthoredChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      changes,
     );
-    if ([...actors].some((changed) => changed !== actor))
-      throw new CRDTActorBindingError(
-        'A change adds operations under an actor its signer does not own',
-      );
-    if (
-      this._isSigningEnabled() &&
-      (await this._authProvider.verify(
-        crdtChangeAuthorPayload(
-          this.documentPath,
-          author,
-          this._changesSerializer.serializeChanges(bare),
-        ),
-        await this._changeAuthorKey(author.signer),
-        author.signature,
-      )) !== true
-    )
-      throw new CRDTActorBindingError('Invalid change author signature');
-    if (actors.size === 0) return { changes: bare };
-    const registration = {
-      signer: author.signer,
-      nonce: author.nonce,
-      registrationSignature: author.registrationSignature,
-    };
-    await this._verifyRegistration(actor, registration);
-    return { changes: bare, binding: [actor, registration] };
   }
 
-  /** Verify and record one remote document change, returning its bare change. */
-  private async _admitAuthoredChange(changes: ChangesType): Promise<ChangesType> {
-    if (this._actorBinding() === undefined) return changes;
-    const verified = await this._verifyAuthoredChange(changes);
-    if (verified.binding) await this._recordBindings([verified.binding]);
-    return verified.changes;
+  private async _admitAuthoredChange(
+    changes: ChangesType,
+  ): Promise<ChangesType> {
+    return admitDocumentAuthoredChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      changes,
+    );
   }
 
-  /**
-   * Verify every inline document change of a sync tree before any is applied
-   * and record the bindings of those that pass. A relayed change that fails
-   * actor binding is left out, so a forgery inside an honest writer's tree
-   * cannot block that writer's own changes; the caller holds it as waiting so
-   * its descendants are walked again later. Any other failure, or a failing
-   * root, rejects the message.
-   */
   private async _admitAuthoredChanges(
     rootId: string | undefined,
     entries: readonly [string, CRDTChangeNodeKind, ChangesType | undefined][],
@@ -13682,59 +12514,25 @@ export class PeerborneDocument<
       }
     | undefined
   > {
-    if (this._actorBinding() === undefined) return undefined;
-    const documentEntries = entries.filter(
-      (entry): entry is [string, CRDTChangeNodeKind, ChangesType] =>
-        entry[1] === crdtDocumentChangeNode && entry[2] !== undefined,
-    );
-    const outcomes = await awaitLoadWork(
-      mapWithConcurrency(
-        documentEntries,
-        CRDT_AUTHOR_VERIFICATION_CONCURRENCY,
-        async ([, , changes]) => {
-          try {
-            return {
-              ok: true as const,
-              verified: await this._verifyAuthoredChange(changes),
-            };
-          } catch (error) {
-            return { ok: false as const, error };
-          }
-        },
-      ),
+    return admitDocumentAuthoredChanges(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      rootId,
+      entries,
       signal,
     );
-    const admitted = new Map<string, ChangesType>();
-    const rejected = new Set<string>();
-    const preferred = await awaitLoadWork(
-      this._currentWriterAuthorities(),
-      signal,
-    );
-    documentEntries.forEach(([hash], index) => {
-      const outcome = outcomes[index]!;
-      try {
-        if (!outcome.ok) throw outcome.error;
-        if (outcome.verified.binding)
-          this._actorBindings.record([outcome.verified.binding], preferred);
-        admitted.set(hash, outcome.verified.changes);
-      } catch (error) {
-        if (hash === rootId || !(error instanceof CRDTActorBindingError))
-          throw error;
-        rejected.add(hash);
-      }
-    });
-    if (rejected.size > 0)
-      console.warn(
-        `Skipped ${rejected.size} relayed change(s) in ${this.documentPath} that failed actor binding`,
-      );
-    return { admitted, rejected };
   }
 
   private _aclOf(kind: HeldACLKind): ACL<ChangesType, PublicKey> {
     return kind === crdtWriterChangeNode ? this._writers : this._readers;
   }
 
-  /** The binding hooks of an ACL whose changes this document binds to signers. */
   private _aclActorBinding(
     acl: ACL<ChangesType, PublicKey> | undefined,
   ): ACLActorBinding<ChangesType> | undefined {
@@ -13742,107 +12540,70 @@ export class PeerborneDocument<
   }
 
   private _aclBindings(kind: HeldACLKind): CRDTActorBindings {
-    this._aclActorBindings ??= {
-      [crdtWriterChangeNode]: new CRDTActorBindings(),
-      [crdtReaderChangeNode]: new CRDTActorBindings(),
-    };
-    return this._aclActorBindings[kind];
-  }
-
-  /**
-   * Make the ACL of `kind` write under an actor derived from the local
-   * signer. A replaced ACL instance, such as one a checkpoint restored, or a
-   * `fresh` request gets a new nonce, so a position that may already be
-   * published is never reused.
-   */
-  private async _bindACLActor(kind: HeldACLKind, fresh = false): Promise<void> {
-    const acl = this._aclOf(kind);
-    const binding = this._aclActorBinding(acl);
-    if (binding === undefined) return;
-    this._aclActors ??= new Map();
-    const current = this._aclActors.get(kind);
-    if (!fresh && current?.acl === acl) return;
-    const registration = {
-      signer: await this._localSignerAuthority(),
-      nonce: createCRDTActorNonce(),
-    };
-    const registrationSignature = this._isSigningEnabled()
-      ? await this._authProvider.sign(
-          crdtActorRegistrationPayload(this.documentPath, registration),
-          this._userKey,
-        )
-      : new Uint8Array(0);
-    const actor = binding.actorFromDigest(
-      await deriveACLActorDigest(this.documentPath, kind, registration),
+    return getDocumentACLBindings(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
     );
-    binding.setLocalActor(actor);
-    this._aclActors.set(kind, {
-      acl,
-      actor,
-      registration: { ...registration, registrationSignature },
-    });
   }
 
-  /** Stage an ACL change under this instance's bound actor for that ACL. */
+  private async _bindACLActor(kind: HeldACLKind, fresh = false): Promise<void> {
+    return bindDocumentACLActor(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
+      fresh,
+    );
+  }
+
   private async _stageACLChange<T>(
     kind: HeldACLKind,
     stage: () => Promise<T>,
   ): Promise<T> {
-    await this._bindACLActor(kind);
-    try {
-      return await stage();
-    } catch (error) {
-      if (!(error instanceof ACLActorUnavailableError)) throw error;
-      await this._bindACLActor(kind, true);
-      return stage();
-    }
+    return stageDocumentACLChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
+      stage,
+    );
   }
 
-  /** Sign a staged local ACL change and attach its authorship. */
   private async _authorACLChange(
     kind: HeldACLKind,
     changes: ChangesType,
   ): Promise<ChangesType> {
-    const acl = this._aclOf(kind);
-    const binding = this._aclActorBinding(acl);
-    if (binding === undefined) return changes;
-    const local = this._aclActors?.get(kind);
-    if (local === undefined || local.acl !== acl)
-      throw new CRDTActorBindingError('No local ACL actor is bound');
-    const actors = binding.changeActors(changes);
-    if ([...actors].some((actor) => actor !== local.actor))
-      throw new CRDTActorBindingError(
-        'A local ACL change may only add operations under its own actor',
-      );
-    const signature = this._isSigningEnabled()
-      ? await this._authProvider.sign(
-          aclChangeAuthorPayload(
-            this.documentPath,
-            kind,
-            local.registration,
-            this._changesSerializer.serializeChanges(changes),
-          ),
-          this._userKey,
-        )
-      : new Uint8Array(0);
-    if (actors.size > 0)
-      await this._recordBindings(
-        [[local.actor, local.registration]],
-        this._aclBindings(kind),
-      );
-    return binding.attach(
+    return authorDocumentACLChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
       changes,
-      encodeCRDTChangeAuthor({ ...local.registration, signature }),
     );
   }
 
-  /**
-   * Verify a delivered ACL change before it is merged: its author's
-   * signatures over the change and this ACL, and that every actor it adds
-   * operations for is the actor its registration derives for this ACL and is
-   * not bound to another registration. Nothing is recorded; the returned
-   * binding is recorded by the caller.
-   */
   private async _verifyACLChange(
     kind: HeldACLKind,
     acl: ACL<ChangesType, PublicKey>,
@@ -13852,83 +12613,51 @@ export class PeerborneDocument<
     readonly signer: string;
     readonly binding?: readonly [string, CRDTSignedActorRegistration];
   }> {
-    const binding = this._aclActorBinding(acl)!;
-    const [prefix, bare] = binding.detach(changes);
-    const author = decodeCRDTChangeAuthor(prefix);
-    const actors = binding.changeActors(bare);
-    const actor = binding.actorFromDigest(
-      await deriveACLActorDigest(this.documentPath, kind, author),
+    return verifyDocumentACLChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
+      acl,
+      changes,
     );
-    if ([...actors].some((changed) => changed !== actor))
-      throw new CRDTActorBindingError(
-        'An ACL change adds operations under an actor its signer does not own',
-      );
-    if (
-      this._isSigningEnabled() &&
-      (await this._authProvider.verify(
-        aclChangeAuthorPayload(
-          this.documentPath,
-          kind,
-          author,
-          this._changesSerializer.serializeChanges(bare),
-        ),
-        await this._changeAuthorKey(author.signer),
-        author.signature,
-      )) !== true
-    )
-      throw new CRDTActorBindingError('Invalid ACL change author signature');
-    if (actors.size === 0) return { changes: bare, signer: author.signer };
-    const registration = {
-      signer: author.signer,
-      nonce: author.nonce,
-      registrationSignature: author.registrationSignature,
-    };
-    await this._verifyRegistration(
-      actor,
-      registration,
-      this._aclBindings(kind),
-    );
-    return {
-      changes: bare,
-      signer: author.signer,
-      binding: [actor, registration],
-    };
   }
 
-  /**
-   * Verify and record one delivered ACL change, returning it bare. The
-   * outcome is remembered for the delivered change object, so the passes of
-   * one sync verify it once.
-   */
   private async _admitACLChange(
     kind: HeldACLKind,
     changes: ChangesType,
   ): Promise<{ readonly changes: ChangesType; readonly signer: string }> {
-    const cached = this._admittedACLOutcome(changes);
-    if (cached !== undefined) {
-      if ('refusal' in cached) throw cached.refusal;
-      return cached;
-    }
-    let verified: Awaited<ReturnType<typeof this._verifyACLChange>>;
-    try {
-      verified = await this._verifyACLChange(kind, this._aclOf(kind), changes);
-    } catch (error) {
-      if (error instanceof CRDTActorBindingError)
-        this._rememberACLAdmission(changes, { refusal: error });
-      throw error;
-    }
-    if (verified.binding)
-      await this._recordBindings([verified.binding], this._aclBindings(kind));
-    const admitted = { changes: verified.changes, signer: verified.signer };
-    this._rememberACLAdmission(changes, admitted);
-    return admitted;
+    return admitDocumentACLChange(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
+      changes,
+    );
   }
 
   private _admittedACLOutcome(changes: ChangesType) {
-    return (typeof changes === 'object' && changes !== null) ||
-      typeof changes === 'function'
-      ? this._admittedACL?.get(changes as object)
-      : undefined;
+    return getAdmittedACLOutcome(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      changes,
+    );
   }
 
   private _rememberACLAdmission(
@@ -13937,197 +12666,124 @@ export class PeerborneDocument<
       | { readonly changes: ChangesType; readonly signer: string }
       | { readonly refusal: unknown },
   ): void {
-    if (
-      (typeof changes === 'object' && changes !== null) ||
-      typeof changes === 'function'
-    )
-      (this._admittedACL ??= new WeakMap()).set(changes as object, outcome);
+    rememberDocumentACLAdmission(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      changes,
+      outcome,
+    );
   }
 
-  /**
-   * Verify the inline ACL changes of a sync tree before any is merged. A
-   * relayed change that fails actor binding is merged nowhere and waits, so
-   * a forgery inside an honest writer's tree cannot block that tree. A failing
-   * root rejects the message.
-   */
   private async _admitACLEntries(
     rootId: string | undefined,
     entries: readonly BoundedChangeTreeEntry<ChangesType>[],
     signal?: AbortSignal,
   ): Promise<void> {
-    if (
-      this._aclActorBinding(this._writers) === undefined &&
-      this._aclActorBinding(this._readers) === undefined
-    )
-      return;
-    const pending = entries.filter(
-      (
-        entry,
-      ): entry is BoundedChangeTreeEntry<ChangesType> & {
-        readonly nodeId: string;
-        readonly kind: HeldACLKind;
-        readonly change: ChangesType;
-      } =>
-        entry.nodeId !== undefined &&
-        entry.change !== undefined &&
-        (entry.kind === crdtWriterChangeNode ||
-          entry.kind === crdtReaderChangeNode) &&
-        this._aclActorBinding(this._aclOf(entry.kind)) !== undefined &&
-        !this._hashes.has(entry.nodeId),
-    );
-    const outcomes = await awaitLoadWork(
-      mapWithConcurrency(
-        pending,
-        CRDT_AUTHOR_VERIFICATION_CONCURRENCY,
-        async ({ kind, change }) => {
-          try {
-            return {
-              ok: true as const,
-              verified: await this._verifyACLChange(
-                kind,
-                this._aclOf(kind),
-                change,
-              ),
-            };
-          } catch (error) {
-            return { ok: false as const, error };
-          }
-        },
-      ),
+    return admitDocumentACLEntries(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      rootId,
+      entries,
       signal,
     );
-    let refused = 0;
-    const preferred = await awaitLoadWork(
-      this._currentWriterAuthorities(),
-      signal,
-    );
-    pending.forEach(({ nodeId, kind, change }, index) => {
-      const outcome = outcomes[index]!;
-      try {
-        if (!outcome.ok) throw outcome.error;
-        if (outcome.verified.binding)
-          this._aclBindings(kind).record([outcome.verified.binding], preferred);
-        this._rememberACLAdmission(change, {
-          changes: outcome.verified.changes,
-          signer: outcome.verified.signer,
-        });
-      } catch (error) {
-        if (nodeId === rootId || !(error instanceof CRDTActorBindingError))
-          throw error;
-        this._rememberACLAdmission(change, { refusal: error });
-        refused++;
-      }
-    });
-    if (refused > 0)
-      console.warn(
-        `Skipped ${refused} relayed ACL change(s) in ${this.documentPath} that failed actor binding`,
-      );
   }
 
-  /**
-   * Validate a snapshot state's actor manifest: each signed registration
-   * derives a distinct actor present in the state and does not conflict with
-   * a binding this replica remembers. The manifest may omit actors whose
-   * bindings its signer forgot. Returns the bare state; nothing is recorded.
-   */
   private async _verifySnapshotActors(state: ChangesType): Promise<{
     readonly state: ChangesType;
-    readonly bindings: readonly (readonly [string, CRDTSignedActorRegistration])[];
+    readonly bindings: readonly (readonly [
+      string,
+      CRDTSignedActorRegistration,
+    ])[];
   }> {
-    const binding = this._actorBinding()!;
-    const [prefix, bare] = binding.detach(state);
-    const bindings = await this._deriveActorBindings(
-      binding,
-      decodeCRDTActorManifest(prefix),
+    return verifyDocumentSnapshotActors(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      state,
     );
-    const actors = binding.stateActors(bare);
-    if (bindings.some(([actor]) => !actors.has(actor)))
-      throw new CRDTActorBindingError(
-        'Snapshot actor manifest names an actor outside its state',
-      );
-    await mapWithConcurrency(
-      bindings,
-      CRDT_AUTHOR_VERIFICATION_CONCURRENCY,
-      ([actor, registration]) => this._verifyRegistration(actor, registration),
-    );
-    this._actorBindings.check(bindings);
-    return { state: bare, bindings };
   }
 
   private async _deriveActorBindings(
     binding: CRDTActorBinding<DocType, ChangesType>,
     registrations: readonly CRDTSignedActorRegistration[],
   ): Promise<(readonly [string, CRDTSignedActorRegistration])[]> {
-    const actors = await mapWithConcurrency(
+    return deriveDocumentActorBindings(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      binding,
       registrations,
-      CRDT_AUTHOR_VERIFICATION_CONCURRENCY,
-      async (registration) =>
-        binding.actorFromDigest(
-          await deriveCRDTActorDigest(this.documentPath, registration),
-        ),
     );
-    if (new Set(actors).size !== actors.length)
-      throw new CRDTActorBindingError('Actor manifest repeats an actor');
-    return registrations.map((registration, index) => [
-      actors[index]!,
-      registration,
-    ]);
   }
 
-  /** Remembered ACL actor bindings a checkpoint carries, derived again. */
   private async _restoreACLActorBindings(
     kind: HeldACLKind,
     acl: ACL<ChangesType, PublicKey>,
     encoded: Uint8Array,
   ): Promise<CRDTActorBindings> {
-    const registrations = decodeCRDTActorManifest(new Uint8Array(encoded));
-    const bindings = new CRDTActorBindings();
-    if (registrations.length === 0) return bindings;
-    const binding = this._aclActorBinding(acl);
-    if (binding === undefined)
-      throw new CRDTActorBindingError(
-        'Checkpoint carries ACL actor bindings this ACL cannot check',
-      );
-    const actors = await mapWithConcurrency(
-      registrations,
-      CRDT_AUTHOR_VERIFICATION_CONCURRENCY,
-      async (registration) =>
-        binding.actorFromDigest(
-          await deriveACLActorDigest(this.documentPath, kind, registration),
-        ),
+    return restoreDocumentACLActorBindings(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      kind,
+      acl,
+      encoded,
     );
-    if (new Set(actors).size !== actors.length)
-      throw new CRDTActorBindingError('ACL actor manifest repeats an actor');
-    bindings.record(
-      registrations.map((registration, index) => [
-        actors[index]!,
-        registration,
-      ]),
-    );
-    return bindings;
   }
 
-  /** Attach the remembered registrations of the actors in a snapshot state. */
   private _attachSnapshotActors(state: ChangesType): ChangesType {
-    const binding = this._actorBinding();
-    if (binding === undefined) return state;
-    return binding.attach(
+    return attachDocumentSnapshotActors(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       state,
-      encodeCRDTActorManifest(
-        this._actorBindings.registrations(binding.stateActors(state)),
-      ),
     );
   }
 
-  /** The snapshot state without its actor manifest, for state digests. */
   private _bareSnapshotState(state: ChangesType): ChangesType {
-    const binding = this._actorBinding();
-    if (binding === undefined) return state;
-    try {
-      return binding.detach(state)[1];
-    } catch {
-      return state;
-    }
+    return bareDocumentSnapshotState(
+      this as unknown as DocumentActorAuthorshipHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      state,
+    );
   }
 
   /** Publish a partial in-place edit before its change function's error is rethrown. */
@@ -14393,45 +13049,26 @@ export class PeerborneDocument<
    * @return List of public keys with write access.
    */
   public async getWriters(): Promise<PublicKey[]> {
-    if (this._coordinated) return this._coordinated.publicKeys(true);
-    this._assertNoIncompleteBootstrapLoad();
-    const writers = await retryACLConflict(() => this._writers.users());
-    this._assertNoIncompleteBootstrapLoad();
-    return writers;
+    return getDocumentWriters(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+    );
   }
 
-  /**
-   * Grant write authorization to an existing explicit reader. Users are
-   * identified by their public keys. The target must already be a reader,
-   * normally through a `reader` invitation, so a later `removeWriter()` can
-   * safely return them to read-only access without misrepresenting retained
-   * document-key access as revocation.
-   *
-   * Promotion also requires the target's identity-bound reader KEM public key
-   * and a matching live BeeKEM leaf. The founder document records that binding
-   * when the invitation onboards the reader, and its checkpoints carry it
-   * across restarts. Requires `AuthProvider.serializePublicKey`.
-   *
-   * The local ACL commits only after GossipSub publication resolves. A rejected
-   * publish rolls back local DAG bookkeeping, but transport rejection is
-   * delivery-ambiguous: a remote peer may already have received the delta.
-   * This is a local publication boundary, not a distributed transaction.
-   *
-   * @param writer User's public key
-   */
   public async addWriter(writer: PublicKey) {
-    this._assertNoIncompleteBootstrapLoad();
-    const snapshot = this._startMembershipPublicKeySnapshot(
+    return addDocumentWriter(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       writer,
-      'Writer addition',
     );
-    return this._runStateMutation(async () => {
-      const {
-        publicKey: stableWriter,
-        serialized: serializedWriter,
-      } = await snapshot;
-      return this._addWriterUnlocked(stableWriter, serializedWriter);
-    });
   }
 
   private async _addWriterUnlocked(
@@ -14439,147 +13076,30 @@ export class PeerborneDocument<
     serializedWriter: string,
     beginMutation?: () => void,
   ): Promise<void> {
-    await this._ensureCurrentUserCanWrite();
-
-    if (
-      typeof serializedWriter !== 'string' ||
-      serializedWriter.length === 0
-    ) {
-      throw new TypeError(
-        'Writer promotion requires a non-empty canonical public-key encoding',
-      );
-    }
-    if (
-      (await retryACLConflict(() =>
-        this._readers.check(stableWriter),
-      )) !== true
-    ) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the target must first ` +
-          'be added to the explicit readers ACL and have a locally registered ' +
-          'BeeKEM leaf.',
-      );
-    }
-
-    if (!this._beekemInitialized || !this._beekem) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the local BeeKEM tree ` +
-          'has not been initialized, so the target\'s live reader membership ' +
-          'cannot be verified.',
-      );
-    }
-
-    const recordedKemPublicKey =
-      this._readerKemPublicKeys.get(serializedWriter);
-    if (
-      !recordedKemPublicKey ||
-      recordedKemPublicKey.byteLength !== ECIES_P256_PUBLIC_KEY_LENGTH
-    ) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the target has no valid ` +
-          'identity-bound reader KEM public key recorded locally. Register ' +
-          'the reader\'s BeeKEM leaf before promotion.',
-      );
-    }
-
-    const liveLeafIndex = await this._beekem.findLeafByPublicKey(
-      new Uint8Array(recordedKemPublicKey),
+    return addDocumentWriterUnlocked(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      stableWriter,
+      serializedWriter,
+      beginMutation,
     );
-    if (liveLeafIndex === undefined) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the target\'s recorded ` +
-          'KEM public key does not resolve to exactly one live, non-blanked ' +
-          'BeeKEM leaf.',
-      );
-    }
-
-    if (liveLeafIndex === this._beekem.myLeafIndex) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the identity-bound ` +
-          'KEM key resolves to the local BeeKEM leaf, not a remote member.',
-      );
-    }
-
-    const cachedLeafIndex = this._readerLeafIndices.get(serializedWriter);
-    if (
-      cachedLeafIndex !== undefined &&
-      cachedLeafIndex !== liveLeafIndex
-    ) {
-      throw new Error(
-        `Cannot add writer to "${this.documentPath}": the target\'s cached ` +
-          'BeeKEM leaf does not match the live tree. Refusing promotion from ' +
-          'divergent membership state.',
-      );
-    }
-    // Run every onboarding check above even when the ACL already lists the
-    // target as a writer. A no-op must not bless malformed state.
-    if (
-      (await retryACLConflict(() =>
-        this._writers.check(stableWriter),
-      )) === true
-    ) {
-      return;
-    }
-
-    // Construct a detached writer ACL change. The invitation admission guard
-    // runs immediately before the first live/DAG mutation, not during staging.
-    const prepared = await this._prepareWriterAdd(stableWriter);
-    beginMutation?.();
-    await this._publishPreparedWriterChange(prepared, 'addWriter');
-    if (cachedLeafIndex === undefined) {
-      this._readerLeafIndices.set(serializedWriter, liveLeafIndex);
-    }
   }
 
-  /**
-   * Remove a user's explicit write authorization while preserving their
-   * explicit reader authorization. A writer without explicit reader
-   * membership is rejected: this operation does not rotate document keys, so
-   * silently removing its only ACL row would misrepresent retained read access
-   * as full revocation.
-   * To fully revoke an editor, first downgrade it here, then call
-   * `removeReader` so the reader-removal flow rotates the BeeKEM epoch.
-   *
-   * The local ACL commits only after GossipSub publication resolves. A rejected
-   * publish rolls back local DAG bookkeeping, but transport rejection is
-   * delivery-ambiguous: a remote peer may already have received the delta.
-   * This is a local publication boundary, not a distributed transaction.
-   *
-   * @param writer User's public key
-   * @param options Set `requireRemainingWriter` to reject removal of the last
-   * writer with {@link LastWriterRemovalError}.
-   */
   public async removeWriter(writer: PublicKey, options?: RemoveWriterOptions) {
-    this._assertNoIncompleteBootstrapLoad();
-    const requireRemainingWriter = options?.requireRemainingWriter;
-    if (
-      requireRemainingWriter !== undefined &&
-      typeof requireRemainingWriter !== 'boolean'
-    ) {
-      throw new TypeError(
-        'removeWriter option requireRemainingWriter must be a boolean',
-      );
-    }
-    const writerSnapshot = this._startMembershipPublicKeySnapshot(
+    return removeDocumentWriter(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       writer,
-      'Writer removal',
+      options,
     );
-    const localWriterSnapshot = this._startMembershipPublicKeySnapshot(
-      this._userPublicKey,
-      'Writer removal local identity',
-    );
-    return this._runStateMutation(async () => {
-      const {
-        publicKey: stableWriter,
-        serialized: serializedWriter,
-      } = await writerSnapshot;
-      return this._removeWriterUnlocked(
-        stableWriter,
-        serializedWriter,
-        requireRemainingWriter === true,
-        localWriterSnapshot,
-      );
-    });
   }
 
   private async _removeWriterUnlocked(
@@ -14591,160 +13111,57 @@ export class PeerborneDocument<
       serialized: string;
     }>,
   ): Promise<void> {
-    await this._ensureCurrentUserCanWrite();
-
-    if (
-      (await retryACLConflict(() =>
-        this._writers.check(stableWriter),
-      )) !== true
-    ) {
-      return;
-    }
-
-    if (
-      requireRemainingWriter &&
-      !(await this._hasOtherWriter(serializedWriter))
-    ) {
-      throw new LastWriterRemovalError(this.documentPath);
-    }
-    if (serializedWriter === (await localWriterSnapshot).serialized) {
-      throw new Error(
-        `Cannot remove the local writer from "${this.documentPath}". ` +
-          'Another authorized writer must perform that role transition.',
-      );
-    }
-    if (
-      (await retryACLConflict(() =>
-        this._readers.check(stableWriter),
-      )) !== true
-    ) {
-      throw new Error(
-        `Cannot remove writer from "${this.documentPath}": the target must ` +
-          'remain explicitly authorized as a reader. Add or repair its ' +
-          'reader membership before downgrading it.',
-      );
-    }
-
-    // Keep live authorization unchanged until the ACL delta is published.
-    const prepared = await this._prepareWriterRemove(stableWriter);
-    await this._publishPreparedWriterChange(prepared, 'removeWriter');
+    return removeDocumentWriterUnlocked(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      stableWriter,
+      serializedWriter,
+      requireRemainingWriter,
+      localWriterSnapshot,
+    );
   }
 
   private async _hasOtherWriter(serializedWriter: string): Promise<boolean> {
-    const writers = await retryACLConflict(() => this._writers.users());
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'Writer removal',
+    return hasOtherDocumentWriter(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      serializedWriter,
     );
-    for (const candidate of writers) {
-      const identity = await serializePublicKey(candidate);
-      assertCanonicalACLIdentity(identity);
-      if (identity !== serializedWriter) return true;
-    }
-    return false;
   }
 
-  /**
-   * Returns a list of all public keys with read access.
-   *
-   * Deduplicates users that appear in both reader and writer ACLs,
-   * which can occur due to concurrent edits or manual addition to both lists.
-   *
-   * @return List of public keys with read access.
-   */
   public async getReaders(): Promise<PublicKey[]> {
-    if (this._coordinated) return this._coordinated.publicKeys(false);
-    this._assertNoIncompleteBootstrapLoad();
-    const [readers, writers] = await Promise.all([
-      retryACLConflict(() => this._readers.users()),
-      retryACLConflict(() => this._writers.users()),
-    ]);
-    if (writers.length === 0) {
-      this._assertNoIncompleteBootstrapLoad();
-      return [...readers];
-    }
-    if (readers.length === 0) {
-      this._assertNoIncompleteBootstrapLoad();
-      return [...writers];
-    }
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'Reader listing',
+    return getDocumentReaders(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
     );
-    const readerIdentities = new Set<string>();
-    // Keep identity-codec work bounded to one in-flight call. Custom auth
-    // providers are not required to support unbounded parallel invocation.
-    for (const reader of readers) {
-      const identity = await serializePublicKey(reader);
-      assertCanonicalACLIdentity(identity);
-      readerIdentities.add(identity);
-    }
-    const filteredWriters: PublicKey[] = [];
-    for (const writer of writers) {
-      const identity = await serializePublicKey(writer);
-      assertCanonicalACLIdentity(identity);
-      if (!readerIdentities.has(identity)) filteredWriters.push(writer);
-    }
-    this._assertNoIncompleteBootstrapLoad();
-    return [...readers, ...filteredWriters];
   }
 
-  /**
-   * Resend the BeeKEM Welcome to an identity that is already an explicit
-   * reader. Users are identified by their public keys.
-   *
-   * `addReader` cannot onboard a new identity. A recipient that has only a KEM
-   * key pair cannot authenticate a broadcast Welcome or decrypt the reader ACL
-   * row that would admit it, so it could never open the document, while its
-   * row would occupy the single collaborator slot. Any identity that is not
-   * already a reader is therefore rejected before ACL or BeeKEM state changes.
-   * Share a document with another identity through `createInvitation()` and
-   * the recipient's `Peerborne.acceptInvitation()`.
-   *
-   * For an existing reader, this re-sends the cached recipient-bound Welcome
-   * with the keychain changes appropriate for the document's
-   * `historyVisibility` setting and the current epoch ID. The Welcome is
-   * delivered via the `beekemWelcomeV2` protocol to every currently-connected
-   * peer; the receiving document ignores Welcomes addressed to a different
-   * reader.
-   *
-   * CONFIDENTIALITY: the Welcome's keychain delta is sealed with ECIES
-   * (P-256 ECDH + AES-256-GCM) under `readerKemPublicKey`, so only the
-   * intended recipient can decrypt it. The recipient binding
-   * (`welcomeRecipient`) is the **authorization** gate; the sealed
-   * payload is the **confidentiality** gate. See `_sendBeeKEMWelcome`
-   * for the full construction.
-   *
-   * @param reader An existing reader's identity (signing) public key.
-   * @param readerKemPublicKey Raw SEC1-uncompressed P-256 ECDH public key
-   *   (65 bytes) bound to that reader when it joined. The reader must hold
-   *   the matching private key (see `setKemKeyPair`). The Welcome is sealed
-   *   to this key; the library never broadcasts an un-sealed Welcome.
-   * @returns The BeeKEM Welcome used for this reader.
-   * @throws If `reader` is not already an explicit reader.
-   */
   public async addReader(
     reader: PublicKey,
     readerKemPublicKey: Uint8Array,
   ): Promise<BeeKEMWelcomeV2> {
-    this._assertNoIncompleteBootstrapLoad();
-    const stableReaderKemPublicKey =
-      snapshotReaderKemPublicKey(readerKemPublicKey);
-    const snapshot = this._startMembershipPublicKeySnapshot(
+    return addDocumentReader(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
       reader,
-      'BeeKEM reader onboarding',
+      readerKemPublicKey,
     );
-    return this._runStateMutation(async () => {
-      const {
-        publicKey: stableReader,
-        serialized: serializedReader,
-      } = await snapshot;
-      return this._addReaderUnlocked(
-        stableReader,
-        serializedReader,
-        stableReaderKemPublicKey,
-      );
-    });
   }
 
   private async _addReaderUnlocked(
@@ -14754,231 +13171,19 @@ export class PeerborneDocument<
     broadcastWelcome = true,
     beginMutation?: () => void,
   ): Promise<BeeKEMWelcomeV2> {
-    await this._ensureCurrentUserCanWrite();
-
-    if (
-      broadcastWelcome &&
-      (await retryACLConflict(() => this._readers.check(stableReader))) !== true
-    ) {
-      throw new Error(
-        `[${this.documentPath}] addReader cannot onboard a new identity: ` +
-          'the recipient could neither authenticate the Welcome nor decrypt ' +
-          'the reader ACL that admits it, so it could never open the ' +
-          'document. Share it with createInvitation() and have the recipient ' +
-          'call acceptInvitation(). addReader only resends the Welcome to an ' +
-          'existing reader.',
-      );
-    }
-
-    if (this._beekemInitialized !== (this._beekem !== null)) {
-      throw new Error(
-        `[${this.documentPath}] addReader: BeeKEM initialization state is ` +
-          'internally inconsistent; discard this document instance.',
-      );
-    }
-
-    // Validate prerequisites BEFORE mutating any ACL state. The founder
-    // (writer who created the document) MUST have called `setKemKeyPair`
-    // before they can seed the BeeKEM tree. The leaf key pair must be a
-    // real ECDH key pair the founder controls so future joiners that
-    // decrypt path-key encryptions against this node land on consistent
-    // key material. A founder that calls `addReader` before
-    // `setKemKeyPair` is misconfigured -- surface the error before any
-    // ACL change is committed, so a half-applied state (ACL row added
-    // but no BeeKEM seeding / Welcome sent) is impossible.
-    if (!this._beekemInitialized && !this._kemKeyPair) {
-      throw new Error(
-        `[${this.documentPath}] addReader: cannot seed the BeeKEM ratchet ` +
-          `tree because the local user has not installed a KEM key pair ` +
-          `via setKemKeyPair. Call setKemKeyPair with a P-256 ECDH key ` +
-          `pair before adding readers.`,
-      );
-    }
-
-    // Snapshot and validate the complete P-256 point before committing an ACL
-    // row. Length alone is insufficient: WebCrypto also rejects off-curve
-    // points, and discovering that after `_makeChange` would permanently
-    // occupy the founder-plus-one slot without a usable BeeKEM leaf.
-    const validatedReaderKemPublicKey = new Uint8Array(readerKemPublicKey);
-    if (
-      validatedReaderKemPublicKey.byteLength !== ECIES_P256_PUBLIC_KEY_LENGTH
-    ) {
-      throw new Error(
-        `[${this.documentPath}] addReader: readerKemPublicKey must be ` +
-          `${ECIES_P256_PUBLIC_KEY_LENGTH} bytes (SEC1-uncompressed P-256), ` +
-          `got ${validatedReaderKemPublicKey.byteLength}`,
-      );
-    }
-    await importEciesPublicKey(validatedReaderKemPublicKey);
-
-    // Founder-vs-joined-writer gate. The BeeKEM tree is rooted in
-    // exactly one of two ways (see the long comment on `_beekem`):
-    //   - **Founder**: a writer who CREATED the document. `open()` records
-    //     that provenance explicitly in `_createdLocally` before onboarding
-    //     prepares a tree seeded with their local KEM key pair at leaf 0.
-    //   - **Joined writer**: a writer who was added to an existing
-    //     document by another writer. They MUST receive a BeeKEM
-    //     Welcome (which bootstraps their tree via `processWelcome`)
-    //     before they can manipulate the tree.
-    //
-    // Without this gate, a joined writer whose `_beekemInitialized` is still
-    // false (no Welcome received yet) could prepare and install a divergent
-    // founder tree from non-empty document state. Their later PathUpdates and
-    // Welcomes would come from a tree shape that no other peer shares.
-    //
-    // Change count cannot identify founders: normal `open()` has already
-    // replicated the founder-writer ACL before the first addReader call.
-    // Use the explicit creation provenance instead.
-    if (!this._beekemInitialized && !this._createdLocally) {
-      throw new Error(
-        `[${this.documentPath}] addReader: cannot register a reader -- ` +
-          `this writer has document state but no BeeKEM tree bootstrapped ` +
-          `from a Welcome. A joined writer must complete the signed ` +
-          `invitation bootstrap before they can add or remove readers ` +
-          `cryptographically. Initializing a fresh founder tree here would ` +
-          `silently diverge from every other peer's tree state.`,
-      );
-    }
-
-    // Idempotent on the ACL side: an exact retry for an existing reader still
-    // prepares and emits the recipient-bound Welcome.
-    const alreadyReader =
-      (await retryACLConflict(() => this._readers.check(stableReader))) === true;
-    if (
-      !alreadyReader &&
-      (await retryACLConflict(() => this._readers.users())).length > 0
-    ) {
-      throw new Error(
-        `[${this.documentPath}] addReader: the initial release supports ` +
-          `one active collaborator per document (founder plus one reader). ` +
-          `Adding another reader would require an add-side BeeKEM PathUpdateV2 ` +
-          `that is not implemented yet.`,
-      );
-    }
-    if (!alreadyReader && (this._invitationBeeKEMMemberCount() ?? 0) > 1) {
-      throw new Error(
-        `[${this.documentPath}] addReader: a replacement reader can join only ` +
-          'after the founder has revoked every remote BeeKEM leaf.',
-      );
-    }
-    if (!alreadyReader) {
-      await this._assertKemPublicKeyAvailableForNewLeaf(
-        validatedReaderKemPublicKey,
-      );
-    }
-
-    // Freeze the visibility-filtered keychain payload before changing the ACL
-    // or BeeKEM tree. Some providers cannot safely project an isolated current
-    // key once the keychain has more than one epoch; discovering that only
-    // while sending the Welcome would leave an authorized reader without key
-    // material. Invitation bootstrap performs its own complete capacity
-    // preflight and supplies the Welcome in its signed response.
-    let preparedWelcomeKeychain: Uint8Array | undefined;
-    if (broadcastWelcome) {
-      const keychainChanges = await this._keychainChangesForWelcome();
-      const serializedKeychain =
-        this._changesSerializer.serializeChanges(keychainChanges);
-      assertSharedProtocolRequestSize(
-        serializedKeychain.byteLength,
-        'BeeKEM Welcome keychain preflight',
-      );
-      preparedWelcomeKeychain = new Uint8Array(serializedKeychain);
-      const envelopeWithoutBeeKEM = welcomeKeychainEnvelopeBytes(
-        preparedWelcomeKeychain.byteLength,
-      );
-      assertProjectedInitialInvitationWelcomeCapacity(
-        envelopeWithoutBeeKEM,
-        this.documentPath,
-      );
-    }
-    // Prepare the BeeKEM registration on a detached tree before staging the
-    // ACL change. A crypto/import/tree failure therefore cannot leave live
-    // authorization ahead of the key-distribution state needed to revoke the
-    // reader later.
-    const preparedRegistration = await this._prepareBeeKEMReaderRegistration(
+    return addDocumentReaderUnlocked(
+      this as unknown as DocumentMembershipHost<
+        ChangesType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey
+      >,
+      stableReader,
       serializedReader,
-      validatedReaderKemPublicKey,
+      readerKemPublicKey,
+      broadcastWelcome,
+      beginMutation,
     );
-
-    // Record the new reader in the BeeKEM ratchet tree so:
-    //   a) a future `removeReader` call can cryptographically revoke
-    //      them (their leaf is blanked and the path re-keyed), and
-    //   b) the inviter can ship the resulting BeeKEM `Welcome` (the
-    //      path keys encrypted under the joiner's leaf public key)
-    //      inside the sealed Welcome payload so the joiner can
-    //      bootstrap their local BeeKEM state and apply subsequent
-    //      PathUpdates.
-    //
-    // The leaf is seeded with `readerKemPublicKey` -- the reader's own
-    // KEM public key, also used as the ECIES recipient for the sealed
-    // payload. The reader holds the matching private key, so they can
-    // decrypt the path-key chain in the Welcome (see
-    // `BeeKEM.processWelcome`).
-    //
-    // The ACL provider and BeeKEM tree now share one synchronous local commit
-    // boundary. Obtain the ACL claim before publication, install the already
-    // prepared BeeKEM snapshot first, and grant authorization last. All work
-    // after publication resolves is limited to claimed finalization and
-    // prebuilt reference swaps.
-    if (!alreadyReader) {
-      const preparedReader = await this._prepareReaderAdd(stableReader);
-      const readerClaim = this._claimPreparedCommit(
-        preparedReader.claimCommit,
-        'Reader ACL commit claim',
-      );
-      beginMutation?.();
-      await this._publishPreparedReaderChange(
-        preparedReader,
-        'add reader',
-        () => {
-          preparedRegistration.install?.();
-          finalizePreparedCommitClaim(
-            readerClaim,
-            'Reader ACL commit claim',
-          );
-        },
-      );
-    } else if (preparedRegistration.install) {
-      // Exact retries can repair a missing local cache/tree installation for
-      // an ACL member. No provider claim is needed because authorization is
-      // already live and this branch only swaps document-owned staged state.
-      beginMutation?.();
-      preparedRegistration.install();
-    }
-    const beekemWelcomeForJoiner = preparedRegistration.welcome;
-
-    // The signed invitation acceptance carries this same recipient-bound
-    // Welcome directly. Skip fan-out in that path: awaiting every
-    // connected peer would let an unrelated non-draining stream stall the
-    // membership lock and the invitation response.
-    if (!broadcastWelcome) {
-      return beekemWelcomeForJoiner;
-    }
-
-    if (!preparedWelcomeKeychain) {
-      throw new Error('BeeKEM Welcome preflight was not completed');
-    }
-
-    // Send a BeeKEM Welcome with the visibility-filtered epoch keys + BeeKEM
-    // bootstrap so the new reader can decrypt eligible epochs and apply future
-    // PathUpdates. This does not redact retained operations within an epoch.
-    // Failures are logged but do not abort because the ACL change has already
-    // been broadcast. Recovery requires another recipient-bound Welcome or an
-    // explicit key-recovery path; ordinary load responses use the current key.
-    try {
-      await this._sendBeeKEMWelcome(
-        stableReader,
-        validatedReaderKemPublicKey,
-        beekemWelcomeForJoiner,
-        preparedWelcomeKeychain,
-      );
-    } catch (err) {
-      console.warn(
-        `Failed to send BeeKEM Welcome for ${this.documentPath}:`,
-        err,
-      );
-    }
-    return beekemWelcomeForJoiner;
   }
 
   /**
@@ -14988,28 +13193,22 @@ export class PeerborneDocument<
    *
    * @internal
    */
+  /** @internal */
   public invitationCheckpointMark(): string {
-    return JSON.stringify([this._currentFrontier().sort(), this._hashes.size]);
+    return documentInvitationCheckpointMark(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+    );
   }
 
-  /**
-   * Grant an invitation recipient access and construct the encrypted material
-   * returned by the invitation join protocol. The caller is responsible for
-   * signing the outer acceptance and enforcing single-use offer semantics.
-   * Membership work is not transactional: an error after mutation begins can
-   * leave partial or complete recipient membership without a returned bundle.
-   * Only an exact, same-process retry is eligible to complete and attest that
-   * state. It publishes only the membership deltas that are still missing;
-   * committed ACL nodes reach the recipient through the signed bootstrap tree.
-   * `assertCanMutate` guards the first membership mutation. `assertCanContinue`
-   * guards the remaining checkpoints and defaults to `assertCanMutate`, so a
-   * retry whose membership is already committed can use a weaker guard.
-   * `retention` keeps the stored blocks the bootstrap cites without their
-   * changes from garbage collection until `untilMs`, for the join request it
-   * answers, so the recipient can still fetch them after a later prune.
-   *
-   * @internal
-   */
+  /** @internal */
   public async buildInvitationBootstrap(
     reader: PublicKey,
     readerKemPublicKey: Uint8Array,
@@ -15018,56 +13217,40 @@ export class PeerborneDocument<
     assertCanContinue: (() => void) | undefined = assertCanMutate,
     retention?: InvitationBootstrapBlockRetention,
   ): Promise<InvitationBootstrapBundle> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    this._assertNoIncompleteBootstrapLoad();
-    const stableReaderKemPublicKey =
-      snapshotReaderKemPublicKey(readerKemPublicKey);
-    const snapshot = this._startMembershipPublicKeySnapshot(
+    return buildDocumentInvitationBootstrap(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
       reader,
-      'Public invitations',
+      readerKemPublicKey,
+      role,
+      assertCanMutate,
+      assertCanContinue,
+      retention,
     );
-    return this._runStateMutation(async () => {
-      const {
-        publicKey: stableReader,
-        serialized: serializedReader,
-      } = await snapshot;
-      return this._buildInvitationBootstrapUnlocked(
-        stableReader,
-        serializedReader,
-        stableReaderKemPublicKey,
-        role,
-        assertCanMutate,
-        assertCanContinue,
-        retention,
-      );
-    });
   }
 
   private async _initialInvitationMembershipState(
     recipient: PublicKey,
   ): Promise<InitialInvitationMembershipState> {
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'Public invitations',
+    return initialDocumentInvitationMembershipState(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      recipient,
     );
-    const [founder, serializedRecipient, readers, writers] = await Promise.all([
-      serializePublicKey(this._userPublicKey),
-      serializePublicKey(recipient),
-      retryACLConflict(() => this._readers.users()),
-      retryACLConflict(() => this._writers.users()),
-    ]);
-    const [serializedReaders, serializedWriters] = await Promise.all([
-      Promise.all(readers.map((readerKey) => serializePublicKey(readerKey))),
-      Promise.all(writers.map((writerKey) => serializePublicKey(writerKey))),
-    ]);
-    return {
-      createdLocally: this._createdLocally,
-      founder,
-      recipient: serializedRecipient,
-      readers: serializedReaders,
-      writers: serializedWriters,
-    };
   }
 
   private async _buildInvitationBootstrapUnlocked(
@@ -15079,253 +13262,41 @@ export class PeerborneDocument<
     assertCanContinue?: () => void,
     retention?: InvitationBootstrapBlockRetention,
   ): Promise<InvitationBootstrapBundle> {
-    assertCanContinue?.();
-    assertInitialInvitationHistoryVisibility(this._historyVisibility);
-    if (role !== 'reader' && role !== 'editor') {
-      throw new Error(`Unsupported invitation role: ${String(role)}`);
-    }
-
-    // The recipient obtains every change from this replica, the only peer it
-    // reaches before acceptance, and cannot converge without all of them.
-    const unservable = await this._coverUnservableChangesUnlocked(true);
-    if (unservable > 0) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} cannot be served: this replica ` +
-          `cannot convey ${unservable} of its changes, and no snapshot could cover them`,
-      );
-    }
-    assertCanContinue?.();
-
-    const capacityPlan = await this._prepareInvitationBootstrapCapacity(reader);
-
-    const beginMutation = createInvitationMutationAdmission(assertCanMutate);
-
-    const kemPublicKey = new Uint8Array(readerKemPublicKey);
-    const beekemWelcome = await prepareInitialInvitationMembership({
+    return buildDocumentInvitationBootstrapUnlocked(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      reader,
+      serializedReader,
+      readerKemPublicKey,
       role,
-      getState: () => this._initialInvitationMembershipState(reader),
-      // The public wrappers use this same queue, so internal composition must
-      // call the unlocked helpers to avoid a reentrant wait on our own slot.
-      addReader: async () => {
-        // Recheck after asynchronous capacity and topology preflight. The
-        // one-shot guard passed below checks again immediately before the
-        // first ACL or BeeKEM state writer, then admits the rest of that commit.
-        assertCanContinue?.();
-        return this._addReaderUnlocked(
-          reader,
-          serializedReader,
-          kemPublicKey,
-          false,
-          beginMutation,
-        );
-      },
-      addWriter: () =>
-        this._addWriterUnlocked(reader, serializedReader, beginMutation),
-    });
-
-    const [welcomeEpochId, documentKey] = await this._keychain.current();
-    const keychainChanges = capacityPlan.keychainChanges;
-    const sealedPayload = encodeWelcomeSealedPayloadV2({
-      keychainChanges:
-        this._changesSerializer.serializeChanges(keychainChanges),
-      beekemWelcome,
-    });
-    const sealedWelcome = await eciesSeal(
-      sealedPayload,
-      await importEciesPublicKey(kemPublicKey),
+      assertCanMutate,
+      assertCanContinue,
+      retention,
     );
-    if (
-      sealedWelcome.byteLength - capacityPlan.welcomeWithoutBeeKEMBytes >
-      INITIAL_INVITATION_MAX_SEALED_WELCOME_GROWTH_BYTES
-    ) {
-      throw new Error(
-        `Invitation Welcome for ${this.documentPath} exceeded the declared attested-profile growth bound`,
-      );
-    }
-    assertInvitationOpaquePayloadCapacity(
-      sealedWelcome,
-      'Welcome',
-      this.documentPath,
-    );
-
-    const bootstrapMessage = this._createSyncMessage('invitation-bootstrap-v1');
-    bootstrapMessage.keychainChanges = keychainChanges;
-    if (capacityPlan.snapshot) {
-      bootstrapMessage.snapshot = capacityPlan.snapshot;
-    }
-    bootstrapMessage.tips = computeServedFrontier(
-      bootstrapMessage.changeId,
-      bootstrapMessage.changes,
-      capacityPlan.snapshot?.lastChangeNodeCID,
-    );
-    bootstrapMessage.signature =
-      await this._signAsWriterUnconditional(bootstrapMessage);
-    if (
-      Base64.toUint8Array(bootstrapMessage.signature).byteLength >
-      INITIAL_INVITATION_MAX_SIGNATURE_BYTES
-    ) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} exceeded the declared signature bound`,
-      );
-    }
-    const bootstrapPlaintext =
-      this._syncMessageSerializer.serializeSyncMessage(bootstrapMessage);
-    if (
-      bootstrapPlaintext.byteLength -
-        capacityPlan.serializedBootstrapBaselineBytes >
-      INITIAL_INVITATION_MAX_MEMBERSHIP_GROWTH_BYTES
-    ) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} exceeded the declared attested-profile membership-growth bound`,
-      );
-    }
-    const encrypted = await this._authProvider.encrypt(
-      bootstrapPlaintext,
-      documentKey,
-      this._payloadAAD(welcomeEpochId, 'invitation-bootstrap'),
-    );
-    if (!encrypted.nonce) {
-      throw new Error(
-        `Cannot build invitation bootstrap for ${this.documentPath}: ` +
-          'encryption returned no nonce',
-      );
-    }
-
-    const encryptedBootstrap = concatBytes([
-      welcomeEpochId,
-      encrypted.nonce,
-      encrypted.data,
-    ]);
-    if (
-      encryptedBootstrap.byteLength - bootstrapPlaintext.byteLength >
-      INITIAL_INVITATION_MAX_ENCRYPTED_BOOTSTRAP_OVERHEAD_BYTES
-    ) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} exceeded the declared encryption bound`,
-      );
-    }
-    assertInvitationOpaquePayloadCapacity(
-      encryptedBootstrap,
-      'bootstrap',
-      this.documentPath,
-    );
-    if (retention !== undefined) {
-      (this._invitationBootstrapRetention ??=
-        new InvitationBootstrapRetention()).retain(
-        retention.request,
-        bootstrapMessage.changes === undefined
-          ? []
-          : citedWithoutChanges(
-              bootstrapMessage.changeId,
-              bootstrapMessage.changes,
-            ).filter((cid) => this._ownBlocks.has(cid)),
-        retention.untilMs,
-        this._readerRevocationCount,
-      );
-    }
-
-    return {
-      welcomeEpochId: new Uint8Array(welcomeEpochId),
-      sealedWelcome,
-      encryptedBootstrap,
-    };
   }
 
-  /** Freeze and size the complete bootstrap before changing ACL/BeeKEM state. */
   private async _prepareInvitationBootstrapCapacity(
     reader: PublicKey,
-  ): Promise<
-    InvitationBootstrapCapacityPlan<ChangesType>
-  > {
-    this._assertInitialInvitationCapacityProfile();
-
-    // Detach provider-owned and caller-supplied aliases synchronously before
-    // the first await. The queue excludes Peerborne API writers; these round
-    // trips also keep a previously supplied sync tree or returned snapshot
-    // reference from changing the bytes underneath the capacity projection.
-    const frozenCurrentMessage =
-      this._syncMessageSerializer.deserializeSyncMessage(
-        this._syncMessageSerializer.serializeSyncMessage(
-          this._createSyncMessage('ordinary-sync-v1'),
-        ),
-      );
-    this._lastSyncMessage = frozenCurrentMessage;
-    const snapshot = this._latestSnapshot
-      ? {
-          ...this._latestSnapshot,
-          state: this._changesSerializer.deserializeChanges(
-            this._changesSerializer.serializeChanges(
-              this._latestSnapshot.state,
-            ),
-          ),
-          signature: new Uint8Array(this._latestSnapshot.signature),
-        }
-      : undefined;
-    const frozenTips = computeServedFrontier(
-      frozenCurrentMessage.changeId,
-      frozenCurrentMessage.changes,
-      snapshot?.lastChangeNodeCID,
+  ): Promise<InvitationBootstrapCapacityPlan<ChangesType>> {
+    return prepareDocumentInvitationBootstrapCapacity(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      reader,
     );
-
-    const readerAlreadyPresent =
-      (await retryACLConflict(() => this._readers.check(reader))) === true;
-    let hasRetryLeaf = false;
-    let hasRetryWelcome = false;
-    if (this._beekem?.memberCount === 2 && readerAlreadyPresent) {
-      const serializePublicKey = requireSerializePublicKey(
-        this._authProvider,
-        'Invitation BeeKEM retry validation',
-      );
-      const serializedReader = await serializePublicKey(reader);
-      const leafIndex = this._readerLeafIndices.get(serializedReader);
-      hasRetryLeaf = leafIndex !== undefined;
-      hasRetryWelcome =
-        leafIndex !== undefined && this._beekemWelcomeByLeaf.has(leafIndex);
-    }
-    assertInitialInvitationBeeKEMCapacity(
-      this._invitationBeeKEMMemberCount(),
-      readerAlreadyPresent,
-      this.documentPath,
-      hasRetryLeaf,
-      hasRetryWelcome,
-    );
-    assertInitialInvitationHistoryVisibility(this._historyVisibility);
-
-    const [rawKeychainChanges, rawFullKeychainChanges] = await Promise.all([
-      this._keychainChangesForWelcome(),
-      this._keychain.history(),
-    ]);
-    const keychainChanges = this._changesSerializer.deserializeChanges(
-      this._changesSerializer.serializeChanges(rawKeychainChanges),
-    );
-    const fullKeychainChanges = this._changesSerializer.deserializeChanges(
-      this._changesSerializer.serializeChanges(rawFullKeychainChanges),
-    );
-    const projection = projectInitialInvitationBootstrapCapacity({
-      currentMessage: frozenCurrentMessage,
-      keychainChanges: fullKeychainChanges,
-      snapshot,
-      tips: frozenTips,
-      serializer: this._syncMessageSerializer,
-    });
-    assertProjectedInitialInvitationBootstrapCapacity(
-      projection,
-      this.documentPath,
-    );
-
-    const welcomeWithoutBeeKEM = welcomeKeychainEnvelopeBytes(
-      this._changesSerializer.serializeChanges(keychainChanges).byteLength,
-    );
-    assertProjectedInitialInvitationWelcomeCapacity(
-      welcomeWithoutBeeKEM,
-      this.documentPath,
-    );
-    return {
-      keychainChanges,
-      snapshot,
-      serializedBootstrapBaselineBytes: projection.serializedBaselineBytes,
-      welcomeWithoutBeeKEMBytes: welcomeWithoutBeeKEM,
-    };
   }
 
   private async _assertAcceptedInvitationMembership(
@@ -15333,55 +13304,34 @@ export class PeerborneDocument<
     role: 'reader' | 'editor',
     signal?: AbortSignal,
   ): Promise<void> {
-    throwIfLoadAborted(signal);
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'Public invitations',
-    );
-    const [issuer, recipient, readers, writers] = await awaitLoadWork(
-      Promise.all([
-        serializePublicKey(issuerPublicKey),
-        serializePublicKey(this._userPublicKey),
-        retryLoadACLConflict(() => this._readers.users(), signal),
-        retryLoadACLConflict(() => this._writers.users(), signal),
-      ]),
-      signal,
-    );
-    const [serializedReaders, serializedWriters] = await awaitLoadWork(
-      Promise.all([
-        Promise.all(readers.map((readerKey) => serializePublicKey(readerKey))),
-        Promise.all(writers.map((writerKey) => serializePublicKey(writerKey))),
-      ]),
-      signal,
-    );
-    throwIfLoadAborted(signal);
-    assertAcceptedInvitationMembershipTopology(
-      {
-        issuer,
-        recipient,
-        readers: serializedReaders,
-        writers: serializedWriters,
-      },
+    return assertAcceptedDocumentInvitationMembership(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      issuerPublicKey,
       role,
+      signal,
     );
   }
 
-  /**
-   * Refuse to open an invitation whose bootstrap and catch-up together left
-   * delivered changes waiting for history, which only a snapshot this
-   * replica rejected or a founder withheld would convey. The bootstrap alone
-   * may wait on history its catch-up delivers, so this runs after both.
-   */
   private _assertInvitationStateComplete(): void {
-    const waiting = new Set([
-      ...(this._waiting?.entries.keys() ?? []),
-      ...(this._missingChanges ?? []),
-    ]).size;
-    if (
-      waiting > 0 ||
-      this._crdtProvider.hasPendingChanges?.(this._document) === true
-    )
-      throw new InvitationStateIncompleteError(this.documentPath, waiting);
+    assertDocumentInvitationStateComplete(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+    );
   }
 
   private async _activateAcceptedInvitationBootstrap(
@@ -15390,639 +13340,62 @@ export class PeerborneDocument<
     role: 'reader' | 'editor',
     bootstrapContinuation: InvitationBootstrapContinuation,
   ): Promise<void> {
-    try {
-      const existing = await this._open(bootstrapContinuation);
-      if (!existing) {
-        throw new Error('Invitation bootstrap attempted to create a new document');
-      }
-      if (
-        !(await this._loadInvitationCatchUp(
-          founderAddress,
-          issuerPublicKey,
-          role,
-          bootstrapContinuation,
-        ))
-      ) {
-        throw new Error('Invitation bootstrap catch-up load failed');
-      }
-      this._assertInvitationStateComplete();
-      // The catch-up stream deadline has ended. Bound the remaining ACL and
-      // finalization awaits separately so a hung provider cannot retain the
-      // invitation transaction's `_mutationQueue` slot indefinitely.
-      const finalization = new AbortController();
-      const finalizationTimer = setTimeout(
-        () =>
-          finalization.abort(
-            new Error('Invitation bootstrap finalization deadline exceeded'),
-          ),
-        INVITATION_STREAM_TIMEOUT_MS,
-      );
-      try {
-        await this._assertAcceptedInvitationMembership(
-          issuerPublicKey,
-          role,
-          finalization.signal,
-        );
-        if (
-          !this._isActiveInvitationBootstrapContinuation(bootstrapContinuation)
-        ) {
-          throw new Error(
-            'Invitation bootstrap continuation is no longer active',
-          );
-        }
-        // No continuation path is needed beyond this point. Retire the exact
-        // capability while state is still pending so completion can publish a
-        // healthy document to synchronous handlers and reentrant public reads.
-        // If finalization fails, the pending marker remains the durable gate.
-        this._activeInvitationBootstrapContinuation = undefined;
-        await this._completeBootstrapStateApplicationUnlocked(
-          undefined,
-          finalization.signal,
-        );
-      } finally {
-        clearTimeout(finalizationTimer);
-      }
-    } catch (error) {
-      this._invitationBootstrapReady = false;
-      // The invitation remains pending throughout open and catch-up. Cleanup
-      // never publishes a transient complete state, so synchronous getters,
-      // observers, and queued public mutations remain fail-closed.
-      if (this._bootstrapLoadApplicationState !== 'pending') {
-        this._markBootstrapStateApplicationPending();
-      }
-      await this._cleanupFailedOpen(true);
-      throw error;
-    }
+    return activateAcceptedDocumentInvitationBootstrap(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      founderAddress,
+      issuerPublicKey,
+      role,
+      bootstrapContinuation,
+    );
   }
 
-  /**
-   * Apply a recipient-bound invitation bootstrap and activate the document
-   * without invoking normal first-load/new-document detection.
-   *
-   * The outer invitation acceptance must be verified against
-   * `issuerPublicKey` before this method is called. This method independently
-   * verifies the enclosed bootstrap signature against that exact key. It may
-   * only run on the reserved candidate created by `Peerborne.acceptInvitation`;
-   * failures discard that unexposed instance rather than returning partial
-   * provider state to application code.
-   *
-   * @internal
-   */
+  /** @internal */
   public async acceptInvitationBootstrap(
     bundle: InvitationBootstrapBundle,
     issuerPublicKey: PublicKey,
     role: 'reader' | 'editor',
     founderAddress: string,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    if (this._bootstrapLoadApplicationState !== 'pristine') {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} requires a pristine document instance`,
-      );
-    }
-    if (!this.swarm.isPendingInvitationDocument(this.documentPath, this)) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} requires Peerborne's reserved candidate`,
-      );
-    }
-    if (role !== 'reader' && role !== 'editor') {
-      throw new Error(`Unsupported invitation role: ${String(role)}`);
-    }
-    if (this._hashes.size > 0 || this._subscribed) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} requires a fresh document instance`,
-      );
-    }
-    const kemKeyPair = this._kemKeyPair;
-    if (!kemKeyPair || !this._kemPublicKeyRaw) {
-      throw new Error(
-        `Invitation bootstrap for ${this.documentPath} requires a KEM key pair ` +
-          'installed via setKemKeyPair',
-      );
-    }
-    const invitationKemPublicKeyRaw = new Uint8Array(this._kemPublicKeyRaw);
-    const keyIDLength = this._keychainProvider.keyIDLength;
-    const nonceLength = this._authProvider.nonceBytes;
-    if (
-      !Number.isSafeInteger(keyIDLength) ||
-      keyIDLength <= 0 ||
-      !Number.isSafeInteger(nonceLength) ||
-      nonceLength <= 0 ||
-      !Number.isSafeInteger(keyIDLength + nonceLength + 1) ||
-      keyIDLength + nonceLength + 1 > MAX_INVITATION_MESSAGE_BYTES
-    ) {
-      throw new Error(
-        'Invitation bootstrap has invalid provider framing widths',
-      );
-    }
-    const invitationKeychain = this._keychainProvider.initialize();
-    if (invitationKeychain === this._keychain) {
-      throw new Error(
-        'Invitation bootstrap requires an isolated keychain instance',
-      );
-    }
-    const prepareMerge = invitationKeychain.prepareMerge;
-    if (typeof prepareMerge !== 'function') {
-      throw new Error(
-        'Invitation bootstrap requires transactional keychain merge support',
-      );
-    }
-
-    let invitationBundle: Readonly<InvitationBootstrapBundle>;
-    try {
-      invitationBundle = snapshotInvitationBootstrapBundle(
-        bundle,
-        keyIDLength,
-        nonceLength,
-      );
-    } catch {
-      throw new Error('Invitation bootstrap bundle is malformed');
-    }
-    const invitationEpoch = new Uint8Array(invitationBundle.welcomeEpochId);
-
-    let welcomeEnvelope;
-    try {
-      welcomeEnvelope = decodeWelcomeSealedPayloadV2(
-        await eciesOpen(
-          invitationBundle.sealedWelcome,
-          kemKeyPair.privateKey,
-        ),
-      );
-    } catch {
-      throw new Error('Invitation sealed Welcome could not be opened');
-    }
-    if (!welcomeEnvelope.beekemWelcome) {
-      throw new Error('Invitation sealed Welcome is missing BeeKEM bootstrap state');
-    }
-
-    assertInitialInvitationBeeKEMWelcomeShape(
-      welcomeEnvelope.beekemWelcome,
+    return acceptDocumentInvitationBootstrap(
+      this as unknown as DocumentInvitationBootstrapHost<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        PrivateKey,
+        PublicKey,
+        DocumentKey,
+        InvitationBootstrapContinuation
+      >,
+      bundle,
+      issuerPublicKey,
+      role,
+      founderAddress,
     );
-
-    const beekem = new BeeKEM();
-    try {
-      // The bootstrap keychain carries the document key; discard the root.
-      (
-        await beekem.processWelcome(
-          welcomeEnvelope.beekemWelcome,
-          kemKeyPair.privateKey,
-          kemKeyPair.publicKey,
-        )
-      ).fill(0);
-    } catch {
-      throw new Error('Invitation BeeKEM bootstrap could not be processed');
-    }
-    if (beekem.memberCount !== 2 || beekem.myLeafIndex !== 2) {
-      throw new Error(
-        'Invitation BeeKEM bootstrap did not produce the founder-plus-one recipient state',
-      );
-    }
-
-    const keychainChanges = this._changesSerializer.deserializeChanges(
-      welcomeEnvelope.keychainChanges,
-    );
-    // This method is reachable only on Peerborne's reserved, unexposed
-    // invitation candidate. Provider CRDTs and ACLs may mutate in place, so
-    // failure atomicity comes from discarding that whole candidate rather than
-    // pretending its internal references can be rolled back. Keep compaction
-    // disabled until issuer-pinned catch-up and the final topology check have
-    // completed; a rejected candidate must not publish or garbage-collect a
-    // snapshot before Peerborne drops it.
-    const compactionWasInProgress = this._compactionInProgress;
-    this._compactionInProgress = true;
-    try {
-      await this._runInvitationBootstrapStateApplication(
-        async (beginStateApplication, signal) => {
-          const preparedKeychain = prepareMerge.call(
-            invitationKeychain,
-            keychainChanges,
-          );
-          const stagedCurrentKeyId = preparedKeychain.currentKeyId;
-          if (
-            stagedCurrentKeyId === undefined ||
-            !equalBytes(
-              stagedCurrentKeyId,
-              invitationBundle.welcomeEpochId,
-            )
-          ) {
-            throw new Error(
-              'Invitation Welcome did not install its advertised epoch as the current key',
-            );
-          }
-          await awaitLoadWork(preparedKeychain.hydrateKeys(), signal);
-          const epochPresent = preparedKeychain.keyIds.some((keyId) =>
-            equalBytes(keyId, invitationBundle.welcomeEpochId),
-          );
-          if (
-            !epochPresent ||
-            !preparedKeychain.getKey(invitationBundle.welcomeEpochId)
-          ) {
-            throw new Error(
-              'Invitation Welcome did not install its advertised epoch as the current key',
-            );
-          }
-
-          const headerLength = keyIDLength + nonceLength;
-          if (invitationBundle.encryptedBootstrap.byteLength <= headerLength) {
-            throw new Error('Invitation encrypted bootstrap is truncated');
-          }
-          const bootstrapKeyId = invitationBundle.encryptedBootstrap.subarray(
-            0,
-            keyIDLength,
-          );
-          assertInvitationBootstrapEpochBinding(
-            invitationBundle.welcomeEpochId,
-            bootstrapKeyId,
-          );
-          const bootstrapKey = preparedKeychain.getKey(bootstrapKeyId);
-          if (!bootstrapKey) {
-            throw new Error('Invitation encrypted bootstrap uses an unknown key');
-          }
-          const nonce = invitationBundle.encryptedBootstrap.subarray(
-            keyIDLength,
-            headerLength,
-          );
-          const ciphertext =
-            invitationBundle.encryptedBootstrap.subarray(headerLength);
-          let bootstrapPlaintext: Uint8Array;
-          try {
-            bootstrapPlaintext = copyUnsharedUint8Array(
-              await awaitLoadWork(
-                this._authProvider.decrypt(
-                  ciphertext,
-                  bootstrapKey,
-                  nonce,
-                  this._payloadAAD(bootstrapKeyId, 'invitation-bootstrap'),
-                ),
-                signal,
-              ),
-              1,
-              MAX_INVITATION_MESSAGE_BYTES,
-              'Invitation bootstrap plaintext',
-            );
-          } catch {
-            throwIfLoadAborted(signal);
-            throw new Error(
-              'Invitation encrypted bootstrap could not be decrypted',
-            );
-          }
-
-          let bootstrapMessage: CRDTSyncMessage<ChangesType>;
-          try {
-            bootstrapMessage = snapshotSyncMessageForContext<ChangesType>(
-              this._syncMessageSerializer.deserializeSyncMessage(
-                bootstrapPlaintext,
-              ),
-              'invitation-bootstrap-v1',
-            );
-          } catch {
-            throw new Error(
-              'Invitation bootstrap contains malformed or cross-context fields',
-            );
-          }
-          if (bootstrapMessage.documentId !== this.documentPath) {
-            throw new Error('Invitation bootstrap document binding does not match');
-          }
-          if (
-            !Array.isArray(bootstrapMessage.tips) ||
-            bootstrapMessage.tips.some((tip) => typeof tip !== 'string')
-          ) {
-            throw new Error('Invitation bootstrap is missing required tips');
-          }
-          if (!bootstrapMessage.signature) {
-            throw new Error('Invitation bootstrap is missing its issuer signature');
-          }
-          let signatureBytes: Uint8Array;
-          try {
-            signatureBytes = this._deserializeSignature(
-              bootstrapMessage.signature,
-            );
-          } catch {
-            throw new Error('Invitation bootstrap signature is malformed');
-          }
-          const unsignedBootstrap = this._serializeUnsignedForVerification(
-            bootstrapMessage,
-            'invitation-bootstrap-v1',
-            bootstrapPlaintext.length,
-          );
-          if (unsignedBootstrap === undefined) {
-            throw new Error('Invitation bootstrap serialization is unstable');
-          }
-          if (
-            (await awaitLoadWork(
-              this._authProvider.verify(
-                new Uint8Array(unsignedBootstrap.raw),
-                issuerPublicKey,
-                new Uint8Array(signatureBytes),
-              ),
-              signal,
-            )) !== true
-          ) {
-            throw new Error(
-              'Invitation bootstrap signature does not match the offer issuer',
-            );
-          }
-          if (!unsignedBootstrap.unchanged()) {
-            throw new Error('Invitation bootstrap serialization is unstable');
-          }
-
-          if (
-            bootstrapMessage.keychainChanges === undefined ||
-            !equalBytes(
-              this._changesSerializer.serializeChanges(
-                bootstrapMessage.keychainChanges,
-              ),
-              welcomeEnvelope.keychainChanges,
-            )
-          ) {
-            throw new Error(
-              'Invitation bootstrap keychain does not match its sealed Welcome',
-            );
-          }
-          const messageToApply = snapshotSyncMessageForContext<ChangesType>(
-            bootstrapMessage,
-            'invitation-bootstrap-v1',
-          );
-          // The sealed Welcome is the authoritative keychain bootstrap and was
-          // staged above. Do not merge the duplicate message field through the
-          // live sync path, where a later failure could strand a
-          // partially-installed keychain. The field remains covered by the
-          // verified issuer signature and must equal the sealed Welcome delta.
-          delete messageToApply.keychainChanges;
-          if (messageToApply.changes) {
-            // Reject malformed/over-budget trees before activating staged key
-            // state or reserving this fresh instance.
-            this._collectACLFromTree(
-              messageToApply.changes,
-              messageToApply.changeId,
-            );
-          }
-
-          // Staged keys live in an isolated keychain until the whole
-          // bootstrap is applied. A provider commit that mutates and then
-          // throws leaves that keychain indeterminate, so reserve the instance
-          // first; the pending marker keeps it discard-only on every failure.
-          beginStateApplication();
-          preparedKeychain.commit();
-          if (
-            !(await this._syncInvitationBootstrapWithKeychain(
-              messageToApply,
-              invitationKeychain,
-              beekem,
-              {
-                signal,
-                maxBlockBytes: MAX_INVITATION_MESSAGE_BYTES,
-                maxAggregateBlockBytes: MAX_INVITATION_MESSAGE_BYTES,
-                getKey: (keyID) => preparedKeychain.getKey(keyID),
-              },
-            ))
-          ) {
-            throw new Error('Invitation bootstrap state was rejected');
-          }
-          await awaitLoadWork(
-            this._assertAcceptedInvitationMembership(
-              issuerPublicKey,
-              role,
-              signal,
-            ),
-            signal,
-          );
-          if (typeof this._authProvider.serializePublicKey === 'function') {
-            const serializedIssuer = await awaitLoadWork(
-              this._authProvider.serializePublicKey(issuerPublicKey),
-              signal,
-            );
-            throwIfLoadAborted(signal);
-            this._readerLeafIndices?.set(serializedIssuer, 0);
-          } else {
-            throwIfLoadAborted(signal);
-          }
-
-          this._invitationEpoch = invitationEpoch;
-          this._loadResponseKeysVersion = (this._loadResponseKeysVersion ?? 0) + 1;
-          this._invitationBootstrapReady = true;
-        },
-        () => {
-          const currentKemKeyPair = this._kemKeyPair;
-          const currentKemPublicKeyRaw = this._kemPublicKeyRaw;
-          if (
-            !currentKemKeyPair ||
-            currentKemKeyPair.privateKey !== kemKeyPair.privateKey ||
-            currentKemKeyPair.publicKey !== kemKeyPair.publicKey ||
-            !currentKemPublicKeyRaw ||
-            !equalBytes(
-              currentKemPublicKeyRaw,
-              invitationKemPublicKeyRaw,
-            )
-          ) {
-            throw new Error(
-              `Invitation bootstrap for ${this.documentPath} requires the KEM key pair to remain unchanged`,
-            );
-          }
-        },
-        (bootstrapContinuation) =>
-          this._activateAcceptedInvitationBootstrap(
-            founderAddress,
-            issuerPublicKey,
-            role,
-            bootstrapContinuation,
-          ),
-      );
-    } finally {
-      this._compactionInProgress = compactionWasInProgress;
-    }
   }
 
-  /**
-   * Build and send a BeeKEM Welcome message to a newly-added reader.
-   *
-   * The Welcome payload is a `CRDTSyncMessage` carrying:
-   * - `welcomeEpochId`: the current keychain key ID, which the recipient
-   *   records as their `_invitationEpoch` for later `since_invited` history
-   *   filtering.
-   * - `welcomeRecipient`: serialized public key of the intended recipient.
-   *   The inviter cannot identify which connected peer is the new reader,
-   *   so Welcomes are broadcast to every peer; the recipient binding
-   *   ensures a *well-behaved* non-target peer drops the Welcome rather
-   *   than installing the document key. The binding is covered by the
-   *   writer signature, so a non-writer cannot redirect a Welcome to a
-   *   different recipient.
-   * - `welcomeRecipientKemPublicKey`: raw SEC1 P-256 ECDH public key of
-   *   the recipient. Also covered by the writer signature -- the writer
-   *   commits to a specific encryption key for a specific identity, so
-   *   an attacker that owns one of those two values alone cannot
-   *   redirect the sealed payload.
-   * - `eciesSealed`: the inviter-side serialized keychain delta
-   *   encrypted under the recipient's ECDH key via ECIES (see
-   *   `ecies.ts`). This is the confidentiality control: a
-   *   non-recipient peer that receives the broadcast cannot decrypt
-   *   the keychain delta. The keychain plaintext is filtered per the
-   *   document's `historyVisibility` **from the recipient's
-   *   perspective** (see `_keychainChangesForWelcome()`).
-   * - `signature`: writer signature over the message so the receiver can
-   *   confirm a legitimate writer is the inviter (and ignore forgeries).
-   *   Crucially, the signature covers the **sealed** bytes, not the
-   *   plaintext, so a replayed or tampered sealed payload fails
-   *   signature verification.
-   *
-   * Confidentiality: the keychain delta is end-to-end encrypted to the
-   * recipient at the application layer. libp2p's Noise/TLS transport
-   * still protects on-wire bytes against off-path observers, but the
-   * application-layer ECIES seal is the primary confidentiality
-   * guarantee against on-path connected peers.
-   *
-   * Wire format:
-   *   [4-byte BE doc-path length] [UTF-8 doc-path] [serialized sync message]
-   */
   private async _sendBeeKEMWelcome(
     reader: PublicKey,
     readerKemPublicKey: Uint8Array,
     beekemWelcome: BeeKEMWelcomeV2,
     keychainPlaintextBytes: Uint8Array,
   ): Promise<void> {
-    // Validate the recipient KEM public key length up front so a
-    // malformed caller fails fast at the call site rather than deep
-    // inside the WebCrypto import.
-    if (readerKemPublicKey.byteLength !== ECIES_P256_PUBLIC_KEY_LENGTH) {
-      throw new Error(
-        `BeeKEM Welcome for ${this.documentPath}: readerKemPublicKey ` +
-          `must be ${ECIES_P256_PUBLIC_KEY_LENGTH} raw SEC1 bytes (P-256 ` +
-          `uncompressed), got ${readerKemPublicKey.byteLength}`,
-      );
-    }
-
-    // Defensive copy: snapshot the recipient's KEM public key bytes once
-    // at the entry point so a caller that reuses or mutates the same
-    // buffer (or shares it across async tasks) after `addReader` returns
-    // cannot corrupt the in-flight Welcome. Both the signed message
-    // field (`welcomeRecipientKemPublicKey`) and the WebCrypto import
-    // must observe the *same* byte sequence; otherwise the receiver
-    // would see a signature/payload mismatch.
-    const kemPub = new Uint8Array(readerKemPublicKey);
-
-    // Build the welcome message.
-    const welcomeMessage: CRDTSyncMessage<ChangesType> = {
-      documentId: this.documentPath,
-      signatureContext: 'beekem-welcome-v2',
-    };
-
-    // The invitation epoch is the *current* keychain key ID at the time
-    // of invitation -- the boundary between "before I joined" and "from
-    // when I joined". `_keychain.current()` throws on an empty keychain;
-    // in practice that cannot happen here because the inviter is in the
-    // group (and so has at least one key), but if it ever does we surface
-    // the error to the caller of `addReader` rather than silently sending
-    // a Welcome with no epoch ID.
-    const [currentKeyID] = await this._keychain.current();
-    welcomeMessage.welcomeEpochId = currentKeyID;
-
-    // Recipient binding: serialize the new reader's public key so
-    // recipients that aren't this reader can drop the broadcast Welcome.
-    // The signed payload covers this field, so only an authorized writer
-    // can claim a specific recipient.
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'BeeKEM Welcome onboarding',
-    );
-    welcomeMessage.welcomeRecipient = await serializePublicKey(reader);
-    welcomeMessage.welcomeRecipientKemPublicKey = kemPub;
-
-    // Visibility-filtered keychain so the new reader receives the selected
-    // epoch-key window. This does not redact retained CRDT operations. Note:
-    // this uses
-    // `_keychainChangesForWelcome()` (recipient's perspective), NOT
-    // `_keychainChangesForVisibility()` (sender's perspective) -- the
-    // latter would, in `since_invited` mode, leak the inviter's
-    // post-invite slice (or, for founders, the full history) to a
-    // reader whose invitation epoch starts at this moment.
-    const sealedPayloadBytes = encodeWelcomeSealedPayloadV2({
-      keychainChanges: keychainPlaintextBytes,
+    return sendDocumentBeeKEMWelcome(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      reader,
+      readerKemPublicKey,
       beekemWelcome,
-    });
-    assertWelcomeSealedPlaintextSize(
-      sealedPayloadBytes.byteLength,
-      'BeeKEM Welcome sealed payload',
+      keychainPlaintextBytes,
     );
-
-    // Seal the envelope to the recipient's ECDH public key. Only the
-    // recipient holding the matching ECDH private key can recover the
-    // plaintext; every other connected peer that observes the
-    // broadcast sees only opaque ciphertext + ephemeral public key +
-    // nonce + AES-GCM tag.
-    const recipientKemKey = await importEciesPublicKey(kemPub);
-    welcomeMessage.eciesSealed = await eciesSeal(
-      sealedPayloadBytes,
-      recipientKemKey,
-    );
-
-    // Sign so the receiver can verify the inviter is an authorized
-    // writer. Welcomes are ALWAYS writer-authenticated, regardless of
-    // the swarm-wide `enableSigning` toggle that gates normal
-    // sync-message signing (see SECURITY NOTE in
-    // `beekem-welcome-handler.ts`). The signature covers the sealed
-    // bytes (`eciesSealed`) and the recipient bindings
-    // (`welcomeRecipient` + `welcomeRecipientKemPublicKey`), so an
-    // attacker cannot redirect or substitute the sealed payload
-    // without invalidating the signature.
-    welcomeMessage.signature = await this._signWelcomeAsWriter(welcomeMessage);
-
-    const serialized =
-      this._syncMessageSerializer.serializeSyncMessage(welcomeMessage);
-
-    // Build the path-prefixed payload that the shared handler routes.
-    const payload = this._buildPathPrefixedFrame(
-      'BeeKEM Welcome V2',
-      serialized,
-    );
-
-    // Best-effort fan-out to all connected peers. Each peer will either
-    // process the Welcome (if it identifies as the new reader) or drop it.
-    // We do not have a way to know which peer is the new reader from the
-    // libp2p connection alone, so broadcasting is the conservative choice.
-    const peers = this.swarm.heliaNode.libp2p
-      .getConnections()
-      ?.map((x) => x.remoteAddr) ?? [];
-
-    const failedPeers: string[] = [];
-    for (const peer of peers) {
-      try {
-        const stream = await this.libp2p.dialProtocol(peer, [beekemWelcomeV2], {
-            runOnLimitedConnection: true,
-          });
-        await writeStream(stream, [payload]);
-      } catch (err) {
-        failedPeers.push(peer.toString());
-        console.warn(
-          `Failed to send BeeKEM Welcome to peer:`,
-          peer.toString(),
-          err,
-        );
-      }
-    }
-
-    if (failedPeers.length > 0) {
-      console.warn(
-        `BeeKEM Welcome for ${this.documentPath} failed to reach ${failedPeers.length} peer(s):`,
-        failedPeers,
-      );
-    }
   }
 
-  /**
-   * Handles an incoming BeeKEM Welcome message with pre-read payload. Called
-   * by the shared protocol handler in Peerborne after the document path
-   * header has been stripped and the document looked up in the registry.
-   *
-   * Verifies the writer signature on the message, merges the included
-   * keychain changes so future blocks can be decrypted, and records the
-   * `welcomeEpochId` as `_invitationEpoch` so subsequent `since_invited`
-   * history responses are correctly filtered.
-   *
-   * @internal
-   * @param payload The serialized sync message (without the document path
-   *   header that the shared handler already stripped).
-   */
   public async handleBeeKEMWelcomeRequestData(
     payload: Uint8Array,
     admission?: SharedProtocolHandlerAdmission,
@@ -16042,55 +13415,19 @@ export class PeerborneDocument<
     payload: Uint8Array,
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<void> {
-    try {
-      const stablePayload = copyUnsharedUint8Array(
-        payload,
-        1,
-        MAX_SHARED_PROTOCOL_REQUEST_BYTES,
-        'BeeKEM Welcome message',
-      );
-      const message = this._syncMessageSerializer.deserializeSyncMessage(
-        stablePayload,
-      );
-      await this._evaluateAndApplyBeeKEMWelcome(
-        message,
-        { fromBuffer: false },
-        admission,
-      );
-    } catch {
-      console.error('Shared BeeKEM Welcome handling failed');
-    }
-  }
-
-  /** Whether this replica has no key, ratchet tree, or invitation epoch. */
-  private async _acceptsBeeKEMWelcome(): Promise<boolean> {
-    return (
-      this._beekem === null &&
-      !this._beekemInitialized &&
-      this._invitationEpoch === undefined &&
-      (await this._keychain.keys()).length === 0
+    return handleDocumentBeeKEMWelcomeRequestDataUnlocked(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      payload,
+      admission,
     );
   }
 
-  /**
-   * Shared receive-path body for both freshly-arrived Welcomes (called
-   * from `handleBeeKEMWelcomeRequestData`) and Welcomes replayed from the
-   * pending-welcomes buffer (called from `_drainPendingWelcomesUnlocked` after a
-   * readers-ACL update unblocks a previously-dropped Welcome).
-   *
-   * @param message The deserialized sync message.
-   * @param opts.fromBuffer When `true`, the message is being replayed from
-   *   the pending-welcomes buffer; we suppress re-buffering on
-   *   `not-in-readers-acl` to avoid an infinite drain loop and instead
-   *   leave the entry in place for the next drain cycle (or TTL
-   *   eviction).
-   * @returns `applied` after a complete state commit, `terminal` when an
-   *   authenticated replay or permanently invalid transition is safe to
-   *   discard, and `retry` when a buffered Welcome may become applicable
-   *   after local state changes.
-   *
-   * @internal
-   */
+  private async _acceptsBeeKEMWelcome(): Promise<boolean> {
+    return acceptsDocumentBeeKEMWelcome(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+    );
+  }
+
   private async _evaluateAndApplyBeeKEMWelcome(
     message: CRDTSyncMessage<ChangesType>,
     opts: {
@@ -16100,417 +13437,34 @@ export class PeerborneDocument<
     },
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<BeeKEMWelcomeApplicationOutcome> {
-    // Run the pure validation gates (extracted to
-    // `beekem-welcome-handler.ts` so they can be unit-tested without
-    // a full libp2p/Helia stack). On `accept` we apply the keychain
-    // merge + invitation-epoch assignment below. `serializePublicKey`
-    // is required on the AuthProvider for the recipient-binding gate;
-    // we surface a clear error instead of silently dropping
-    // every Welcome for misconfigured providers.
-    const serializePublicKey = requireSerializePublicKey(
-      this._authProvider,
-      'BeeKEM Welcome onboarding',
+    return evaluateAndApplyDocumentBeeKEMWelcome(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      message,
+      opts,
+      admission,
     );
-    this._serializedUserPublicKey ??= serializePublicKey(
-      this._userPublicKey,
-    ).catch((err: unknown) => {
-      this._serializedUserPublicKey = undefined;
-      throw err;
-    });
-    const localSerializedPublicKey = await this._serializedUserPublicKey;
-    const writerKeysVersion = this._writerKeysVersion;
-    const verifiedWelcomeWriter: { signer?: PublicKey } = {};
-    const decision = await evaluateBeeKEMWelcome(message, {
-      documentPath: this.documentPath,
-      localUserPublicKey: this._userPublicKey,
-      localSerializedPublicKey,
-      isReader: (pk) =>
-        retryACLConflict(() => this._readers.check(pk)),
-      // Welcomes always require writer-auth, independent of the
-      // swarm-wide `enableSigning` toggle -- wire the unconditional
-      // verifier so the validator can't be downgraded by config.
-      verifyWriterSignature: (raw, signature) =>
-        this._verifyMembershipWriterSignature(
-          raw,
-          signature,
-          verifiedWelcomeWriter,
-        ),
-      syncMessageSerializer: this._syncMessageSerializer,
-    });
-    if (!isSharedProtocolHandlerActive(admission)) return 'retry';
-    if (this._writerKeysVersion !== writerKeysVersion) return 'retry';
-
-    if (decision.kind !== 'accept') {
-      switch (decision.kind) {
-        case 'drop-not-for-us':
-          // Legitimate Welcome to another peer flowing past our
-          // connection -- silently ignore.
-          return 'terminal';
-        case 'drop-malformed':
-          console.warn('Dropping malformed BeeKEM Welcome');
-          return 'terminal';
-        case 'drop-unauthorized':
-          // If the Welcome was dropped solely because the local user is
-          // not yet a reader (ACL update + Welcome can reorder;
-          // `_sendBeeKEMWelcome` is fire-and-forget), park the Welcome
-          // in a small bounded buffer and replay it after the next
-          // readers-ACL merge. Without this buffer, a transiently-late
-          // ACL update would permanently wedge onboarding.
-          if (
-            decision.reason === 'not-in-readers-acl' &&
-            !opts.fromBuffer &&
-            decision.message?.welcomeEpochId !== undefined &&
-            decision.message.welcomeEpochId.byteLength === EPOCH_ID_LENGTH
-          ) {
-            const pendingWelcome = decision.message;
-            const authenticated = decision.authenticated === true;
-            const buffered = await runSharedProtocolMutation(
-              admission,
-              () => this._bufferPendingWelcome(pendingWelcome, authenticated),
-            );
-            if (!buffered.admitted) return 'retry';
-          } else if (
-            opts.fromBuffer &&
-            decision.reason === 'not-in-readers-acl'
-          ) {
-            // A buffered Welcome that is still blocked by
-            // `not-in-readers-acl` on a drain cycle is the expected
-            // steady state until the readers-ACL catches up. The
-            // first-arrival case (above) already logged via
-            // `_bufferPendingWelcome`; emitting `console.warn` on every
-            // subsequent drain produces noisy spam (and is
-            // attacker-triggerable via repeated ACL merges). Use
-            // `console.debug` so operators can still trace if needed.
-            console.debug('Buffered BeeKEM Welcome is still unauthorized');
-          } else {
-            console.warn('Dropping unauthorized BeeKEM Welcome');
-          }
-          return 'retry';
-      }
-    }
-
-    // Continue only with the detached canonical message whose exact bytes the
-    // validator authenticated, never the caller-owned serializer result.
-    message = decision.message;
-
-    // Any writer can sign a Welcome, so it may only bootstrap a replica with
-    // no key or tree. Otherwise it could append a key or plant a leaf that
-    // reads this replica's later rotations.
-    if (!(await this._acceptsBeeKEMWelcome())) {
-      console.warn('Ignoring BeeKEM Welcome for a replica that holds keys');
-      return 'terminal';
-    }
-
-    // Open the sealed keychain delta. We must hold the matching ECDH
-    // private key (see `setKemKeyPair`); without it, even a Welcome
-    // that addresses us by identity and KEM public key cannot be
-    // applied. Drop in that case; the recipient must install its KEM key pair
-    // and obtain a fresh Welcome or use another explicit recovery path.
-    //
-    // Defense in depth: if the writer-signed `welcomeRecipientKemPublicKey`
-    // does NOT match the local installed KEM public key, the writer
-    // is claiming a different encryption key than the one we hold.
-    // Refuse to attempt decryption: this prevents an attacker who
-    // somehow registered a fake KEM key (e.g. via a parallel
-    // out-of-band channel) from getting us to silently install
-    // keychain state under a key we don't actually control. A
-    // legitimate writer who follows the documented onboarding flow
-    // will always echo back the recipient's own KEM public key.
-    if (!this._kemKeyPair || !this._kemPublicKeyRaw) {
-      console.warn('Dropping BeeKEM Welcome without a local KEM key pair');
-      return 'retry';
-    }
-    // Use the eagerly-cached raw bytes from `setKemKeyPair` rather
-    // than re-exporting on every Welcome.
-    const localKemPublicRaw = this._kemPublicKeyRaw;
-    const messageKemPublic = message.welcomeRecipientKemPublicKey;
-    if (
-      !messageKemPublic ||
-      messageKemPublic.byteLength !== localKemPublicRaw.byteLength ||
-      !equalBytes(messageKemPublic, localKemPublicRaw)
-    ) {
-      console.warn('Dropping BeeKEM Welcome for a different KEM public key');
-      return 'retry';
-    }
-
-    const newEpochId = copyUnsharedUint8Array(
-      message.welcomeEpochId,
-      EPOCH_ID_LENGTH,
-      EPOCH_ID_LENGTH,
-      'BeeKEM Welcome epoch ID',
-    );
-
-    let keychainPlaintext: ChangesType;
-    let bootstrapWelcome: BeeKEMWelcomeV2;
-    try {
-      const sealed = message.eciesSealed as Uint8Array;
-      const plaintextBytes = await eciesOpen(
-        sealed,
-        this._kemKeyPair.privateKey,
-      );
-      const envelope = decodeWelcomeSealedPayloadV2(plaintextBytes);
-      keychainPlaintext = this._changesSerializer.deserializeChanges(
-        envelope.keychainChanges,
-      );
-      bootstrapWelcome = envelope.beekemWelcome;
-      if (!bootstrapWelcome) throw new Error('Welcome tree is required');
-    } catch {
-      console.warn('Failed to open sealed BeeKEM Welcome payload');
-      return 'terminal';
-    }
-
-    let preparedKeychainMerge: CapturedPreparedKeychainMerge;
-    try {
-      const prepareMerge = capturePreparedDataMethod(
-        this._keychain,
-        'prepareMerge',
-        'Welcome keychain prepareMerge',
-      );
-      const prepared = documentReflectApply(
-        prepareMerge.method,
-        prepareMerge.receiver,
-        [keychainPlaintext],
-      );
-      preparedKeychainMerge = capturePreparedKeychainMerge(prepared);
-
-      if (!equalBytes(preparedKeychainMerge.currentKeyId, newEpochId)) {
-        console.warn(
-          'Dropping BeeKEM Welcome whose epoch is not the staged current key',
-        );
-        return 'terminal';
-      }
-
-      const hydrated = await documentReflectApply(
-        preparedKeychainMerge.hydrateKeys.method,
-        preparedKeychainMerge.hydrateKeys.receiver,
-        emptyCommitArguments,
-      );
-      if (!hasCompleteHydratedKeychain(hydrated, preparedKeychainMerge.keyIds)) {
-        console.warn('Dropping BeeKEM Welcome with incomplete hydrated history');
-        return 'retry';
-      }
-      for (const keyId of preparedKeychainMerge.keyIds) {
-        const hydratedKey = documentReflectApply(
-          preparedKeychainMerge.getKey.method,
-          preparedKeychainMerge.getKey.receiver,
-          [new Uint8Array(keyId)],
-        );
-        if (hydratedKey === undefined) {
-          console.warn('Dropping BeeKEM Welcome with unavailable history keys');
-          return 'retry';
-        }
-      }
-    } catch {
-      console.warn('Failed to stage BeeKEM Welcome keychain state');
-      return 'retry';
-    }
-
-    let stagedBeeKEM: BeeKEM;
-    try {
-      stagedBeeKEM = new BeeKEM();
-      // The sealed keychain carries the document key; discard the root.
-      (
-        await stagedBeeKEM.processWelcome(
-          bootstrapWelcome,
-          this._kemKeyPair.privateKey,
-          this._kemKeyPair.publicKey,
-        )
-      ).fill(0);
-    } catch {
-      console.warn('Dropping BeeKEM Welcome with invalid bootstrap state');
-      return 'terminal';
-    }
-
-    throwIfLoadAborted(opts.signal);
-    let serializedWelcomeSigner: string | undefined;
-    if (
-      stagedBeeKEM.memberCount === 2 &&
-      stagedBeeKEM.myLeafIndex === 2 &&
-      verifiedWelcomeWriter.signer !== undefined &&
-      typeof this._authProvider.serializePublicKey === 'function'
-    ) {
-      try {
-        serializedWelcomeSigner = await this._authProvider.serializePublicKey(
-          verifiedWelcomeWriter.signer,
-        );
-      } catch {
-        serializedWelcomeSigner = undefined;
-      }
-    }
-    throwIfLoadAborted(opts.signal);
-    try {
-      const committed = await runSharedProtocolMutation(
-        admission,
-        () => {
-          if (this._writerKeysVersion !== writerKeysVersion) {
-            throw new Error('Writer ACL changed before Welcome commit');
-          }
-          if (
-            this._beekem !== null ||
-            this._beekemInitialized ||
-            this._invitationEpoch !== undefined
-          ) {
-            return false;
-          }
-          const keychainCommit = this._claimPreparedCommit(
-            preparedKeychainMerge.claimCommit,
-            'Welcome keychain commit claim',
-          );
-          try {
-            finalizePreparedCommitClaim(
-              keychainCommit,
-              'Welcome keychain commit claim',
-            );
-            this._beekem = stagedBeeKEM;
-            this._beekemInitialized = true;
-            if (serializedWelcomeSigner !== undefined) {
-              this._readerLeafIndices.set(serializedWelcomeSigner, 0);
-            }
-            this._invitationEpoch = newEpochId;
-            this._loadResponseKeysVersion = (this._loadResponseKeysVersion ?? 0) + 1;
-          } catch (error) {
-            this._markDocumentStatePoisoned();
-            throw error;
-          }
-          return true;
-        },
-      );
-      if (!committed.admitted) return 'retry';
-      if (!committed.value) {
-        console.warn('Deferring BeeKEM Welcome after receiver state changed');
-        return 'retry';
-      }
-    } catch (error) {
-      console.error('Failed to commit BeeKEM Welcome state');
-      if (opts.failClosedOnCommitError) {
-        throw error;
-      }
-      return 'retry';
-    }
-    console.log('Recorded BeeKEM Welcome invitation epoch');
-    return 'applied';
   }
 
-  /**
-   * Buffer a Welcome that was dropped solely because the local user is
-   * not yet in the readers ACL. The entry is keyed by
-   * `hex(welcomeEpochId)` so duplicate Welcomes for the same epoch
-   * coalesce automatically. The canonical serialized body is capped at
-   * `PENDING_WELCOME_MAX_BODY_BYTES`; retained bodies are bounded by both
-   * entry count and `PENDING_WELCOMES_MAX_RETAINED_BYTES`. Unverified
-   * arrivals can evict only unverified entries; authenticated arrivals
-   * evict those first before the oldest authenticated entry.
-   * Buffered bytes are replayed by `_drainPendingWelcomesUnlocked()` after
-   * the next readers-ACL merge.
-   *
-   * Idempotent and safe to call repeatedly with the same epoch ID --
-   * the buffer is conceptually a set keyed on epoch ID.
-   *
-   * @internal
-   */
   private _bufferPendingWelcome(
     message: CRDTSyncMessage<ChangesType>,
     authenticated: boolean,
   ): void {
-    const epochId = message.welcomeEpochId;
-    if (!epochId || epochId.byteLength !== EPOCH_ID_LENGTH) return;
-    const key = bytesToHex(epochId);
-    let stored: boolean;
-    try {
-      // Retain bytes rather than the decoded object graph. This makes byte
-      // accounting exact, prevents aliases from changing parked state, and
-      // forces every replay through deserialization and writer authentication.
-      const result = this._pendingWelcomes.storeMessage(
-        key,
-        message,
-        this._syncMessageSerializer,
-        this._now(),
-        authenticated,
-      );
-      stored = result.stored;
-      if (result.evictedKeys.length > 0) {
-        console.warn(
-          'Pending BeeKEM Welcome buffer reached its count or byte limit; ' +
-            `evicting ${result.evictedKeys.length} entr${
-              result.evictedKeys.length === 1 ? 'y' : 'ies'
-            }`,
-        );
-      }
-    } catch (error) {
-      if (!(error instanceof PendingWelcomeBodyLimitError)) throw error;
-      console.warn(
-        'Dropping BeeKEM Welcome that cannot fit the pending ' +
-          `buffer's ${PENDING_WELCOME_MAX_BODY_BYTES}-byte body limit`,
-      );
-      return;
-    }
-    if (!stored) return;
-    console.log('Buffered BeeKEM Welcome pending readers-ACL update');
+    bufferDocumentPendingWelcome(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      message,
+      authenticated,
+    );
   }
 
-  /**
-   * Replay buffered BeeKEM Welcomes whose recipient is now in the
-   * readers ACL. Called after every readers-ACL `merge` so a Welcome
-   * that arrived ahead of the ACL update on this node is unblocked as
-   * soon as the ACL catches up. Each drain prunes entries whose observed
-   * age exceeds `PENDING_WELCOMES_TTL_MS` before copying their bodies.
-   *
-   * Each accepted Welcome is removed from the buffer; entries that
-   * still return `not-in-readers-acl` (e.g. the ACL merge didn't
-   * add this user; the merge added someone else) stay in the buffer
-   * until they either resolve or expire.
-   *
-   * @internal
-   */
   private async _drainPendingWelcomesUnlocked(
     failClosedOnCommitError = false,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this._pendingWelcomes.size === 0) return;
-    throwIfLoadAborted(signal);
-    const expired = this._pendingWelcomes.pruneExpired(this._now());
-    if (expired.length !== 0) {
-      console.warn('Discarding stale buffered BeeKEM Welcomes', {
-        count: expired.length,
-      });
-    }
-    // Prune expired entries before copying one detached replay body at a time.
-    const keys = this._pendingWelcomes.keysSnapshot();
-    for (const key of keys) {
-      throwIfLoadAborted(signal);
-      const entry = this._pendingWelcomes.get(key);
-      if (entry === undefined) continue;
-      let message: CRDTSyncMessage<ChangesType>;
-      try {
-        message = this._syncMessageSerializer.deserializeSyncMessage(
-          entry.body,
-        );
-      } catch {
-        this._pendingWelcomes.delete(key);
-        console.warn('Discarding undecodable buffered BeeKEM Welcome');
-        continue;
-      }
-      const outcome = await this._evaluateAndApplyBeeKEMWelcome(message, {
-        fromBuffer: true,
-        failClosedOnCommitError,
-        signal,
-      });
-      if (this._bootstrapLoadApplicationState === 'poisoned') return;
-      throwIfLoadAborted(signal);
-      if (outcome !== 'retry') {
-        this._pendingWelcomes.delete(key);
-        if (outcome === 'applied') {
-          console.log(
-            `Replayed buffered BeeKEM Welcome for ${this.documentPath} ` +
-              `after readers-ACL update`,
-          );
-        } else {
-          console.debug(
-            `Discarded terminal buffered BeeKEM Welcome for ${this.documentPath}`,
-          );
-        }
-      }
-    }
+    return drainDocumentPendingWelcomesUnlocked(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      failClosedOnCommitError,
+      signal,
+    );
   }
 
   /** Indirection so unit tests can stub the wall clock. */
@@ -16554,730 +13508,64 @@ export class PeerborneDocument<
       : new Uint8Array(this._invitationEpoch);
   }
 
-  /**
-   * Remove a user as a valid reader. Users are identified by their public keys.
-   *
-   * The target must first be downgraded from writer. Revocation resolves the
-   * target's identity-bound KEM key to one unique live BeeKEM leaf, stages any
-   * reader-ACL delta, and performs the tree rotation on a clone. An already
-   * absent ACL row does not suppress a still-live leaf: the cryptographic
-   * removal proceeds.
-   *
-   * The new local epoch key is staged before publication. Every participating
-   * provider must supply a commit claim: all fallible work finishes before
-   * publication, then captured nonthrowing finalizers install ACL, keychain,
-   * tree, and identity-cache state in one synchronous turn. A publication
-   * failure after valid claims leaves compliant providers on their original
-   * state. An invoked claim that throws or returns a malformed/asynchronous
-   * record, or a finalizer that throws or returns a value, violates the provider
-   * contract and poisons this document instance because partial application
-   * cannot be ruled out.
-   *
-   * PathUpdateV2 delivery remains best effort after the local transition. A
-   * surviving member that misses it needs an explicit recipient-bound recovery
-   * or re-invitation; an ordinary load is encrypted under the unknown new key.
-   * BeeKEM state is not persisted across restarts. These are cooperative
-   * local-API invariants. Incoming raw ACL deltas are not yet checked against
-   * replicated identity/KEM transition records.
-   *
-   * @param reader User's public key.
-   * @throws If the BeeKEM tree has no record of this reader (e.g.
-   *   `addReader` did not seed a leaf for them, or BeeKEM membership
-   *   was lost). Callers must surface this rather than silently
-   *   degrading: a removeReader that "succeeded" without rotating the
-   *   key would leave the removed reader with full ongoing access.
-   * @throws If identity/KEM/tree state is missing or divergent, a required
-   *   commit claim is unavailable, or ACL publication fails.
-   * @throws If the target is not an explicit reader and has no identity-bound
-   *   KEM or leaf record, unless the live BeeKEM tree holds only the local
-   *   leaf. Removing a non-member is not a no-op while any remote leaf
-   *   remains, because the absent records cannot prove it was revoked.
-   */
   public async removeReader(reader: PublicKey) {
-    this._assertNoIncompleteBootstrapLoad();
-    const snapshot = this._startMembershipPublicKeySnapshot(
+    return removeDocumentReader(
+      this as unknown as DocumentMembershipHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
       reader,
-      'BeeKEM reader revocation',
     );
-    return this._runStateMutation(async () => {
-      const {
-        publicKey: stableReader,
-        serialized: serializedReader,
-      } = await snapshot;
-      return this._removeReaderUnlocked(stableReader, serializedReader);
-    });
   }
 
   private async _removeReaderUnlocked(
     stableReader: PublicKey,
     serializedReader: string,
   ) {
-    await this._ensureCurrentUserCanWrite();
-
-    // Writers are implicit readers and must be downgraded first.
-    if (
-      (await retryACLConflict(() =>
-        this._writers.check(stableReader),
-      )) === true
-    ) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}" while the target ` +
-          'is still an authorized writer. Call removeWriter first, then ' +
-          'removeReader to revoke read access and rotate the BeeKEM epoch.',
-      );
-    }
-
-    const isExplicitReader =
-      (await retryACLConflict(() =>
-        this._readers.check(stableReader),
-      )) === true;
-    const recordedKemPublicKey =
-      this._readerKemPublicKeys.get(serializedReader);
-    const cachedLeafIndex = this._readerLeafIndices.get(serializedReader);
-
-    // A completed prior removal clears both identity-bound caches. Preserve an
-    // idempotent no-op only when the ACL and local cryptographic membership
-    // evidence agree that there is nothing left to revoke.
-    if (
-      !isExplicitReader &&
-      recordedKemPublicKey === undefined &&
-      cachedLeafIndex === undefined
-    ) {
-      if (
-        !this._beekemInitialized ||
-        !this._beekem ||
-        !this._beekem.hasOnlyLocalLiveLeaf()
-      ) {
-        throw new Error(
-          `Cannot remove reader from "${this.documentPath}": the ACL and ` +
-            'identity-bound BeeKEM caches are absent, but the live tree does ' +
-            'not prove that every remote leaf has already been revoked.',
-        );
-      }
-      return;
-    }
-
-    if (!this._beekemInitialized || !this._beekem) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}": BeeKEM tree has ` +
-          `not been initialized. This is only possible if the local user is ` +
-          `neither the founder nor has received a BeeKEM Welcome -- in either ` +
-          `case the user should not be calling removeReader.`,
-      );
-    }
-    const beekem = this._beekem;
-
-    if (
-      !recordedKemPublicKey ||
-      recordedKemPublicKey.byteLength !== ECIES_P256_PUBLIC_KEY_LENGTH
-    ) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}": no valid ` +
-          'identity-bound reader KEM public key is recorded locally, so ' +
-          'cryptographic membership cannot be revoked safely.',
-      );
-    }
-
-    const leafIndex = await beekem.findLeafByPublicKey(
-      new Uint8Array(recordedKemPublicKey),
+    return removeDocumentReaderUnlocked(
+      this as unknown as DocumentMembershipHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      stableReader,
+      serializedReader,
     );
-    if (leafIndex === undefined) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}": the recorded KEM ` +
-          'public key does not resolve to exactly one live, non-blanked ' +
-          'BeeKEM leaf. Use an explicit recipient-bound recovery or ' +
-          're-invitation flow to repair local membership state.',
-      );
-    }
-    if (leafIndex === beekem.myLeafIndex) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}": the identity-bound ` +
-          'KEM key resolves to the local BeeKEM leaf, not a remote member.',
-      );
-    }
-    if (
-      cachedLeafIndex !== undefined &&
-      cachedLeafIndex !== leafIndex
-    ) {
-      throw new Error(
-        `Cannot remove reader from "${this.documentPath}": the cached BeeKEM ` +
-          'leaf does not match the unique live identity-bound leaf.',
-      );
-    }
-
-    const preparedReaderRemoval = isExplicitReader
-      ? await this._prepareReaderRemove(stableReader)
-      : undefined;
-    const stagedBeeKEM = beekem.clone();
-
-    // 1. Blank the leaf and re-key our path. `removeMember` re-derives
-    //    key material along the entire path and returns the
-    //    `PathUpdateV2` to broadcast plus the new root secret. We use
-    //    those return values directly -- no follow-up `update()` is
-    //    needed (it would only discard `removeMember`'s fresh
-    //    material in favour of yet-another rotation).
-    const { pathUpdate, rootSecret } =
-      await stagedBeeKEM.removeMember(leafIndex);
-
-    // 2. Derive the new document key + 32-byte epoch ID from the root
-    //    secret. **Hold these locally; do NOT install in the keychain
-    //    yet.** Installing now would flip `_keychain.current()` to the
-    //    new key, and the ACL-change broadcast in step 3 (which goes
-    //    through `_makeChange`) would then encrypt the readers-ACL
-    //    removal under the **new** key. Surviving readers would not
-    //    yet have the new key (they get it from the PathUpdateV2 in
-    //    step 4, delivered separately and possibly out of order
-    //    relative to the gossipsub-broadcast ACL change), and so
-    //    would be unable to decrypt the ACL change.
-    //
-    //    The full 32-byte ID is both what we put on the wire AND what
-    //    the keychain stores: `keyIDLength` is 32 in the shipped
-    //    providers (matches `deriveEpochIdFromRootSecret`), so there is
-    //    no truncation step.
-    const [newKey, derivedEpochId32] = await Promise.all([
-      deriveDocumentKeyFromRootSecret(rootSecret),
-      deriveEpochIdFromRootSecret(rootSecret),
-    ]);
-
-    const epochClaimCommit = await this._prepareReaderRevocationEpoch(
-      derivedEpochId32,
-      newKey as unknown as DocumentKey,
-    );
-
-    // Build every document-owned replacement before claiming either provider.
-    // The commit turn below performs only captured finalizers and reference
-    // swaps, so compliant providers cannot expose a fallible prefix.
-    const committedReaderLeafIndices = new Map(this._readerLeafIndices);
-    committedReaderLeafIndices.delete(serializedReader);
-    const committedReaderKemPublicKeys = new Map(
-      this._readerKemPublicKeys,
-    );
-    committedReaderKemPublicKeys.delete(serializedReader);
-    const committedWelcomes = new Map(this._beekemWelcomeByLeaf);
-    committedWelcomes.delete(leafIndex);
-    const installBeeKEMRemoval = () => {
-      this._beekem = stagedBeeKEM;
-      this._readerLeafIndices = committedReaderLeafIndices;
-      this._readerKemPublicKeys = committedReaderKemPublicKeys;
-      this._beekemWelcomeByLeaf = committedWelcomes;
-      this._readerRevocationCount++;
-    };
-
-    // Both method identities and their receivers were captured from data
-    // properties before invocation. A custom provider cannot replace a method
-    // between claim and finalization, and accessor-backed or async-shaped
-    // claims are rejected without assimilating a hostile thenable.
-    const readerCommit = preparedReaderRemoval
-      ? this._claimPreparedCommit(
-          preparedReaderRemoval.claimCommit,
-          'Reader ACL commit claim',
-        )
-      : undefined;
-    const epochCommit = this._claimPreparedCommit(
-      epochClaimCommit,
-      'Reader-revocation epoch commit claim',
-    );
-    const finalizeLocalRevocation = () => {
-      this._loadResponseKeysVersion = (this._loadResponseKeysVersion ?? 0) + 1;
-      if (readerCommit) {
-        finalizePreparedCommitClaim(readerCommit, 'Reader ACL commit claim');
-      }
-      finalizePreparedCommitClaim(
-        epochCommit,
-        'Reader-revocation epoch commit claim',
-      );
-      installBeeKEMRemoval();
-    };
-
-    if (preparedReaderRemoval) {
-      // Publish the ACL delta under the previous epoch. Once publication
-      // resolves, `_makeChange` runs the composed finalizer before exposing the
-      // new DAG head to local observers and poisons the instance if a custom
-      // provider violates its nonthrowing finalizer contract.
-      await this._publishPreparedReaderChange(
-        preparedReaderRemoval,
-        'removeReader',
-        finalizeLocalRevocation,
-      );
-    } else {
-      // The ACL row may already be absent while its BeeKEM leaf remains live.
-      // There is no publication boundary in that recovery case, but epoch,
-      // tree, and identity-cache state still finalize in one synchronous turn.
-      try {
-        finalizeLocalRevocation();
-      } catch (error) {
-        this._markDocumentStatePoisoned();
-        throw error;
-      }
-    }
-
-    // PathUpdateV2 delivery is best effort after the complete local transition.
-    // A survivor that misses it needs recipient-bound recovery or a fresh
-    // invitation; an ordinary load is encrypted under the unknown new key.
-    try {
-      await this._distributeBeeKEMPathUpdate(pathUpdate, derivedEpochId32);
-    } catch {
-      console.warn(
-        'removeReader: PathUpdateV2 broadcast failed; ' +
-          'BeeKEM state and the new key committed locally. Affected readers ' +
-          'need explicit recipient-bound recovery or re-invitation.',
-      );
-    }
   }
 
-  /**
-   * @internal Revoke an invitation claimant whose acceptance was never
-   * produced. It never received the document key from that invitation, so the
-   * revocation frees the collaborator slot. Only a claimant that this replica
-   * onboarded is touched: it must hold a local KEM binding that resolves to a
-   * live remote leaf of this replica's tree, and every removal precondition
-   * is checked before the demotion, in the same queued operation.
-   */
   public async revokeUnacceptedInvitationMember(
     recipient: PublicKey,
   ): Promise<void> {
-    this._assertNoIncompleteBootstrapLoad();
-    const snapshot = this._startMembershipPublicKeySnapshot(
+    return revokeUnacceptedDocumentInvitationMember(
+      this as unknown as DocumentMembershipHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
       recipient,
-      'Invitation rollback',
     );
-    const localWriterSnapshot = this._startMembershipPublicKeySnapshot(
-      this._userPublicKey,
-      'Invitation rollback local identity',
-    );
-    return this._runStateMutation(async () => {
-      const { publicKey, serialized } = await snapshot;
-      const kemPublicKey = this._readerKemPublicKeys.get(serialized);
-      if (
-        kemPublicKey === undefined ||
-        !this._beekemInitialized ||
-        this._beekem === null ||
-        serialized === (await localWriterSnapshot).serialized
-      ) {
-        return;
-      }
-      const leafIndex = await this._beekem.findLeafByPublicKey(
-        new Uint8Array(kemPublicKey),
-      );
-      const cachedLeafIndex = this._readerLeafIndices.get(serialized);
-      if (
-        leafIndex === undefined ||
-        leafIndex === this._beekem.myLeafIndex ||
-        (cachedLeafIndex !== undefined && cachedLeafIndex !== leafIndex)
-      ) {
-        return;
-      }
-      const [isReader, isWriter] = await Promise.all([
-        retryACLConflict(() => this._readers.check(publicKey)),
-        retryACLConflict(() => this._writers.check(publicKey)),
-      ]);
-      if (isWriter === true) {
-        if (isReader !== true) return;
-        await this._removeWriterUnlocked(
-          publicKey,
-          serialized,
-          false,
-          localWriterSnapshot,
-        );
-      }
-      await this._removeReaderUnlocked(publicKey, serialized);
-    });
   }
 
   private async _assertKemPublicKeyAvailableForNewLeaf(
     readerKemPublicKey: Uint8Array,
   ): Promise<void> {
-    if (this._beekemInitialized && !this._canReplaceRevokedFounderTree()) {
-      if (!this._beekem) {
-        throw new Error(
-          `[${this.documentPath}] addReader: BeeKEM is marked initialized ` +
-            'but the live tree is unavailable, so KEM leaf uniqueness cannot ' +
-            'be verified.',
-        );
-      }
-      if (
-        await this._beekem.hasLiveLeafWithPublicKey(
-          new Uint8Array(readerKemPublicKey),
-        )
-      ) {
-        throw new Error(
-          `[${this.documentPath}] addReader: readerKemPublicKey is already ` +
-            'owned by a live BeeKEM leaf. Each member must use a unique KEM ' +
-            'public key.',
-        );
-      }
-      return;
-    }
-
-    if (!this._kemPublicKeyRaw) {
-      throw new Error(
-        `[${this.documentPath}] addReader: the founder KEM public key is ` +
-          'unavailable, so KEM leaf uniqueness cannot be verified.',
-      );
-    }
-    if (equalBytes(this._kemPublicKeyRaw, readerKemPublicKey)) {
-      throw new Error(
-        `[${this.documentPath}] addReader: readerKemPublicKey matches the ` +
-          'founder\'s BeeKEM leaf. Each member must use a unique KEM public key.',
-      );
-    }
+    return assertDocumentKemPublicKeyAvailableForNewLeaf(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      readerKemPublicKey,
+    );
   }
 
-  /**
-   * Prepare a reader registration on detached BeeKEM and cache state.
-   *
-   * The returned installer performs only reference swaps and runs at the
-   * staged reader-ACL publication boundary. Until then, crypto or tree
-   * failures leave live membership unchanged. The returned Welcome can be
-   * sent inside the recipient-sealed envelope after the local commit.
-   *
-   * **Idempotency / re-send**: if the same reader is registered
-   * again (`addReader` invoked twice with the same KEM key), the
-   * method does NOT re-call `BeeKEM.addMember` (which would mutate
-   * the tree and produce a Welcome that no longer matches the
-   * joiner's actual leaf index). Instead it returns the cached
-   * Welcome from `_beekemWelcomeByLeaf`, so `addReader` can re-send
-   * the same Welcome bytes. If the cache is empty for the existing
-   * leaf (writer restarted), `null` is returned and the caller falls
-   * back to the existing "no BeeKEM bootstrap available" path, where
-   * the recipient needs another recipient-bound Welcome or explicit
-   * out-of-band recovery; an ordinary load cannot deliver the key.
-   *
-   * The path update produced by `BeeKEM.addMember` is not broadcast here.
-   * Existing members therefore cannot safely track a second active joiner.
-   * `addReader` enforces the initial-release founder-plus-one limit before
-   * mutating the ACL; lifting that limit requires a verified add-side
-   * PathUpdateV2 delivery and convergence path.
-   */
   private async _prepareBeeKEMReaderRegistration(
     serializedReader: string,
     readerKemPublicKey: Uint8Array,
   ): Promise<PreparedBeeKEMReaderRegistration> {
-    // Validate the recipient KEM public key length BEFORE any state
-    // mutation. Without this gate a malformed buffer would still be
-    // recorded in `_readerKemPublicKeys` and seeded into the BeeKEM
-    // leaf (via `crypto.subtle.importKey`), at which point WebCrypto
-    // surfaces a low-signal `DataError` after we have already mutated
-    // identity-keyed state. Fail fast here so callers (and `addReader`)
-    // see a precise, actionable error before any commitment.
-    if (readerKemPublicKey.byteLength !== ECIES_P256_PUBLIC_KEY_LENGTH) {
-      throw new Error(
-        `[${this.documentPath}] _prepareBeeKEMReaderRegistration: readerKemPublicKey ` +
-          `must be ${ECIES_P256_PUBLIC_KEY_LENGTH} bytes (SEC1-uncompressed ` +
-          `P-256), got ${readerKemPublicKey.byteLength}`,
-      );
-    }
-
-    const previousKemPublicKey =
-      this._readerKemPublicKeys.get(serializedReader);
-    if (
-      previousKemPublicKey &&
-      !equalBytes(previousKemPublicKey, readerKemPublicKey)
-    ) {
-      throw new Error(
-        `[${this.documentPath}] _prepareBeeKEMReaderRegistration: this reader is ` +
-          `already bound to a different KEM public key`,
-      );
-    }
-
-    // Idempotency: if a leaf is already recorded (e.g. addReader was
-    // re-invoked because the initial Welcome was dropped), we do NOT
-    // call `BeeKEM.addMember` again -- that would mutate the tree
-    // and produce a Welcome that no longer matches the joiner's
-    // actual leaf index. Instead we return the cached Welcome (if
-    // any) so the caller can re-send.
-    const existingLeaf = this._readerLeafIndices.get(serializedReader);
-    if (existingLeaf !== undefined) {
-      if (!previousKemPublicKey) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: the existing reader ` +
-            'leaf has no recoverable KEM binding',
-        );
-      }
-      if (!this._beekemInitialized || !this._beekem) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: the cached reader ` +
-            'leaf exists but the live BeeKEM tree is unavailable',
-        );
-      }
-      const liveLeaf = await this._beekem.findLeafByPublicKey(
-        new Uint8Array(readerKemPublicKey),
-      );
-      if (liveLeaf === this._beekem.myLeafIndex) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: cannot ` +
-            'register a remote reader at the local BeeKEM leaf',
-        );
-      }
-      if (liveLeaf !== existingLeaf) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: the cached reader ` +
-            'leaf does not match the unique live KEM-key owner',
-        );
-      }
-      const cachedWelcome = this._beekemWelcomeByLeaf.get(existingLeaf);
-      if (!cachedWelcome) {
-        throw new Error('Cannot resend BeeKEM Welcome without the complete cached tree');
-      }
-      return {
-        welcome: copyBeeKEMWelcome(cachedWelcome),
-      };
-    }
-
-    // The index map is only a cache. If the identity-to-KEM binding and live
-    // tree still agree, recover the unique leaf before running the new-leaf
-    // duplicate gate. This keeps an exact retry from rejecting its own leaf.
-    if (previousKemPublicKey) {
-      if (!this._beekemInitialized || !this._beekem) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: the existing reader ` +
-            'KEM binding cannot be resolved because the live BeeKEM tree is ' +
-            'unavailable',
-        );
-      }
-      const recoveredLeaf = await this._beekem.findLeafByPublicKey(
-        new Uint8Array(readerKemPublicKey),
-      );
-      if (recoveredLeaf === undefined) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: the existing reader ` +
-            'KEM binding does not resolve to exactly one live BeeKEM leaf',
-        );
-      }
-      if (recoveredLeaf === this._beekem.myLeafIndex) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: cannot ` +
-            'register a remote reader at the local BeeKEM leaf',
-        );
-      }
-      const committedReaderLeafIndices = new Map(this._readerLeafIndices);
-      committedReaderLeafIndices.set(serializedReader, recoveredLeaf);
-      const cachedWelcome = this._beekemWelcomeByLeaf.get(recoveredLeaf);
-      if (!cachedWelcome) {
-        throw new Error('Cannot resend BeeKEM Welcome without the complete cached tree');
-      }
-      return {
-        welcome: copyBeeKEMWelcome(cachedWelcome),
-        install: () => {
-          this._readerLeafIndices = committedReaderLeafIndices;
-        },
-      };
-    }
-
-    // A KEM key is a unique live-leaf identifier. The onboarding path
-    // performs the same check before its ACL mutation; this second gate covers
-    // retries where the ACL row exists but no identity cache survived.
-    await this._assertKemPublicKeyAvailableForNewLeaf(readerKemPublicKey);
-
-    // Bootstrap the local BeeKEM tree if needed. On the founder's first
-    // onboarding, or the first after every remote leaf was revoked, this
-    // initializes leaf 0 with the founder's KEM key pair. On a non-founder
-    // writer this branch is invalid (writers other than the founder must
-    // themselves have been bootstrapped via a Welcome before they can
-    // register readers).
-    //
-    // Defense-in-depth gate: the caller path through `addReader`
-    // already rejects a joined writer before running `_makeChange`, so by
-    // the time we reach here `_createdLocally` must identify the genuine
-    // founder. A future caller that invokes this preparation helper
-    // outside `addReader` without that provenance would silently
-    // create a divergent founder tree on a peer that already has
-    // shared state. Throw rather than spawn the rogue tree; the
-    // upstream `addReader` gate's recovery message points at the
-    // right path.
-    let beekem: BeeKEM;
-    if (!this._beekemInitialized || this._canReplaceRevokedFounderTree()) {
-      if (!this._createdLocally) {
-        throw new Error(
-          `[${this.documentPath}] _prepareBeeKEMReaderRegistration: cannot ` +
-            `initialize a fresh founder BeeKEM tree because the local ` +
-            `replica did not create this document locally. A ` +
-            `joined writer must bootstrap via a signed invitation acceptance ` +
-            `before they can register ` +
-            `readers cryptographically.`,
-        );
-      }
-      if (!this._kemKeyPair) {
-        throw new Error(
-          `[${this.documentPath}] BeeKEM founder initialization requires a ` +
-            'KEM key pair installed via setKemKeyPair.',
-        );
-      }
-      beekem = new BeeKEM();
-      await beekem.initialize(
-        this._kemKeyPair.privateKey,
-        this._kemKeyPair.publicKey,
-      );
-    } else {
-      if (!this._beekem) {
-        throw new Error(
-          `[${this.documentPath}] BeeKEM tree is not initialized; ` +
-            'cannot register a new reader.',
-        );
-      }
-      beekem = this._beekem.clone();
-    }
-    if (beekem.memberCount >= 2) {
-      throw new Error(
-        `[${this.documentPath}] _prepareBeeKEMReaderRegistration: cannot add another ` +
-          'leaf when the exact existing reader Welcome is unavailable',
-      );
-    }
-
-    // Import the reader's own KEM public key as their leaf. This is
-    // critical for joiner-side decryption: `BeeKEM.processWelcome`
-    // uses the leaf private key (held by the joiner) to decrypt the
-    // first path-key encryption in the Welcome. If the leaf were
-    // seeded with a placeholder key the joiner could never bootstrap.
-    //
-    // Imported as `extractable=true`: BeeKEM's tree-hash computation
-    // (`_computeTreeHashV2`) calls `exportKey('raw', publicKey)` over
-    // every non-blanked tree node, so a non-extractable leaf public
-    // key would crash subsequent `addMember` / `removeMember` calls.
-    // `importEciesPublicKey` defaults to non-extractable for ECIES
-    // recipient-key use, where extractability is wasted; for BeeKEM
-    // leaf use we need the extractable variant.
-    const memberPublicKey = await crypto.subtle.importKey(
-      'raw',
-      readerKemPublicKey as unknown as BufferSource,
-      { name: 'ECDH', namedCurve: 'P-256' },
-      true, // extractable
-      [],
-    );
-    const result = await beekem.addMember(memberPublicKey);
-    const committedReaderKemPublicKeys = new Map(
-      this._readerKemPublicKeys,
-    );
-    committedReaderKemPublicKeys.set(
+    return prepareDocumentBeeKEMReaderRegistration(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
       serializedReader,
-      new Uint8Array(readerKemPublicKey),
+      readerKemPublicKey,
     );
-    // `BeeKEMWelcomeV2.leafIndex` is the node index of the new leaf
-    // (even-numbered slot in the tree-math layout), which is exactly
-    // what `removeMember` consumes.
-    const committedReaderLeafIndices = new Map(this._readerLeafIndices);
-    committedReaderLeafIndices.set(
-      serializedReader,
-      result.welcome.leafIndex,
-    );
-    // Cache the Welcome under its leaf index so a subsequent
-    // `addReader` re-invocation can re-emit it without mutating the
-    // tree. Keyed by leaf index (not identity) so revocation can
-    // clear the cache atomically when the leaf is blanked.
-    const committedWelcomes = new Map(this._beekemWelcomeByLeaf);
-    committedWelcomes.set(
-      result.welcome.leafIndex,
-      copyBeeKEMWelcome(result.welcome),
-    );
-    const welcomeForCaller = copyBeeKEMWelcome(result.welcome);
-    return {
-      welcome: welcomeForCaller,
-      install: () => {
-        this._beekem = beekem;
-        this._beekemInitialized = true;
-        this._readerKemPublicKeys = committedReaderKemPublicKeys;
-        this._readerLeafIndices = committedReaderLeafIndices;
-        this._beekemWelcomeByLeaf = committedWelcomes;
-      },
-    };
   }
 
-  /**
-   * Broadcast a BeeKEM `PathUpdateV2` to every connected peer over the
-   * `beekemPathUpdateV2` protocol. Used by `removeReader` after a
-   * successful `removeMember` rotation (the leaf-blank + path re-key
-   * are both performed inside `removeMember`; no follow-up
-   * `BeeKEM.update()` call is involved).
-   *
-   * Wire format starts with a 4-byte big-endian
-   * document-path length, the UTF-8 path bytes, then the serialized
-   * sync message body (which carries the `pathUpdate` /
-   * `pathUpdateEpochId` / `signature` fields). The message is
-   * **writer-signed unconditionally** (independent of the swarm-wide
-   * `enableSigning` toggle) so a malicious peer cannot inject a
-   * forged PathUpdateV2 that steers surviving readers onto an
-   * attacker-controlled ratchet state.
-   *
-   * Best-effort fan-out: each failed dial is logged but does not
-   * abort the broadcast. A surviving reader that misses the
-   * PathUpdateV2 cannot recover the new epoch with an ordinary load;
-   * recovery requires a recipient-bound re-invitation or explicit
-   * key-recovery flow.
-   */
   private async _distributeBeeKEMPathUpdate(
     pathUpdate: PathUpdateV2,
     pathUpdateEpochId: Uint8Array,
   ): Promise<void> {
-    const message: CRDTSyncMessage<ChangesType> = {
-      documentId: this.documentPath,
-      signatureContext: 'beekem-path-update-v2',
-      pathUpdate: serializePathUpdateV2ForWire(pathUpdate),
+    return distributeDocumentBeeKEMPathUpdate(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      pathUpdate,
       pathUpdateEpochId,
-    };
-
-    // Always writer-sign (mirrors the BeeKEM Welcome flow). Signing
-    // is mandatory here: an unsigned PathUpdateV2 would let any
-    // connected peer rewrite every surviving reader's BeeKEM state.
-    message.signature = await this._signAsWriterUnconditional(message);
-
-    const serialized = this._syncMessageSerializer.serializeSyncMessage(message);
-
-    const payload = this._buildPathPrefixedFrame(
-      'BeeKEM PathUpdateV2',
-      serialized,
     );
-
-    const peers =
-      this.swarm.heliaNode.libp2p
-        .getConnections()
-        ?.map((x) => x.remoteAddr) ?? [];
-
-    const failedPeers: string[] = [];
-    for (const peer of peers) {
-      try {
-        const stream = await this.libp2p.dialProtocol(peer, [beekemPathUpdateV2], {
-            runOnLimitedConnection: true,
-          });
-        await writeStream(stream, [payload]);
-      } catch (err) {
-        failedPeers.push(peer.toString());
-        console.warn(
-          `Failed to send BeeKEM PathUpdateV2 to peer:`,
-          peer.toString(),
-          err,
-        );
-      }
-    }
-
-    if (failedPeers.length > 0) {
-      console.warn(
-        `BeeKEM PathUpdateV2 failed to reach ${failedPeers.length} peer(s).`,
-        'Affected peers cannot decrypt subsequent messages until they receive a recipient-bound re-invitation or other explicit recovery; reloading the document does not deliver the key.',
-      );
-    }
   }
 
-  /**
-   * Handle an inbound `beekemPathUpdateV2` payload (already
-   * de-framed of the path-prefix header by the shared handler in
-   * `peerborne.ts`).
-   *
-   * Validates the writer signature, deserializes the carried
-   * `PathUpdateV2`, applies it to the local BeeKEM tree via
-   * `processPathUpdate`, and installs the resulting document key
-   * under the supplied epoch ID. Mirrors the wire framing used by
-   * `handleBeeKEMWelcomeRequestData`.
-   *
-   * SECURITY: the writer signature is **always** verified, regardless
-   * of the swarm-wide `enableSigning` toggle. An unsigned or
-   * invalid-signature PathUpdateV2 is dropped without applying any
-   * state change. The receiver also validates that the epoch ID it
-   * derives locally matches the sender's `pathUpdateEpochId` -- a
-   * mismatch indicates either a peer with stale local BeeKEM state
-   * or a tampered payload, and is treated as a hard error.
-   *
-   * @internal Invoked by the shared protocol handler in `peerborne.ts`.
-   */
   public async handleBeeKEMPathUpdateRequestData(
     payload: Uint8Array,
     admission?: SharedProtocolHandlerAdmission,
@@ -17297,265 +13585,11 @@ export class PeerborneDocument<
     payload: Uint8Array,
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<void> {
-    try {
-      if (this._isStateApplicationBlocked()) return;
-      let message: CRDTSyncMessage<ChangesType>;
-      try {
-        const stablePayload = copyUnsharedUint8Array(
-          payload,
-          1,
-          MAX_SHARED_PROTOCOL_REQUEST_BYTES,
-          'BeeKEM PathUpdateV2 message',
-        );
-        message = snapshotSyncMessageForContext<ChangesType>(
-          this._syncMessageSerializer.deserializeSyncMessage(stablePayload),
-          'beekem-path-update-v2',
-        );
-      } catch {
-        console.warn('Dropping malformed BeeKEM PathUpdateV2');
-        return;
-      }
-
-      // Defense-in-depth against misrouted payloads (the shared
-      // handler already routes by document path).
-      if (message.documentId !== this.documentPath) {
-        console.warn('Ignoring BeeKEM PathUpdateV2 for the wrong document');
-        return;
-      }
-
-      if (!message.pathUpdate) {
-        console.warn('Dropping BeeKEM PathUpdateV2 without an update payload');
-        return;
-      }
-      let senderEpochId32: Uint8Array;
-      try {
-        senderEpochId32 = copyUnsharedUint8Array(
-          message.pathUpdateEpochId,
-          EPOCH_ID_LENGTH,
-          EPOCH_ID_LENGTH,
-          'BeeKEM PathUpdateV2 epoch ID',
-        );
-      } catch {
-        console.warn('Dropping BeeKEM PathUpdateV2 with a missing or invalid epoch ID');
-        return;
-      }
-
-      // Writer signature is mandatory.
-      const authentication = await this._authenticateMembershipMessage(
-        message,
-        'beekem-path-update-v2',
-      );
-      if (authentication.kind !== 'authenticated') {
-        console.warn(
-          {
-            'missing-signature': 'Dropping BeeKEM PathUpdateV2 without a signature',
-            malformed: 'Dropping malformed BeeKEM PathUpdateV2',
-            'invalid-signature': 'Dropping BeeKEM PathUpdateV2 with an invalid signature',
-            changed: 'Dropping BeeKEM PathUpdateV2 after payload or writer ACL changed during verification',
-          }[authentication.kind],
-        );
-        return;
-      }
-      const { writerKeysVersion } = authentication;
-
-      let pathUpdate: PathUpdateV2;
-      try {
-        pathUpdate = deserializePathUpdateV2FromWire(message.pathUpdate);
-      } catch {
-        console.warn('Dropping malformed authenticated BeeKEM PathUpdateV2');
-        return;
-      }
-
-      // Apply the path update to the local BeeKEM tree. Two failure
-      // modes need different handling here:
-      //
-      //  - **No local BeeKEM state at all**: this peer has not gone
-      //    through founder bootstrap or processed a Welcome yet, so
-      //    initializing a fresh founder tree on the fly would only
-      //    produce a different root than the sender's. The
-      //    epoch-ID gate further down would reject it, but that
-      //    would also do unnecessary cryptographic work and (worse)
-      //    leave a stranded fresh tree behind for the next
-      //    PathUpdateV2 to confuse. Drop the message explicitly and
-      //    log. A document load cannot recover the key because the
-      //    load response is encrypted under it; the peer needs a
-      //    recipient-bound Welcome or another explicit key-recovery
-      //    path.
-      //
-      //  - **Stale local state**: `processPathUpdate` throws (the
-      //    sender's path doesn't intersect our blanked path, or
-      //    our tree state has drifted). Surface the failure but
-      //    do not crash the inbound handler.
-      if (!this._beekemInitialized || !this._beekem) {
-        console.warn(
-          'Dropping BeeKEM PathUpdateV2 without initialized local BeeKEM state',
-        );
-        return;
-      }
-      let signedBySenderLeafOwner: boolean;
-      try {
-        signedBySenderLeafOwner = await this._isSignedBySenderLeafOwner(
-          pathUpdate.senderLeafIndex,
-          authentication,
-        );
-      } catch {
-        signedBySenderLeafOwner = false;
-      }
-      if (!signedBySenderLeafOwner) {
-        console.warn(
-          'Dropping BeeKEM PathUpdateV2 not signed by its sender leaf owner',
-        );
-        return;
-      }
-      const parentBeeKEM = this._beekem;
-      const parentGeneration = parentBeeKEM.generation;
-      const beekem = parentBeeKEM.clone();
-      let rootSecret: Uint8Array;
-      let disposition: 'applied' | 'duplicate';
-      try {
-        // Members join only through this replica's own addMember and leave
-        // only through its own removeReader. A remote update that adds or
-        // blanks a leaf could plant one its signer controls, and one that
-        // replaces the signer's leaf key would hide that leaf from the
-        // identity-bound lookup removeReader uses to revoke it.
-        ({ rootSecret, disposition } =
-          await beekem.processPathUpdateTransactionally(
-            pathUpdate,
-            async (appliedRoot, appliedDisposition) => ({
-              rootSecret: appliedRoot,
-              disposition: appliedDisposition,
-            }),
-            { fixedLeaves: true },
-          ));
-      } catch (error) {
-        if (error instanceof BeeKEMCompetingEpochError) {
-          const stop = () => {
-            if (
-              this._bootstrapLoadApplicationState === 'pending' ||
-              this._bootstrapLoadApplicationState === 'poisoned' ||
-              this._beekem !== parentBeeKEM ||
-              parentBeeKEM.generation !== parentGeneration ||
-              this._writerKeysVersion !== writerKeysVersion
-            ) {
-              return;
-            }
-            this._competingBeeKEMGeneration = error.generation;
-            this._markDocumentStatePoisoned();
-            console.warn(
-              'Stopped document after an authenticated competing BeeKEM epoch',
-            );
-            if (this._beekemForkGuard) {
-              const persisted = this._beekemForkGuard.quarantine(error.generation);
-              // Close drains this queue and therefore must run outside its slot.
-              void this.close().catch(() => {});
-              return persisted.catch(() => {
-                console.warn('Unable to confirm the durable BeeKEM fork stop');
-              });
-            }
-          };
-          if (this._beekemForkGuard) {
-            // This frame entered the queue while the stream was active. Its
-            // authenticated local safety stop survives later stream expiry.
-            await stop();
-          } else {
-            await runSharedProtocolMutation(admission, stop);
-          }
-        } else {
-          console.warn('Failed to apply BeeKEM PathUpdateV2');
-        }
-        return;
-      }
-      if (this._writerKeysVersion !== writerKeysVersion) {
-        console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
-        return;
-      }
-
-      // Validate the sender's epoch ID against our locally-derived
-      // value. The wire carries the FULL 32-byte HKDF output and the
-      // keychain installs under the same 32-byte ID -- no truncation
-      // step on either side, so the wire-format and storage key are
-      // byte-identical to what both ends will key on for future
-      // encrypted-block lookups.
-      const localEpochId32 = await deriveEpochIdFromRootSecret(rootSecret);
-      if (!equalBytes(localEpochId32, senderEpochId32)) {
-        console.warn('Dropping BeeKEM PathUpdateV2 with a mismatched epoch ID');
-        return;
-      }
-      // The committed tree already applied this exact update together with
-      // its epoch key, so a redelivery has nothing left to install.
-      if (disposition === 'duplicate') {
-        console.debug('Ignoring duplicate BeeKEM PathUpdateV2');
-        return;
-      }
-
-      const newKey = await deriveDocumentKeyFromRootSecret(rootSecret);
-      let epochClaimCommit: CapturedDataMethod;
-      try {
-        const prepareEpochKey = capturePreparedDataMethod(
-          this._keychain,
-          'prepareEpochKey',
-          'PathUpdateV2 keychain prepareEpochKey',
-        );
-        const preparedEpoch = await documentReflectApply(
-          prepareEpochKey.method,
-          prepareEpochKey.receiver,
-          [localEpochId32, newKey as unknown as DocumentKey],
-        );
-        epochClaimCommit = capturePreparedDataMethod(
-          preparedEpoch,
-          'claimCommit',
-          'Prepared PathUpdateV2 epoch claimCommit',
-        );
-      } catch {
-        console.error('Failed to stage BeeKEM-derived epoch key');
-        return;
-      }
-      if (this._writerKeysVersion !== writerKeysVersion) {
-        console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
-        return;
-      }
-
-      try {
-        const committed = await runSharedProtocolMutation(admission, () => {
-          const currentGeneration = this._beekem?.generation;
-          const incomingGeneration = beekem.generation;
-          if (
-            currentGeneration == null ||
-            incomingGeneration == null ||
-            !canCommitBeeKEMPathUpdate(
-              currentGeneration,
-              incomingGeneration,
-              this._beekem === parentBeeKEM && currentGeneration === parentGeneration,
-              this._writerKeysVersion === writerKeysVersion,
-            )
-          ) {
-            throw new Error('BeeKEM parent or writer ACL changed before PathUpdate commit');
-          }
-          const epochCommit = this._claimPreparedCommit(
-            epochClaimCommit,
-            'PathUpdateV2 epoch commit claim',
-          );
-          try {
-            finalizePreparedCommitClaim(
-              epochCommit,
-              'PathUpdateV2 epoch commit claim',
-            );
-            this._beekem = beekem;
-          } catch (error) {
-            this._markDocumentStatePoisoned();
-            throw error;
-          }
-        });
-        if (!committed.admitted) return;
-      } catch {
-        console.error('Failed to install BeeKEM-derived epoch key');
-        return;
-      }
-
-      console.log('Installed BeeKEM-derived epoch key via PathUpdateV2');
-    } catch {
-      console.error('Shared BeeKEM PathUpdateV2 handling failed');
-    }
+    return handleDocumentBeeKEMPathUpdateRequestDataUnlocked(
+      this as unknown as DocumentBeeKEMSessionHost<ChangesType, PrivateKey, PublicKey, DocumentKey>,
+      payload,
+      admission,
+    );
   }
 
 }

@@ -23,7 +23,8 @@
       "witness": "beekemTransition_domain",
       "consumers": [
         "packages/core/src/beekem/beekem.ts",
-        "packages/core/src/peerborne-document.ts"
+        "packages/core/src/document-beekem-session.ts",
+        "packages/core/src/document-checkpoint-session.ts"
       ],
       "verifiedTargets": [
         "classifyBeeKEMGeneration_ensures",
@@ -350,7 +351,7 @@
       ],
       "witness": "canonicalEncoding_domain",
       "consumers": [
-        "packages/core/src/peerborne-document.ts",
+        "packages/core/src/document-membership-manager.ts",
         "packages/core/src/ucan-acl.ts",
         "packages/core/src/initial-load-challenge.ts",
         "packages/core/src/load-security-state.ts",
