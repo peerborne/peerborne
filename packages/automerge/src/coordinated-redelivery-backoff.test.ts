@@ -25,7 +25,8 @@ test('a frame that cannot be released does not loop redelivery requests or answe
   const isRequest = (publication: { data: Uint8Array }) =>
     isDocumentRedeliveryFrame(publication.data);
   const nextRequest = async (within: number) => {
-    for (let waited = 0; waited < within; waited += 10) {
+    const deadline = Date.now() + within;
+    while (Date.now() < deadline) {
       const index = g.publications.findIndex(
         (publication) => publication.sender === 2 && isRequest(publication),
       );

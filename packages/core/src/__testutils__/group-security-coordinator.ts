@@ -6,6 +6,7 @@ import {
 } from '../group-security-coordinator.js';
 import { createGroupSecurityDurableAcceptance } from '../group-security-durable-acceptance.js';
 import {
+  CreateGroupCommitInput,
   GroupKeyPackage,
   GroupSecurityCommit,
   GroupSecurityPublicState,
