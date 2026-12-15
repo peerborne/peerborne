@@ -3082,7 +3082,9 @@ export class PeerborneDocument<
   /**
    * Keep the delivered history of the document changes in `waiting`, which
    * this tree delivered and which wait for a dependency, within one change
-   * frame in all.
+   * frame in all. A change that other kept history already describes is not
+   * kept again, so a later delivery of part of that history, such as from an
+   * author that reopened from an earlier checkpoint, does not displace it.
    */
   private _rememberWaitingNodes(
     rootId: string | undefined,
@@ -3092,6 +3094,9 @@ export class PeerborneDocument<
     if (waiting.size === 0) return;
     const nodes = (this._waitingNodes ??= new Map());
     for (const cid of nodes.keys()) if (!this._isWaiting(cid)) nodes.delete(cid);
+    const kept = [...nodes].map(
+      ([cid, { node }]) => [cid, describedCids(cid, node)] as const,
+    );
     const described = describedCids(
       this._lastSyncMessage?.changeId,
       this._lastSyncMessage?.changes,
@@ -3101,6 +3106,12 @@ export class PeerborneDocument<
     for (const [cid, node] of [
       ...findInlineNodes(rootId, root, waiting),
     ].reverse()) {
+      if (
+        kept.some(
+          ([other, cids]) => other !== cid && nodes.has(other) && cids.has(cid),
+        )
+      )
+        continue;
       const copy = carryRemoteSubtree(
         cid,
         node,

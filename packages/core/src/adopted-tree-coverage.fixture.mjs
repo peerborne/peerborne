@@ -178,13 +178,26 @@ const withoutChange = (node, cid) => {
   return copy;
 };
 
+// Pseudorandom printable text of `length` characters, which compression
+// barely shrinks.
+const noise = (seed, length) => {
+  let x = seed;
+  const chars = [];
+  for (let i = 0; i < length; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    chars.push(String.fromCharCode(33 + ((x >>> 16) % 94)));
+  }
+  return chars.join('');
+};
+
 /**
  * An author's seven changes, a second device that misses the first, so the
- * changes of the frames from index `first` on wait until the frame at index
- * `supplier` supplies it, and the author reopened from a checkpoint taken
- * before the last two.
+ * changes of the frames at the `waiting` indexes wait until the frame at
+ * index `supplier` supplies it, and the author reopened from a checkpoint
+ * taken before the last two. Each change sets a value of `size` characters,
+ * or a number without one.
  */
-async function waitedInSeveralFrames(t, adapter, first, supplier) {
+async function waitedInSeveralFrames(t, adapter, waiting, supplier, size) {
   const fixtures = [];
   t.after(() =>
     Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
@@ -195,18 +208,16 @@ async function waitedInSeveralFrames(t, adapter, first, supplier) {
   const b = await replicaOf(a, 2, { adapter });
   fixtures.push(b);
   const frames = [];
-  for (let i = 1; i <= 5; i++) {
-    await set(a, adapter, `k${i}`, i);
+  let checkpoint;
+  for (let i = 1; i <= 7; i++) {
+    if (i === 6) checkpoint = await a.document.exportPlaintextCheckpoint();
+    await set(a, adapter, `k${i}`, size === undefined ? i : noise(i, size));
     frames.push(await publishedMessage(a));
   }
-  const checkpoint = await a.document.exportPlaintextCheckpoint();
-  for (let i = 6; i <= 7; i++) {
-    await set(a, adapter, `k${i}`, i);
-    frames.push(await publishedMessage(a));
-  }
+  const newest = contents(a).k7;
 
   const missing = frames[0].changeId;
-  for (const frame of frames.slice(first))
+  for (const frame of waiting.map((index) => frames[index]))
     assert.equal(
       await b.document.sync(
         await signedMessage(a, {
@@ -218,7 +229,7 @@ async function waitedInSeveralFrames(t, adapter, first, supplier) {
     );
   assert.equal(contents(b).k7, undefined);
   assert.equal(await b.document.sync(frames[supplier]), true);
-  assert.equal(contents(b).k7, 7);
+  assert.equal(contents(b).k7, newest);
 
   await a.close();
   fixtures.splice(fixtures.indexOf(a), 1);
@@ -232,7 +243,7 @@ async function waitedInSeveralFrames(t, adapter, first, supplier) {
   fixtures.push(restored);
   await restored.document.restorePlaintextCheckpoint(checkpoint);
   await restored.document.open();
-  assert.equal(contents(restored).k5, 5);
+  assert.equal(contents(restored).k5, contents(b).k5);
   assert.equal(contents(restored).k6, undefined);
   return { b, restored, frames };
 }
@@ -268,6 +279,25 @@ async function until(label, predicate) {
   }
 }
 
+async function answersSyncRequest(b, restored, frames) {
+  assert.equal(b.document._lastSyncMessage.changeId, frames[4].changeId);
+  const published = b.stats.publishedFrames;
+  link(restored, b);
+
+  await restored.document.requestSync();
+  await until(
+    'the second device replies',
+    () => b.stats.publishedFrames > published,
+  );
+  const reply = await publishedMessage(b);
+  assert.equal(reply.changeId, frames[6].changeId);
+  await until(
+    'the author recovers its changes',
+    () => contents(restored).k7 === contents(b).k7,
+  );
+  assert.deepEqual(contents(restored), contents(b));
+}
+
 for (const adapter of ['yjs', 'automerge']) {
   test(`${adapter}: a device whose waiting changes arrived in several frames answers their restored author's sync request with the newest`, async (t) => {
     // Five changes wait in one frame and the last in another, until the frame
@@ -275,30 +305,35 @@ for (const adapter of ['yjs', 'automerge']) {
     const { b, restored, frames } = await waitedInSeveralFrames(
       t,
       adapter,
-      5,
+      [5, 6],
       4,
     );
-    assert.equal(b.document._lastSyncMessage.changeId, frames[4].changeId);
-    const published = b.stats.publishedFrames;
-    link(restored, b);
+    await answersSyncRequest(b, restored, frames);
+  });
 
-    await restored.document.requestSync();
-    await until(
-      'the second device replies',
-      () => b.stats.publishedFrames > published,
+  test(`${adapter}: a device keeps the newest waiting history when an earlier part of it arrives again`, async (t) => {
+    // Six changes wait in the newest frame, whose history and the earlier
+    // frame's together exceed a change frame, and an earlier frame then
+    // delivers three of them again, as an author that reopened from an
+    // earlier checkpoint replies.
+    const { b, restored, frames } = await waitedInSeveralFrames(
+      t,
+      adapter,
+      [6, 3],
+      4,
+      170_000,
     );
-    const reply = await publishedMessage(b);
-    assert.equal(reply.changeId, frames[6].changeId);
-    await until(
-      'the author recovers its changes',
-      () => contents(restored).k7 === 7,
-    );
-    assert.deepEqual(contents(restored), contents(b));
+    await answersSyncRequest(b, restored, frames);
   });
 
   test(`${adapter}: a device whose waiting changes arrived in several frames carries the newest to their restored author`, async (t) => {
     // Four changes wait in one frame, then one in each of two later frames.
-    const { b, restored } = await waitedInSeveralFrames(t, adapter, 4, 0);
+    const { b, restored } = await waitedInSeveralFrames(
+      t,
+      adapter,
+      [4, 5, 6],
+      0,
+    );
     await set(b, adapter, 'next', 8);
     assert.equal(await restored.document.sync(await publishedMessage(b)), true);
     assert.deepEqual(contents(restored), contents(b));
