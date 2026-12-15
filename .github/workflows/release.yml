@@ -94,7 +94,7 @@ jobs:
           PEERBORNE_RELEASE_BROWSERS: chromium,firefox,webkit
       - uses: actions/upload-artifact@v7
         with:
-          name: npm-release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: npm-release-artifacts-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/peerborne-release/*.tgz
             ${{ runner.temp }}/peerborne-release/release-manifest.json
@@ -129,7 +129,7 @@ jobs:
       - run: npm install --global npm@11.21.1
       - uses: actions/download-artifact@v8
         with:
-          name: npm-release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: npm-release-artifacts-${{ github.run_id }}
           path: ${{ runner.temp }}/peerborne-release
       - name: Publish and promote with npm Trusted Publishing
         env:

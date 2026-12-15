@@ -40,6 +40,27 @@ import { yjsActorBinding } from './actor-binding.js';
 import { encodeIntegratedStateAsUpdateV2 } from './integrated-update.js';
 import { recordYjsOperationTargets } from './operation-targets.js';
 
+const MAX_YJS_DELETE_RANGE_CLOCKS = 64 * 1024 * 1024;
+const EMPTY_YJS_UPDATE_V2 = encodeStateAsUpdateV2(new Doc());
+
+function assertValidYjsUpdateDeleteSet(update: Uint8Array): void {
+  const { ds } = decodeUpdateV2(update);
+  for (const [, ranges] of ds.clients) {
+    for (const { clock, len } of ranges) {
+      if (
+        !Number.isInteger(clock) ||
+        !Number.isInteger(len) ||
+        clock < 0 ||
+        len < 0 ||
+        !Number.isSafeInteger(clock + len) ||
+        len > MAX_YJS_DELETE_RANGE_CLOCKS
+      ) {
+        throw new RangeError('Yjs update delete-set range exceeds safe bounds');
+      }
+    }
+  }
+}
+
 export type YjsDocumentChangeHandler = PeerborneDocumentChangeHandler<
   Doc,
   CryptoKey
@@ -483,6 +504,7 @@ export class YjsProvider
     const prepareSnapshot = (changes: Uint8Array) => {
       const owned = new Uint8Array(changes);
       return stage((value) => {
+        assertValidYjsUpdateDeleteSet(owned);
         applyUpdateV2(value, owned);
         return owned;
       });
@@ -506,6 +528,7 @@ export class YjsProvider
       prepareRemote: (changes, options) => {
         const owned = new Uint8Array(changes);
         return stage((value) => {
+          assertValidYjsUpdateDeleteSet(owned);
           applyUpdateV2(value, owned);
           return owned;
         }, options);
@@ -530,6 +553,10 @@ export class YjsProvider
     _message: string,
     changeFn: (doc: Doc) => void,
   ): [Doc, Uint8Array] {
+    const savedPendingStructs = document.store.pendingStructs;
+    const savedPendingDs = document.store.pendingDs;
+    document.store.pendingStructs = null;
+    document.store.pendingDs = null;
     const updates: Uint8Array[] = [];
     const onUpdate = (update: Uint8Array) => {
       updates.push(update);
@@ -544,11 +571,37 @@ export class YjsProvider
       throw new PartialLocalChangeError(error, document, changes());
     } finally {
       document.off('updateV2', onUpdate);
+      if (savedPendingStructs !== null) {
+        const currentPendingStructs = document.store
+          .pendingStructs as unknown as typeof savedPendingStructs;
+        if (currentPendingStructs === null) {
+          document.store.pendingStructs = savedPendingStructs;
+        } else {
+          document.store.pendingStructs = savedPendingStructs;
+          applyUpdateV2(document, currentPendingStructs.update);
+        }
+      }
+      if (savedPendingDs !== null) {
+        const currentPendingDs = document.store
+          .pendingDs as unknown as typeof savedPendingDs;
+        if (currentPendingDs === null) {
+          document.store.pendingDs = savedPendingDs;
+        } else {
+          document.store.pendingDs = mergeUpdatesV2([
+            savedPendingDs,
+            currentPendingDs,
+          ]);
+        }
+      }
+      if (savedPendingStructs !== null || savedPendingDs !== null) {
+        applyUpdateV2(document, EMPTY_YJS_UPDATE_V2);
+      }
     }
     return [document, changes()];
   }
 
   remoteChange(document: Doc, changes: Uint8Array): Doc {
+    assertValidYjsUpdateDeleteSet(changes);
     applyUpdateV2(document, changes);
     return document;
   }

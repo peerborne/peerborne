@@ -9,7 +9,9 @@ import {
   encodeStateVector,
   Map as YMap,
   mergeUpdatesV2,
+  UpdateEncoderV2,
 } from 'yjs';
+import * as encoding from 'lib0/encoding';
 import {
   ACLActorUnavailableError,
   ACLMergeDependencyError,
@@ -4161,6 +4163,24 @@ describe('YjsJSONSerializer', () => {
     );
   });
 
+  test('deserializeSyncMessage rejects non-canonical base64 in binary fields', () => {
+    const serializer = new YjsJSONSerializer();
+    for (const payload of [
+      { signatureContext: 'ordinary-sync-v1', documentId: 'doc', eciesSealed: 'AB==' },
+      { signatureContext: 'ordinary-sync-v1', documentId: 'doc', keychainChanges: 'AB==' },
+      {
+        signatureContext: 'ordinary-sync-v1',
+        documentId: 'doc',
+        snapshot: { state: 'AA==', lastChangeNodeCID: 'cid', compactedCount: 1, signature: 'AB==', timestamp: 1 },
+      },
+    ]) {
+      const wire = buildWire(payload);
+      expect(() => serializer.deserializeSyncMessage(wire)).toThrow(
+        /Invalid sync message.*canonical base64/,
+      );
+    }
+  });
+
   test('reserializes snapshot fields verbatim so the signature covers an injected publicKey', () => {
     const serializer = new YjsJSONSerializer();
     const wire = buildWire({
@@ -4451,5 +4471,89 @@ describe('YjsProvider versions', () => {
       provider.coversVersion(document, provider.encodeVersion(document)),
     ).toBe(true);
     expect(provider.coversVersion(document, new Uint8Array([0, 0]))).toBe(true);
+  });
+});
+
+describe('YjsProvider pending isolation, delete-set bounds, and ACL clientID preservation', () => {
+  test('localChange does not fold unblocked remote pendingStructs into the returned local update', () => {
+    const provider = new YjsProvider();
+    const author = provider.newDocument();
+    author.clientID = 1001;
+    const remote = provider.newDocument();
+    remote.clientID = 2002;
+
+    // Author creates item 0; remote depends on author item 0 and creates item 0.
+    const authorClone = provider.newDocument();
+    authorClone.clientID = 1001;
+    const [, firstLocal] = provider.localChange(authorClone, 'first', (doc) => {
+      doc.getText('t').insert(0, 'A');
+    });
+    provider.remoteChange(remote, firstLocal);
+    const [, remoteDependent] = provider.localChange(remote, 'remote', (doc) => {
+      doc.getText('t').insert(1, 'B');
+    });
+
+    // Receive remoteDependent out of order on `author` BEFORE `author` creates its own clock 0.
+    provider.remoteChange(author, remoteDependent);
+    expect(provider.hasPendingChanges(author)).toBe(true);
+
+    // Local change on `author` satisfies remoteDependent's dependency (client 1001 clock 0),
+    // so remoteDependent integrates into `author`, but the returned local update must ONLY
+    // contain client 1001's structs (never client 2002's structs).
+    const [, localUpdate] = provider.localChange(author, 'local', (doc) => {
+      doc.getText('t').insert(0, 'A');
+    });
+    expect(provider.hasPendingChanges(author)).toBe(false);
+    expect(author.getText('t').toString()).toBe('AB');
+
+    const localClients = new Set(
+      decodeUpdateV2(localUpdate).structs.map((s) => s.id.client),
+    );
+    expect(localClients).toEqual(new Set([1001]));
+  });
+
+  test('remoteChange and session reject updates with oversized DeleteSet ranges', () => {
+    const encoder = new UpdateEncoderV2();
+    // 0 struct clients
+    encoding.writeVarUint(encoder.restEncoder, 0);
+    // 1 delete-set client (client 1, 1 range: clock 0, len 64 MiB + 1)
+    encoding.writeVarUint(encoder.restEncoder, 1);
+    encoder.resetDsCurVal();
+    encoding.writeVarUint(encoder.restEncoder, 1);
+    encoding.writeVarUint(encoder.restEncoder, 1);
+    encoder.writeDsClock(0);
+    encoder.writeDsLen(64 * 1024 * 1024 + 1);
+    const oversized = encoder.toUint8Array();
+
+    const provider = new YjsProvider();
+    const doc = provider.newDocument();
+    expect(() => provider.remoteChange(doc, oversized)).toThrow(RangeError);
+
+    const session = provider.createDocumentSession(doc);
+    try {
+      expect(() => session.prepareRemote(oversized)).toThrow(RangeError);
+      expect(() => session.prepareSnapshot!(oversized)).toThrow(RangeError);
+    } finally {
+      session.close();
+    }
+  });
+
+  test('YjsACL.merge preserves bound clientID when incoming update carries a colliding clientID', async () => {
+    const acl = new YjsACL();
+    const boundActor = '424242';
+    acl.actorBinding.setLocalActor(boundActor);
+
+    // Craft a valid ACL update authored with the exact same colliding clientID 424242.
+    const peerAcl = new YjsACL();
+    peerAcl.actorBinding.setLocalActor(boundActor);
+    const collidingUpdate = await peerAcl.add(key1);
+
+    expect(acl.merge(collidingUpdate)).toBe(true);
+
+    // Subsequent local ACL mutation must still be authored by boundActor.
+    const nextUpdate = await acl.add(key2);
+    expect(acl.actorBinding.changeActors(nextUpdate)).toEqual(
+      new Set([boundActor]),
+    );
   });
 });

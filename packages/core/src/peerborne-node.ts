@@ -16,6 +16,7 @@ import {
   PeerborneConfig,
   IceServer,
   cloneIceServer,
+  fragmentedGossipsub,
   resolveIceServers,
 } from './peerborne-config.js';
 import { Peerborne } from './peerborne.js';
@@ -26,7 +27,6 @@ import { AuthProvider } from './auth-provider.js';
 import { ACLProvider } from './acl-provider.js';
 import { KeychainProvider } from './keychain-provider.js';
 import { LoadMessageSerializer } from './load-request-serializer.js';
-import { gossipsub } from '@libp2p/gossipsub';
 import { autoNAT } from '@libp2p/autonat';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
 import { identify } from '@libp2p/identify';
@@ -139,7 +139,7 @@ export const defaultNodeConfig = (
           dcutr: dcutr(),
           autoNAT: autoNAT(),
           ping: ping(),
-          pubsub: gossipsub({
+          pubsub: fragmentedGossipsub({
             allowPublishToZeroTopicPeers: true,
             runOnLimitedConnection: true,
             emitSelf: false,

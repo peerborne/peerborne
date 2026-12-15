@@ -153,6 +153,10 @@ export function peerborneReducer<
         };
       }
       case OPEN_DOCUMENT: {
+        if (action.documentRef.retired) {
+          console.warn('Ignoring retired document in OPEN_DOCUMENT:', action.documentId);
+          return state;
+        }
         if (Object.hasOwn(state.documents, action.documentId)) {
           console.warn('Overwriting already open document:', action.documentId);
         }

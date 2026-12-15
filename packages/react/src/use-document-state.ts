@@ -136,7 +136,14 @@ export function usePeerborneDocumentState<
         if (!active || !result.docRef) return;
 
         const cachedResult = openTaskResults.get(documentPath);
-        const docRef = (cachedResult?.docRef || result.docRef) as PeerborneDocument<
+        const activeCached =
+          cachedResult?.docRef && !cachedResult.docRef.retired
+            ? cachedResult
+            : undefined;
+        if (cachedResult && !activeCached) {
+          openTaskResults.delete(documentPath);
+        }
+        const docRef = (activeCached?.docRef || result.docRef) as PeerborneDocument<
           DocType,
           ChangesType,
           ChangeFnType,
@@ -145,7 +152,7 @@ export function usePeerborneDocumentState<
           DocumentKey
         >;
         let { readers: activatedReaders, writers: activatedWriters } = result;
-        if (!cachedResult && retainedDocuments.has(docRef)) {
+        if (!activeCached && retainedDocuments.has(docRef)) {
           [activatedReaders, activatedWriters] = await Promise.all([
             docRef.getReaders(),
             docRef.getWriters(),
@@ -248,15 +255,34 @@ export function usePeerborneDocumentState<
     (fn: ChangeFnType, message?: string) => {
       const docRef = docCache[documentCacheKey];
       if (!docRef) return;
-      Promise.resolve(docRef.change(fn, message)).catch((error: unknown) => {
-        setActivationFailure({
-          key: activationKey,
-          error: error instanceof Error ? error : new Error(String(error)),
+      Promise.resolve(docRef.change(fn, message))
+        .then(() => {
+          if (docRef.retired) {
+            hookCaches.openTasks.delete(documentPath);
+            hookCaches.openTaskResults.delete(documentPath);
+            deleteCacheEntry(setDocCache, documentCacheKey);
+            deleteCacheEntry(setDocDataCache, documentCacheKey);
+            deleteCacheEntry(setDocReadersCache, documentCacheKey);
+            deleteCacheEntry(setDocWritersCache, documentCacheKey);
+          }
+        })
+        .catch((error: unknown) => {
+          if (docRef.retired) {
+            hookCaches.openTasks.delete(documentPath);
+            hookCaches.openTaskResults.delete(documentPath);
+            deleteCacheEntry(setDocCache, documentCacheKey);
+            deleteCacheEntry(setDocDataCache, documentCacheKey);
+            deleteCacheEntry(setDocReadersCache, documentCacheKey);
+            deleteCacheEntry(setDocWritersCache, documentCacheKey);
+          }
+          setActivationFailure({
+            key: activationKey,
+            error: error instanceof Error ? error : new Error(String(error)),
+          });
         });
-      });
     },
     {
-      readers: docReadersCache[documentCacheKey],
+      readers: docReadersCache[documentCacheKey] ?? [],
       resendReaderWelcome: async (
         user: PublicKey,
         readerKemPublicKey: Uint8Array,
@@ -266,7 +292,7 @@ export function usePeerborneDocumentState<
       removeReader: async (user: PublicKey) => {
         await requireOpenDocument().removeReader(user);
       },
-      writers: docWritersCache[documentCacheKey],
+      writers: docWritersCache[documentCacheKey] ?? [],
       addWriter: async (user: PublicKey) => {
         await requireOpenDocument().addWriter(user);
       },

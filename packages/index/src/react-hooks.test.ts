@@ -188,4 +188,39 @@ describe('useDefineIndexes', () => {
     await waitFor(() => expect(definitions.size).toBe(0));
     expect(events).toEqual(['define:items:default', 'remove:items', 'define:items:v2', 'remove:items']);
   });
+
+  test('removes an index when unmounted while defineIndex is still in flight', async () => {
+    const definitions = new Map<string, IndexDefinition>();
+    let resolveDefine!: () => void;
+    const defineStarted = new Promise<void>((resolve) => {
+      resolveDefine = resolve;
+    });
+    let releaseDefine!: () => void;
+    const defineGate = new Promise<void>((resolve) => {
+      releaseDefine = resolve;
+    });
+    const manager = {
+      async defineIndex(definition: IndexDefinition) {
+        resolveDefine();
+        await defineGate;
+        definitions.set(definition.name, definition);
+      },
+      async removeIndex(name: string) {
+        definitions.delete(name);
+      },
+    } as unknown as IndexManager<unknown>;
+    const def: IndexDefinition = {
+      version: 2,
+      name: 'inflight',
+      collectionPrefix: '/inflight/',
+      fields: [{ path: 'title', type: 'string' }],
+    };
+
+    const { unmount } = renderHook(() => useDefineIndexes(manager, [def]));
+    await defineStarted;
+    unmount();
+    releaseDefine();
+
+    await waitFor(() => expect(definitions.size).toBe(0));
+  });
 });

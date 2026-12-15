@@ -95,4 +95,32 @@ describe('runRenderGateway', () => {
       logSpy.mockRestore()
     }
   })
+
+  it('stops the relay server when gateway startup fails', async () => {
+    const stopRelay = jest.fn(async () => undefined)
+    const deps: RenderGatewayDeps = {
+      mkdir: jest.fn(async () => undefined) as unknown as RenderGatewayDeps['mkdir'],
+      prepareRenderIdentity: jest.fn(async () => undefined),
+      startRelayServer: jest.fn(async () => ({
+        peerId: '12D3KooWTestRelay',
+        stop: stopRelay,
+      })),
+      startRelayGateway: jest.fn(async () => {
+        throw new Error('gateway port in use')
+      }),
+    }
+
+    await expect(
+      runRenderGateway(
+        {
+          PORT: '10000',
+          RELAY_GATEWAY_SECRET: VALID_SECRET,
+          RELAY_IDENTITY_SEED: VALID_SEED,
+        },
+        deps,
+        { handleSignals: false },
+      ),
+    ).rejects.toThrow('gateway port in use')
+    expect(stopRelay).toHaveBeenCalledTimes(1)
+  })
 })

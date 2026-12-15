@@ -43,7 +43,12 @@ export class AutomergeJSONSerializer extends EncodedChangesJSONSerializer<
   }
 
   protected override decodeChangesLeafFromWire(wire: string[]): BinaryChange[] {
-    return deserializeBinaryChanges(wire);
+    if (!Array.isArray(wire)) {
+      throw new Error('Invalid serialized changes: expected string[]');
+    }
+    return wire.map((entry) =>
+      this.decodeCanonicalBase64(entry, 'changes'),
+    ) as BinaryChange[];
   }
 
   protected override encodeSnapshotStateForWire(state: unknown): unknown {
@@ -63,6 +68,8 @@ export class AutomergeJSONSerializer extends EncodedChangesJSONSerializer<
         )})`,
       );
     }
-    return deserializeBinaryChanges(raw);
+    return raw.map((entry) =>
+      this.decodeCanonicalBase64(entry, fieldLabel),
+    ) as BinaryChange[];
   }
 }

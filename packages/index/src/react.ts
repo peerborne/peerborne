@@ -104,11 +104,15 @@ export function useDefineIndexes(
         try {
           await enqueueManagerIndexOp(manager, def.name, async () => {
             if (cancelled) return;
-            await manager.defineIndex(def);
-          });
-          if (!cancelled) {
             names.push(def.name);
-          }
+            try {
+              await manager.defineIndex(def);
+            } catch (err) {
+              const idx = names.lastIndexOf(def.name);
+              if (idx !== -1) names.splice(idx, 1);
+              throw err;
+            }
+          });
         } catch (err) {
           allSucceeded = false;
           console.warn(`useDefineIndexes: failed to define index "${def.name}"`, err);

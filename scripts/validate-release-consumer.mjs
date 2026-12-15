@@ -56,6 +56,7 @@ try {
   run('npm', ['install', '--no-audit', '--no-fund', ...tarballs], consumer);
   await auditConsumer(consumer, 'production-audit', true);
   await assertInstalledArtifacts(consumer, release.artifacts);
+  await verifyGossipSubRpcFragmentation(consumer);
   await verifyLargeCatchUp(consumer);
   run(
     'npm',
@@ -198,6 +199,72 @@ for (const specifier of ${JSON.stringify(specifiers)}) {
 } finally {
   if (process.env.PEERBORNE_RELEASE_KEEP_CONSUMER !== '1')
     await rm(consumer, { recursive: true, force: true });
+}
+
+async function verifyGossipSubRpcFragmentation(consumer) {
+  await writeFile(
+    resolve(consumer, 'gossipsub-fragmentation.mjs'),
+    `
+import assert from 'node:assert/strict';
+import { defaultBootstrapConfig, defaultConfig } from '@peerborne/core';
+import { defaultNodeConfig } from '@peerborne/core/node';
+
+const createMockComponents = () => ({
+  peerId: {
+    toString: () => '12D3KooWConsumerTestPeer',
+    toMultihash: () => ({ bytes: new Uint8Array([1, 2, 3]) }),
+    publicKey: { type: 'Ed25519', raw: new Uint8Array(32) },
+  },
+  registrar: {
+    handle() {},
+    unhandle() {},
+    register() {},
+    unregister() {},
+  },
+  connectionManager: {
+    getConnections: () => [],
+  },
+  peerStore: {},
+  events: new EventTarget(),
+  logger: {
+    forComponent: () => Object.assign(() => {}, { error() {}, trace() {} }),
+  },
+  metrics: undefined,
+});
+
+for (const factory of [
+  defaultConfig(defaultBootstrapConfig([])).helia.libp2p.services.pubsub,
+  defaultNodeConfig(defaultBootstrapConfig([])).helia.libp2p.services.pubsub,
+]) {
+  const service = factory(createMockComponents());
+  const pushed = [];
+  service.streamsOutbound.set('peer-iwant', {
+    push(data) {
+      pushed.push(data);
+      return true;
+    },
+  });
+  const payload = new Uint8Array(1_600_000).fill(0x42);
+  const ok = service.sendRpc('peer-iwant', {
+    subscriptions: [],
+    messages: [
+      { topic: 'doc-topic', data: payload },
+      { topic: 'doc-topic', data: payload },
+      { topic: 'doc-topic', data: payload },
+    ],
+  });
+  assert.equal(ok, true, 'expected fragmented sendRpc to succeed');
+  assert.ok(pushed.length >= 2, 'expected >4 MiB RPC to fragment into multiple frames');
+  for (const frame of pushed) {
+    assert.ok(
+      frame.byteLength <= 4 * 1024 * 1024,
+      'expected every outbound GossipSub RPC frame to fit within 4 MiB',
+    );
+  }
+}
+`,
+  );
+  run('node', ['gossipsub-fragmentation.mjs'], consumer);
 }
 
 async function verifyLargeCatchUp(consumer) {

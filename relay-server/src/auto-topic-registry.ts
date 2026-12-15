@@ -50,6 +50,10 @@ export class AutoTopicRegistry {
     return this.#topicPeers.size
   }
 
+  has(topic: string): boolean {
+    return this.#topicPeers.has(topic)
+  }
+
   topics(): IterableIterator<string> {
     return this.#topicPeers.keys()
   }

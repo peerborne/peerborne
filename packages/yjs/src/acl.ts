@@ -513,7 +513,7 @@ export class YjsACL implements ACL<Uint8Array, CryptoKey> {
       );
     }
 
-    let clientID = base.clientID;
+    let clientID = this._boundClientID ?? base.clientID;
     let clock = getState(base.store, clientID);
     let operationID = `${clientID}:${clock}`;
     if (this._stagedOperations.has(operationID)) {
@@ -588,7 +588,7 @@ export class YjsACL implements ACL<Uint8Array, CryptoKey> {
     try {
       if (changed)
         reservation = this._reserveStagedClientID(base, staged.clientID);
-      staged.clientID = reservation?.clientID ?? base.clientID;
+      staged.clientID = reservation?.clientID ?? this._boundClientID ?? base.clientID;
       const beforeSV = encodeStateVector(staged);
       if (changed) {
         if (adding) {
@@ -659,8 +659,8 @@ export class YjsACL implements ACL<Uint8Array, CryptoKey> {
     const staged = new Doc({ gc: false });
     const baseState = snapshotBoundedYjsACLState(base, 'merge ACL changes');
     applyUpdateV2(staged, baseState.bytes);
-    staged.clientID = base.clientID;
     applyUpdateV2(staged, detachedChange);
+    staged.clientID = this._boundClientID ?? base.clientID;
     const stagedState = snapshotBoundedYjsACLState(staged, 'merge ACL changes');
     if (
       this._mutations.hasPendingMutations ||

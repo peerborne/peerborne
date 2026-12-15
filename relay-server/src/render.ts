@@ -86,14 +86,20 @@ export async function runRenderGateway(
   const relay = await deps.startRelayServer(config.relayConfig, {
     handleSignals: false,
   })
-  const gateway = await deps.startRelayGateway({
-    port: config.port,
-    secret: config.secret,
-    publicHost: config.publicHost,
-    relayPort: RENDER_RELAY_PORT,
-    readinessPort: RENDER_READINESS_PORT,
-    limits: config.limits,
-  })
+  let gateway: Awaited<ReturnType<RenderGatewayDeps['startRelayGateway']>>
+  try {
+    gateway = await deps.startRelayGateway({
+      port: config.port,
+      secret: config.secret,
+      publicHost: config.publicHost,
+      relayPort: RENDER_RELAY_PORT,
+      readinessPort: RENDER_READINESS_PORT,
+      limits: config.limits,
+    })
+  } catch (error) {
+    await relay.stop().catch(() => undefined)
+    throw error
+  }
   const stop = async () => {
     await gateway.close().catch(() => undefined)
     await relay.stop()

@@ -174,4 +174,33 @@ describe('usePeerborne hook', () => {
       expect(captureRef.current).not.toBe('SENTINEL');
     });
   });
+
+  test('clears the returned instance to undefined when keys are cleared on logout', async () => {
+    const captureRef = { current: undefined as any };
+    const { rerender } = render(
+      React.createElement(HookConsumer, {
+        privateKey: 'priv-key',
+        publicKey: 'pub-key',
+        captureRef,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(captureRef.current).toBeDefined();
+    });
+
+    await act(async () => {
+      rerender(
+        React.createElement(HookConsumer, {
+          privateKey: undefined,
+          publicKey: undefined,
+          captureRef,
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(captureRef.current).toBeUndefined();
+    });
+  });
 });

@@ -18,7 +18,7 @@ export class YjsJSONSerializer extends EncodedChangesJSONSerializer<
   }
 
   protected override decodeChangesLeafFromWire(wire: string): Uint8Array {
-    return Base64.toUint8Array(wire);
+    return this.decodeCanonicalBase64(wire, 'changes');
   }
 
   protected override encodeSnapshotStateForWire(state: unknown): unknown {
@@ -29,13 +29,6 @@ export class YjsJSONSerializer extends EncodedChangesJSONSerializer<
     raw: unknown,
     fieldLabel: 'snapshot.state' | 'keychainChanges',
   ): Uint8Array {
-    if (typeof raw !== 'string') {
-      throw new Error(
-        `Invalid sync message: '${fieldLabel}' must be a string when present (got ${describeValue(
-          raw,
-        )})`,
-      );
-    }
-    return Base64.toUint8Array(raw);
+    return this.decodeCanonicalBase64(raw, fieldLabel);
   }
 }

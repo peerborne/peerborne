@@ -146,7 +146,14 @@ export async function awaitDocumentActivation<
   >;
   const { openTasks } = hookCaches;
   try {
-    return await task;
+    const result = await task;
+    if (result.docRef?.retired) {
+      if (openTasks.get(documentPath) === task) {
+        openTasks.delete(documentPath);
+      }
+      throw new Error(`Document ${documentPath} was retired`);
+    }
+    return result;
   } catch (error) {
     const latest = openTasks.get(documentPath) as Task | undefined;
     if (latest === task) {

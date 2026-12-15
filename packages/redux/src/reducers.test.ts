@@ -386,4 +386,22 @@ describe('peerborneReducer', () => {
     const s2 = reducer(s1, syncDocument('doc-1', mutableDoc));
     expect(s2.documents['doc-1'].revision).toBe(2);
   });
+
+  test('OPEN_DOCUMENT ignores a retired documentRef without accessing its document getter', () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const state = createMockState();
+      const retiredRef = {
+        retired: true,
+        get document() {
+          throw new Error('retired document getter must not be read');
+        },
+      } as any;
+      const next = reducer(state, openDocument('retired-doc', retiredRef));
+      expect(next).toBe(state);
+      expect(next.documents['retired-doc']).toBeUndefined();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
