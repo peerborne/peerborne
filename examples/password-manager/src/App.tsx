@@ -25,6 +25,7 @@ import { PasswordVault } from './PasswordList';
 import { Settings } from './Settings';
 import { VaultSession, useVaultSession } from './vault-session';
 import { VaultStore, type BrowserIdentity } from './vault-store';
+import { acquireSingleTabLease } from '../../shared/single-tab';
 import './App.css';
 import 'bootstrap/dist/css/bootstrap.min.css';
 
@@ -71,30 +72,14 @@ function SignedIn({ session }: { session: VaultSession }) {
 function App() {
   const [session, setSession] = React.useState<VaultSession>();
   const login = async (identity: BrowserIdentity, peers: string[]) => {
-    const locks = navigator.locks;
-    if (!locks)
+    const lease = await acquireSingleTabLease(
+      'peerborne-password-manager-active-tab',
+    );
+    if (!lease.supported)
       throw new Error('This browser does not support exclusive vault sessions');
-    let release!: () => void;
-    const acquired = await new Promise<boolean>((resolve) => {
-      void locks
-        .request(
-          'peerborne-password-manager-active-tab',
-          { ifAvailable: true },
-          async (lock) => {
-            if (!lock) {
-              resolve(false);
-              return;
-            }
-            resolve(true);
-            await new Promise<void>((done) => {
-              release = done;
-            });
-          },
-        )
-        .catch(() => resolve(false));
-    });
-    if (!acquired)
+    if (!lease.acquired)
       throw new Error('The password manager is open in another tab');
+    const release = () => lease.release();
     const provider = new YjsProvider();
     const serializer = new YjsJSONSerializer();
     const peerborne = new Peerborne(

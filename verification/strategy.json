@@ -785,12 +785,12 @@
       "boundary": "Local BeeKEM fork quarantine with persistence, process restart and native pinned checkpoint admission",
       "evidence": [
         "packages/core/src/beekem-fork-quarantine-process.test.ts",
-        "examples/password-manager/src/document-checkpoint.test.ts"
+        "packages/yjs/src/document-checkpoint.fixture.mjs"
       ]
     },
     {
       "boundary": "Explicit application recovery through a staged fresh document, pinned checkpoint and separate locator",
-      "evidence": ["examples/password-manager/src/document-checkpoint.test.ts"]
+      "evidence": ["packages/yjs/src/document-checkpoint.fixture.mjs"]
     },
     {
       "boundary": "Seeded randomized schedules of real Automerge and Yjs documents with up to three current members over a simulated transport, with loss, partitions, crashes, compaction and membership changes; randomized testing, not proof",
