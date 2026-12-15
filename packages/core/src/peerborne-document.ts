@@ -3059,14 +3059,17 @@ export class PeerborneDocument<
         entries.delete(cid);
       }
     }
+    if (recorded.length === 0) return recorded;
     const kept = this._waitingNodes;
-    const cited = new Set<string>();
-    for (const [cid, { node }] of kept ?? [])
-      collectReferencedAncestors(cid, node, cited);
-    const newest = new Set(
-      recorded.filter((cid) => kept?.has(cid) === true && !cited.has(cid)),
-    );
-    const tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
+    const keptRecorded = recorded.filter((cid) => kept?.has(cid) === true);
+    let tips = recorded;
+    if (keptRecorded.length > 0) {
+      const cited = new Set<string>();
+      for (const [cid, { node }] of kept!)
+        collectReferencedAncestors(cid, node, cited);
+      const newest = new Set(keptRecorded.filter((cid) => !cited.has(cid)));
+      tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
+    }
     for (let i = tips.length - 1; i >= 0; i--) {
       this._trackTip(tips[i]!, crdtDocumentChangeNode);
     }
