@@ -164,7 +164,7 @@
       "witness": "maintenance_domain",
       "consumers": [
         "packages/core/src/pending-welcome-buffer.ts",
-        "packages/core/src/peerborne-document.ts"
+        "packages/core/src/document-compaction.ts"
       ],
       "verifiedTargets": [
         "shouldCompact_ensures",
@@ -285,7 +285,7 @@
       "witness": "retention_domain",
       "consumers": [
         "packages/core/src/blockstore-gc.ts",
-        "packages/core/src/peerborne-document.ts"
+        "packages/core/src/document-compaction.ts"
       ],
       "solverSeeds": [1, 2, 7, 19],
       "verifiedTargets": [
@@ -475,7 +475,7 @@
       "witness": "graphReachability_domain",
       "consumers": [
         "packages/core/src/blockstore-gc.ts",
-        "packages/core/src/peerborne-document.ts"
+        "packages/core/src/document-compaction.ts"
       ],
       "verifiedTargets": [
         "reachableCids",
@@ -754,7 +754,7 @@
       "witness": "syncReplay_domain",
       "consumers": [
         "packages/core/src/sync-request.ts",
-        "packages/core/src/peerborne-document.ts"
+        "packages/core/src/document-sync-requests.ts"
       ],
       "verifiedTargets": [
         "syncRequestTimeAllowed_ensures",

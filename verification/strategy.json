@@ -73,6 +73,7 @@
       "sources": [
         "packages/core/src/policy/retention.ts",
         "packages/core/src/blockstore-gc.ts",
+        "packages/core/src/document-compaction.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -83,6 +84,7 @@
       "sources": [
         "packages/core/src/policy/retention.ts",
         "packages/core/src/blockstore-gc.ts",
+        "packages/core/src/document-compaction.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -92,6 +94,7 @@
       "evidence": ["packages/core/src/known-changes-properties.test.ts"],
       "sources": [
         "packages/core/src/known-changes.ts",
+        "packages/core/src/document-dag-sync.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -695,6 +698,7 @@
       "sources": [
         "packages/core/src/policy/sync-request.ts",
         "packages/core/src/sync-request.ts",
+        "packages/core/src/document-sync-requests.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -717,6 +721,8 @@
       ],
       "sources": [
         "packages/core/src/merkle-cross-links.ts",
+        "packages/core/src/merkle-tree-transforms.ts",
+        "packages/core/src/document-dag-sync.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     },
@@ -727,6 +733,8 @@
         "packages/core/src/size-bound-frames-properties.fixture.mjs"
       ],
       "sources": [
+        "packages/core/src/document-compaction.ts",
+        "packages/core/src/document-local-changes.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/core/src/gossip-frame.ts"
       ]
@@ -738,6 +746,7 @@
         "packages/automerge/src/batched-remote-changes-properties.fixture.mjs"
       ],
       "sources": [
+        "packages/core/src/document-dag-sync.ts",
         "packages/core/src/peerborne-document.ts",
         "packages/automerge/src/peerborne-automerge.ts"
       ]
@@ -759,6 +768,7 @@
       "evidence": ["packages/core/src/held-acl-changes.test.ts"],
       "sources": [
         "packages/core/src/held-acl-changes.ts",
+        "packages/core/src/document-dag-sync.ts",
         "packages/core/src/peerborne-document.ts"
       ]
     }
