@@ -1226,7 +1226,8 @@ export class PeerborneDocument<
   >;
   // Delivered history of document changes waiting for a dependency, so one
   // recorded only once a later message supplies it is still cross-linked
-  // inline. At most one change frame's worth is kept, newest first.
+  // inline. At most one change frame's worth is kept, preferring the newest
+  // of the histories no other history describes.
   private _waitingNodes?: Map<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
@@ -2555,7 +2556,10 @@ export class PeerborneDocument<
   /**
    * Record the waiting document changes the CRDT has integrated since they
    * were applied, whichever message supplied the dependency, and stop waiting
-   * for those it discarded. Each waiting change is checked once.
+   * for those it discarded. Each waiting change is checked once. Changes
+   * wait newest first only within the message that delivered them, so the
+   * changes whose delivered history is kept and that no other kept history
+   * cites become tips last, and stay recent tips that carry that history.
    */
   private _recordIntegratedWaitingChanges(): string[] {
     return documentDagSyncRecordIntegratedWaitingChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);

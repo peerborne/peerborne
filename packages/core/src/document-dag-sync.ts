@@ -465,11 +465,22 @@ export function documentDagSyncRecordIntegratedWaitingChanges<DocType, ChangesTy
         entries.delete(cid);
       }
     }
-    for (let i = recorded.length - 1; i >= 0; i--) {
-      doc._trackTip(recorded[i]!, crdtDocumentChangeNode);
+    if (recorded.length === 0) return recorded;
+    const kept = doc._waitingNodes;
+    const keptRecorded = recorded.filter((cid) => kept?.has(cid) === true);
+    let tips = recorded;
+    if (keptRecorded.length > 0) {
+      const cited = new Set<string>();
+      for (const [cid, { node }] of kept!)
+        collectReferencedAncestors(cid, node, cited);
+      const newest = new Set(keptRecorded.filter((cid) => !cited.has(cid)));
+      tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
     }
-    for (let i = recorded.length - 1; i >= 0; i--) {
-      doc._adoptWaitingNode(recorded[i]!);
+    for (let i = tips.length - 1; i >= 0; i--) {
+      doc._trackTip(tips[i]!, crdtDocumentChangeNode);
+    }
+    for (let i = tips.length - 1; i >= 0; i--) {
+      doc._adoptWaitingNode(tips[i]!);
     }
     return recorded;
   }
@@ -487,6 +498,7 @@ export function documentDagSyncRememberWaitingNodes<DocType, ChangesType, Change
       doc._lastSyncMessage?.changeId,
       doc._lastSyncMessage?.changes,
     );
+    const describing = new WeakMap<object, ReadonlySet<string>>();
     let bytes = 0;
     for (const entry of nodes.values()) bytes += entry.bytes;
     for (const [cid, node] of [
@@ -504,12 +516,52 @@ export function documentDagSyncRememberWaitingNodes<DocType, ChangesType, Change
       nodes.delete(cid);
       nodes.set(cid, { node: copy, bytes: copyBytes });
       bytes += copyBytes;
-      for (const [oldest, entry] of nodes) {
-        if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
-        nodes.delete(oldest);
-        bytes -= entry.bytes;
-      }
+      if (bytes > MAX_CHANGE_FRAME_BYTES)
+        bytes = fitWaitingNodes(nodes, describing);
     }
+  }
+
+/**
+ * Drop waiting histories until they fit one change frame, keeping, newest
+ * first and while each fits, those no other history describes, then those
+ * no kept history describes, then the rest. A later delivery of part of a
+ * kept history so never displaces it, and a history whose describing one
+ * is dropped stays when it fits. Returns the bytes kept.
+ */
+function fitWaitingNodes<ChangesType>(
+  nodes: Map<
+    string,
+    { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+  >,
+  describing: WeakMap<object, ReadonlySet<string>>,
+): number {
+    const entries = [...nodes].reverse();
+    const describes = ([cid, entry]: (typeof entries)[number]) => {
+      let cids = describing.get(entry);
+      if (cids === undefined) {
+        cids = describedCids(cid, entry.node);
+        describing.set(entry, cids);
+      }
+      return cids;
+    };
+    const cited = new Set<string>();
+    for (const entry of entries)
+      for (const cid of describes(entry)) if (cid !== entry[0]) cited.add(cid);
+    const kept = new Set<string>();
+    const covered = new Set<string>();
+    let bytes = 0;
+    const keep = (entry: (typeof entries)[number]) => {
+      if (kept.has(entry[0]) || bytes + entry[1].bytes > MAX_CHANGE_FRAME_BYTES)
+        return;
+      kept.add(entry[0]);
+      bytes += entry[1].bytes;
+      for (const cid of describes(entry)) covered.add(cid);
+    };
+    for (const entry of entries) if (!cited.has(entry[0])) keep(entry);
+    for (const entry of entries) if (!covered.has(entry[0])) keep(entry);
+    for (const entry of entries) keep(entry);
+    for (const cid of [...nodes.keys()]) if (!kept.has(cid)) nodes.delete(cid);
+    return bytes;
   }
 
 export function documentDagSyncAdoptWaitingNode<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
