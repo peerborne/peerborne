@@ -33,14 +33,11 @@ import {
   RemoteBlockFetches,
   type RemoteBlockFetchScope,
 } from './remote-block-fetch.js';
-import { shouldPruneDocumentChildren } from "./policy/graph-reachability.js";
-import { shouldCompact } from './policy/maintenance.js';
 import {
   MAX_SNAPSHOT_INCLUDES,
   buildSnapshotSignaturePayload,
   snapshotIdentity,
 } from './snapshot-signature-payload.js';
-import { canRetainGcCandidate, gcLeaseIsCurrent } from './policy/retention.js';
 import type {
   InitialLoadSession,
   InitialLoadSessionBase,
@@ -57,13 +54,6 @@ import {
   MAX_LOAD_NOTICE_VERSION_BYTES,
   type LoadNotice,
 } from './load-notice.js';
-import {
-  advanceSyncRequestClock,
-  pruneSyncRequestReplays,
-  classifySyncRequestReplay,
-  rememberSyncRequest,
-  syncResponseAllowed,
-} from './policy/sync-request.js';
 import {
   isSnapshotBoundary,
   type CheckpointChanges,
@@ -510,14 +500,202 @@ import {
   runSharedProtocolMutation,
   type SharedProtocolHandlerAdmission,
 } from './shared-protocol-admission.js';
+import {
+  type DocumentCompactionHost,
+  documentCompactionUnservableChanges,
+  documentCompactionCaptureLoadResponseState,
+  documentCompactionCoverUnservableChangesUnlocked,
+  documentCompactionCoverLoadResponsesUnlocked,
+  documentCompactionCoversLoadInline,
+  documentCompactionRequestLoadCoverageUnlocked,
+  documentCompactionStartLoadCoverage,
+  documentCompactionUncarriedACLTips,
+  documentCompactionMaybeCompact,
+  documentCompactionChangeFrameBytes,
+  documentCompactionNodeFrameBytes,
+  documentCompactionSizeBoundKeepCount,
+  documentCompactionCompactRetainedTree,
+  documentCompactionPruneChanges,
+  documentCompactionGcPrunedBlocks,
+  documentCompactionBuildSnapshotSignPayload,
+  documentCompactionSnapshotId,
+  documentCompactionHoldsSnapshotState,
+  documentCompactionSnapshotsHeld,
+  documentCompactionSnapshot,
+  documentCompactionCollectGarbage,
+  documentCompactionSnapshotUnlocked,
+} from './document-compaction.js';
+import {
+  type DocumentSyncRequestsHost,
+  documentSyncRequestsSubscribeToAntiEntropy,
+  documentSyncRequestsUnsubscribeFromAntiEntropy,
+  documentSyncRequestsLocalPeerId,
+  documentSyncRequestsHoldsChange,
+  documentSyncRequestsStartAntiEntropy,
+  documentSyncRequestsEmitAntiEntropy,
+  documentSyncRequestsRequestSync,
+  documentSyncRequestsPublishSyncRequest,
+  documentSyncRequestsObserveSyncRequestClock,
+  documentSyncRequestsSyncRequestCanBeAdmitted,
+  documentSyncRequestsVerifySyncRequest,
+  documentSyncRequestsCanLoadFromSoleWriter,
+  documentSyncRequestsIsSoleWriter,
+  documentSyncRequestsSyncRequestRole,
+  documentSyncRequestsObserveSyncRequest,
+  documentSyncRequestsHandleSyncRequest,
+  documentSyncRequestsServableLatestSnapshotUnlocked,
+  documentSyncRequestsPublishLoadNotice,
+  documentSyncRequestsLoadNoticeAllowed,
+  documentSyncRequestsLoadNoticeRole,
+  documentSyncRequestsLoadNoticeAnswersOwnRequest,
+  documentSyncRequestsHandleLoadNotice,
+  documentSyncRequestsIsHead,
+  documentSyncRequestsUnheldTip,
+  documentSyncRequestsCarriedTip,
+  documentSyncRequestsHoldFrame,
+  documentSyncRequestsHeldFrameFor,
+  documentSyncRequestsServeHeldFrame,
+  documentSyncRequestsPublishSyncBytes,
+} from './document-sync-requests.js';
+import {
+  type DocumentLoadResponderHost,
+  documentLoadResponderMayServeDocumentLoad,
+  documentLoadResponderLoadResponseRevision,
+  documentLoadResponderLoadResponseFootprint,
+  documentLoadResponderAdvertisedLoadResponses,
+  documentLoadResponderAdvertisedLoadResponse,
+  documentLoadResponderCreateLoadResponsePlan,
+  documentLoadResponderLoadResponseManifestHash,
+  documentLoadResponderHandleLoadRequestData,
+  documentLoadResponderHandleInvitationCatchUpRequestData,
+  documentLoadResponderIsLoadRequestAddressedHere,
+  documentLoadResponderIsLoadRequesterAuthorized,
+  documentLoadResponderLoadRequester,
+  documentLoadResponderSendAuthorizedLoadResponse,
+  documentLoadResponderHandleLoadRequestDataInternal,
+  documentLoadResponderHandleSnapshotLoadRequestData,
+  documentLoadResponderHandleSecurityAdvertiseRequestData,
+  documentLoadResponderLoadResponseSnapshotBytes,
+  documentLoadResponderLoadResponseSnapshotFits,
+  documentLoadResponderLoadResponseFits,
+  documentLoadResponderServedSnapshotVerifies,
+  documentLoadResponderIsSnapshotServable,
+  documentLoadResponderIsServedSnapshotSignedByServedWriter,
+} from './document-load-responder.js';
+export { MAX_DOCUMENT_LOAD_RESPONSE_SIZE } from './document-load-responder.js';
+import {
+  type DocumentLoadClientHost,
+  documentLoadClientShuffledPeers,
+  documentLoadClientCaptureLoadSession,
+  documentLoadClientAddressLoadSession,
+  documentLoadClientSerializeInitialLoadRequest,
+  documentLoadClientAssertLoadWriterVersion,
+  documentLoadClientWritersEstablishedByLoadResponse,
+  documentLoadClientCitedACLNodes,
+  documentLoadClientSendLoadRequestAndSync,
+  documentLoadClientProbeSecurityAdvertise,
+  documentLoadClientRaceSecurityAdvertiseProbe,
+  documentLoadClientPeerIdOf,
+  documentLoadClientLoadInvitationCatchUp,
+  documentLoadClientLoad,
+  documentLoadClientLoadAuthenticated,
+} from './document-load-client.js';
+import {
+  type DocumentDagSyncHost,
+  type DocumentChangeFetchOptions,
+  type QueuedGossipFrame,
+  type PlannedGossipFrame,
+  type RemoteChangeBatch,
+  documentDagSyncMergeSyncTree,
+  documentDagSyncHoldsBlock,
+  documentDagSyncHasIntegrated,
+  documentDagSyncIsWaiting,
+  documentDagSyncHasDiscarded,
+  documentDagSyncHoldsWaitingChange,
+  documentDagSyncIsDelivered,
+  documentDagSyncNoteWaiting,
+  documentDagSyncNoteRefusedChange,
+  documentDagSyncNoteMissingChange,
+  documentDagSyncStopWaitingFor,
+  documentDagSyncBlocksReferences,
+  documentDagSyncRecordRemoteChange,
+  documentDagSyncRecordIntegratedWaitingChanges,
+  documentDagSyncRememberWaitingNodes,
+  documentDagSyncAdoptWaitingNode,
+  documentDagSyncSettleDeliveredTree,
+  documentDagSyncRefreshServedTree,
+  documentDagSyncApplyRemoteChanges,
+  documentDagSyncEndRemoteBatch,
+  documentDagSyncSettleRemoteBatch,
+  documentDagSyncRebuildRemoteBatch,
+  documentDagSyncRevertRemoteBatchFrame,
+  documentDagSyncTrimKnownChanges,
+  documentDagSyncSyncDocumentChanges,
+  documentDagSyncRefreshLastSyncMessageFromSync,
+  documentDagSyncCollectACLFromTree,
+  documentDagSyncApplyCollectedACL,
+  documentDagSyncMergeRemoteACL,
+  documentDagSyncMergeACL,
+  documentDagSyncHoldACLChange,
+  documentDagSyncMergeReadyHeldACL,
+  documentDagSyncApplyACLFromTree,
+  documentDagSyncMergeReaders,
+  documentDagSyncSync,
+  documentDagSyncSyncGossipMessage,
+  documentDagSyncQueueGossipFrame,
+  documentDagSyncClaimQueuedGossipFrames,
+  documentDagSyncApplyGossipFrames,
+  documentDagSyncAdmitsQueuedGossipFrame,
+  documentDagSyncSettleGossipFrame,
+  documentDagSyncApplyGossipFrame,
+  documentDagSyncPlanRemoteBatch,
+  documentDagSyncApplyRemoteBatch,
+  documentDagSyncVerifyOrdinarySyncSignature,
+  documentDagSyncUnknownDeferredCids,
+  documentDagSyncOrdersAfterLatestSnapshot,
+  documentDagSyncSyncValidatedProtocolMessage,
+  documentDagSyncSyncInvitationBootstrapWithKeychain,
+  documentDagSyncHoldsSnapshotFrom,
+  documentDagSyncSerializeUnsignedForVerification,
+  documentDagSyncCountChangesAppliedAboveSnapshot,
+  documentDagSyncSyncUnlocked,
+} from './document-dag-sync.js';
+export { MAX_WAITING_REMOTE_CHANGES } from './document-dag-sync.js';
+import {
+  type DocumentLocalChangesHost,
+  type DocumentUpdateNotification,
+  documentLocalChangesDispatchUpdateHandlers,
+  documentLocalChangesPrepareRemoteUpdateNotification,
+  documentLocalChangesAppendRemoteUpdateNotificationTask,
+  documentLocalChangesEnqueueRemoteUpdateNotification,
+  documentLocalChangesFireRemoteUpdateHandlers,
+  documentLocalChangesFireOrDeferRemoteUpdateHandlers,
+  documentLocalChangesPrepareDeferredBootstrapRemoteUpdateNotification,
+  documentLocalChangesFireLocalUpdateHandlers,
+  documentLocalChangesReportLocalUpdateHandlerFailure,
+  documentLocalChangesMakeChange,
+  documentLocalChangesMakeChangeOnce,
+  documentLocalChangesReportDeliveryFailure,
+  documentLocalChangesSetDeliveryFailure,
+  documentLocalChangesConfirmDelivery,
+  documentLocalChangesNoteMemberPeer,
+  documentLocalChangesConfirmDeliveryByMessage,
+  documentLocalChangesStartChange,
+  documentLocalChangesAddChange,
+  documentLocalChangesEndChange,
+  documentLocalChangesEndChangeUnlocked,
+  documentLocalChangesChange,
+  documentLocalChangesChangeUnlocked,
+  documentLocalChangesCommitLocalChange,
+  documentLocalChangesRestoreDocumentBeforeChange,
+  documentLocalChangesRetireAfterUnrecoverableRollback,
+  documentLocalChangesRetireAfterOversizedLocalChange,
+  documentLocalChangesApplyLocalChange,
+  documentLocalChangesHistorySize,
+  documentLocalChangesLoadChangeBlock,
+  documentLocalChangesHasChange,
+} from './document-local-changes.js';
 export type { HistoryVisibility } from './invitation-policy.js';
-
-/** Authenticated libp2p PeerIds of connected load candidates, by address. */
-const loadCandidateResponders = new WeakMap<object, string>();
-
-// Stand-ins of the largest sizes a CID and a signature take in a frame.
-const FRAME_CID_PLACEHOLDER = `bafy${'a'.repeat(60)}`;
-const FRAME_SIGNATURE_PLACEHOLDER = 'A'.repeat(1024);
 
 export type { SecurityPublicationReport };
 
@@ -568,264 +746,11 @@ export type PeerborneDocumentDeliveryStateHandler = (
   failure: ChangeDeliveryFailure | undefined,
 ) => void;
 
-interface DocumentUpdateNotification<DocType, PublicKey> {
-  readonly handlers: PeerborneDocumentChangeHandler<DocType, PublicKey>[];
-  readonly document: DocType;
-  readonly readers: PublicKey[];
-  readonly writers: PublicKey[];
-  readonly hashes: string[];
-  readonly canDispatch?: () => boolean;
-}
-
-interface DocumentChangeFetchOptions<DocumentKey> {
-  readonly signal?: AbortSignal;
-  readonly maxBlockBytes?: number;
-  readonly maxAggregateBlockBytes?: number;
-  readonly aggregateBudget?: DocumentChangeFetchBudget;
-  readonly prefetchedBlocks?: ReadonlyMap<string, Uint8Array>;
-  /** Bounds for blocks not prefetched; a sync without one starts its own. */
-  readonly remoteFetches?: RemoteBlockFetchScope;
-  readonly getKey?: (keyID: Uint8Array) => DocumentKey | undefined;
-  readonly assertStillActive?: () => void;
-  readonly applySnapshotAfterChanges?: boolean;
-  /** Serialized size of the received frame, for size-bound compaction. */
-  readonly frameBytes?: number;
-  /** Serialized verified signer of the received frame, which ACL changes it holds count against. */
-  readonly signer?: string;
-}
-
-/** A decrypted GossipSub frame waiting for its `_mutationQueue` slot. */
-interface QueuedGossipFrame<ChangesType> {
-  readonly message: CRDTSyncMessage<ChangesType>;
-  readonly isActive: () => boolean;
-  readonly frameBytes?: number;
-  readonly frame?: Uint8Array;
-  readonly prefetchedBlocks?: ReadonlyMap<string, Uint8Array>;
-  readonly remoteFetches?: RemoteBlockFetchScope;
-  position?: number;
-  settled?: { readonly applied: boolean } | { readonly error: unknown };
-  /**
-   * What planning verified: the frame signature against the writers of
-   * `writers`, and each authored change by node CID.
-   */
-  verdict?: {
-    writers?: number;
-    signed?: boolean;
-    readonly authored: Map<
-      string,
-      {
-        readonly changes: ChangesType;
-        readonly binding?: readonly [string, CRDTSignedActorRegistration];
-      }
-    >;
-  };
-}
-
-/** The new inline document changes of a verified frame, by node CID. */
-interface PlannedGossipFrame<ChangesType> {
-  readonly queued: QueuedGossipFrame<ChangesType>;
-  readonly changes: ReadonlyMap<string, ChangesType>;
-}
-
-/**
- * The changes of consecutive frames, applied ahead in one step. Each frame
- * still runs through the sync path; its planned changes are already in
- * `document`, and `applied` keeps those the one-by-one document would hold.
- */
-interface RemoteChangeBatch<DocType, ChangesType> {
-  readonly base: DocType;
-  readonly document: DocType;
-  readonly frames: readonly ReadonlyMap<string, ChangesType>[];
-  readonly applied: Map<string, ChangesType>[];
-  /** Changes the current frame applied after the batch ended within it. */
-  trailing: ChangesType[];
-  current: number;
-  active: boolean;
-}
-
-/**
- * A peerborne "document" represents a single CRDT document.
- *
- * A new peerborne document undergoes the following process when it is first opened:
- * - Connect to the document pubsub topic
- * - Send a load-document request to any peer (and keep trying with different peers if one fails) (`.load()`)
- * - Use load-document response from peer (if any) to update existing document with any new hashes (`.sync()`)
- *
- * A new local change (made on the current computer) causes the following:
- * - The delta between the current document and the new document is calculated
- * - A sync message is constructed and sent to all peers on the document pubsub topic (`.change(...)`)
- *
- * A new remote change (made on a peer's computer) causes the following:
- * - New change hashes are used to update exising document with any new changes (`.sync()`)
- *
- * Any edits made to the document should go through its corresponding PeerborneDocument's
- * `.change(...)` method:
- *
- * @example Automerge usage
- * ```ts
- * // Open a document (Automerge-based peerborne instance).
- * const doc1 = peerborne.doc("/my-doc1-path");
- * await doc1.open();
- *
- * await doc1.change(doc => {
- *   doc.field1 = "new-value";
- * });
- * ```
- *
- * @example Yjs usage
- * ```ts
- * // Open a document (Yjs-based peerborne instance).
- * const doc2 = peerborneYjs.doc("/my-doc2-path");
- * await doc2.open();
- *
- * await doc2.change(doc => {
- *   doc.getMap('data').set('field1', 'new-value');
- * });
- * ```
- * @typeParam DocType The CRDT document type
- * @typeParam ChangesType A block of CRDT change(s)
- * @typeParam ChangeFnType A function for applying changes to a document
- * @typeParam PrivateKey The type of secret key used to identify a user (for writing)
- * @typeParam PublicKey The type of key used to identify a user publicly
- * @typeParam DocumentKey The type of key used to encrypt/decrypt document changes
- */
-
-/** Bound encrypted advertisements, including escaped identifiers and signatures. */
-const MAX_SECURITY_ADVERTISE_RESPONSE_SIZE = 64 * 1024;
-
-const MAX_SNAPSHOT_COMPACTED_COUNT = 0xffffffff;
-const snapshotIds = new WeakMap<object, Promise<string>>();
-const settledSnapshotIds = new WeakMap<object, string>();
-// A replica accepts a load notice only for one of its own recent requests.
-const MAX_SENT_SYNC_REQUESTS = 8;
-const MAX_LOAD_NOTICES_SEEN = 128;
-const MAX_COVERED_LOAD_NOTICES = 64;
-const LOAD_NOTICE_INTERVAL_MS = 2_000;
-const MAX_LOAD_NOTICES_PER_INTERVAL = 4;
-const MAX_LOAD_NOTICE_REQUESTERS = 64;
-const LOAD_COVERAGE_INLINE_MS = 1_000;
-const LOAD_COVERAGE_START_MARGIN_MS = 2_000;
-const LOAD_COVERAGE_MIN_SPACING_MS = 1_000;
-const LOAD_COVERAGE_SPACING_FACTOR = 4;
-
-/** Bound ordinary encrypted snapshot/document responses before decoding. */
-export const MAX_DOCUMENT_LOAD_RESPONSE_SIZE = 10 * 1024 * 1024;
-
-/**
- * Time a loader waits for a load response's first bytes, which a responder
- * sends within the same default budget, and then for each further chunk. The
- * whole response may take longer: see `TransferDeadline`.
- */
-const DEFAULT_DOCUMENT_LOAD_RESPONSE_TIMEOUT_MS = 5000;
-
-function documentLoadResponseTimeoutMs(configured: unknown): number {
-  return typeof configured === 'number' &&
-    Number.isSafeInteger(configured) &&
-    configured >= 1 &&
-    configured <= LOAD_QUORUM_TIMEOUT_MS_MAX
-    ? configured
-    : DEFAULT_DOCUMENT_LOAD_RESPONSE_TIMEOUT_MS;
-}
-
-/**
- * Bound on the number of parallel Helia `blockstore.get(cid)` fetches
- * issued by the quorum-bound load pre-fetch (`_sendLoadRequestAndSync`).
- *
- * A bound is needed because the served `changes` tree can be large
- * under an adversary-shaped response (the agreeing peer voted for the
- * expected frontier but stuffed the tree with many additional CIDs that
- * must still be retrieved to satisfy the post-sync coverage check).
- * Without a cap, the prefetch would issue every fetch in parallel and
- * each fetch holds a libp2p bitswap stream + buffers the retrieved
- * payload via `readUint8Iterable`; for very large responses this can
- * exhaust per-connection stream quotas and pressure memory. The cap is
- * chosen large enough to overlap WAN-latency-bound bitswap fetches and
- * keep the load fast (8 inflight is comfortably more than typical mesh
- * peer counts) but small enough to bound peak resource use on the
- * loader.
- */
-const LOAD_PREFETCH_MAX_CONCURRENCY = 8;
-const LOAD_PROTOCOL_REFRESH_TIMEOUT_MS = 5_000;
-const CRDT_AUTHOR_VERIFICATION_CONCURRENCY = 16;
-const MAX_RESERVED_CRDT_ACTORS = 64;
-// Frames a replica keeps for writers that reopen without them, together
-// within one GossipSub RPC.
-const MAX_HELD_FRAMES = 8;
-const MAX_HELD_FRAME_BYTES = 4 * 1024 * 1024;
-// GossipSub frames one queue slot applies when they wait directly behind it.
-const MAX_BATCHED_GOSSIP_FRAMES = 32;
-const MAX_BATCHED_GOSSIP_FRAME_BYTES = 4 * 1024 * 1024;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  map: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await map(items[index]!);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, worker),
-  );
-  return results;
-}
-
-// Bounds the delivered changes a document keeps while they wait for a
-// dependency, comfortably above the nodes one compacted tree carries. An
-// evicted change is applied again if it is delivered again.
-export const MAX_WAITING_REMOTE_CHANGES = 4096;
-
-/**
- * Module-private sentinel thrown by `_sendLoadRequestAndSync` when the
- * quorum frontier binding check fails on a single peer's load response
- * (either the responder omitted `tips` or the served `tips` hashed to a
- * value other than the agreed `winningHashHex`). Caught by the `load()`
- * loop, which records the failure against the responsible peer and
- * proceeds to the NEXT peer in the agreeing cohort.
- *
- * Previously `_sendLoadRequestAndSync` threw `LoadQuorumFailedError` on bind
- * mismatch and `load()` re-raised it, aborting the entire load. A
- * single malicious peer in the agreeing cohort could vote for the
- * majority hash (passing quorum) and then serve a mismatched full load
- * (failing the bind check), unilaterally preventing the loader from
- * trying any other honest agreeing peer.
- *
- * Public callers never see this type; `load()` catches it internally
- * and only escalates to `LoadQuorumFailedError(reason:
- * 'bind-check-failed-all-agreeing-peers')` once EVERY peer in the
- * narrowed cohort has bind-failed.
- *
- * The `advertisedHex` field carries the hash the responder's served
- * `tips` actually hashed to (or the sentinel `'(missing tips)'` when the
- * response omitted the `tips` field entirely) so the outer loop can
- * thread it into the final error's `agreeingPeerBindFailures` map.
- */
-class _QuorumBindCheckFailedError extends Error {
-  public readonly advertisedHex: string;
-  constructor(advertisedHex: string, message: string) {
-    super(message);
-    this.name = '_QuorumBindCheckFailedError';
-    this.advertisedHex = advertisedHex;
-  }
-}
-
-class _LoadWriterVersionConflictError extends Error {
-  constructor() {
-    super('Writer authorization changed before load application');
-    this.name = '_LoadWriterVersionConflictError';
-  }
-}
-
 const invitationBootstrapContinuationBrand = Symbol(
   'invitation-bootstrap-continuation-brand',
 );
 
-interface InvitationBootstrapContinuation {
+export interface InvitationBootstrapContinuation {
   readonly [invitationBootstrapContinuationBrand]: true;
 }
 
@@ -833,25 +758,6 @@ function createInvitationBootstrapContinuation(): InvitationBootstrapContinuatio
   return Object.freeze({
     [invitationBootstrapContinuationBrand]: true as const,
   });
-}
-
-function partialChangeCommitFailure(
-  changeError: unknown,
-  commitError: unknown,
-): AggregateError {
-  return new AggregateError(
-    [changeError, commitError],
-    'Change function failed, and committing its partial edit also failed',
-  );
-}
-
-/** Delete the entries added to `set` after it held `size` entries. */
-function deleteEntriesAfter(set: Set<string>, size: number): void {
-  if (set.size <= size) return;
-  const added: string[] = [];
-  let index = 0;
-  for (const entry of set) if (index++ >= size) added.push(entry);
-  for (const entry of added) set.delete(entry);
 }
 
 export class PeerborneDocument<
@@ -1814,35 +1720,7 @@ export class PeerborneDocument<
   }
 
   private async _shuffledPeers(onlyPeer?: string) {
-    const openConnections = this.swarm.heliaNode.libp2p.getConnections() ?? [];
-    const connections =
-      onlyPeer === undefined
-        ? openConnections
-        : openConnections.filter(
-            (connection) =>
-              connection.status === 'open' &&
-              connection.remotePeer.toString() === onlyPeer,
-          );
-    const loadable = await Promise.all(
-      connections.map((connection) => this._mayServeDocumentLoad(connection)),
-    );
-    const peers = connections
-      .filter((_connection, index) => loadable[index])
-      .map((connection) => {
-        const responder = connection.remotePeer?.toString();
-        if (typeof responder === 'string') {
-          loadCandidateResponders.set(connection.remoteAddr, responder);
-        }
-        return connection.remoteAddr;
-      });
-    if (peers.length === 0) {
-      return peers;
-    }
-
-    // Shuffle peer array.
-    const shuffledPeers = [...peers];
-    shuffleArray(shuffledPeers);
-    return shuffledPeers;
+    return documentLoadClientShuffledPeers(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, onlyPeer);
   }
 
   /**
@@ -1856,31 +1734,7 @@ export class PeerborneDocument<
   private async _mayServeDocumentLoad(
     connection: Pick<Connection, 'remotePeer'>,
   ): Promise<boolean> {
-    const libp2p = this.swarm.heliaNode.libp2p;
-    const peerStore = libp2p.peerStore;
-    const remotePeer = connection.remotePeer as PeerId | undefined;
-    if (peerStore === undefined || remotePeer === undefined) return true;
-    let peer: Awaited<ReturnType<typeof peerStore.get>>;
-    try {
-      peer = await peerStore.get(remotePeer);
-    } catch {
-      return true;
-    }
-    const identified =
-      peer.metadata.has('AgentVersion') || peer.metadata.has('ProtocolVersion');
-    if (!identified || peer.protocols.includes(documentLoadV4)) return true;
-    const identify = libp2p.services?.identify as
-      Pick<Identify, 'identify'> | undefined;
-    if (typeof identify?.identify !== 'function') return false;
-    try {
-      const refreshed = await identify.identify(connection as Connection, {
-        signal: AbortSignal.timeout(LOAD_PROTOCOL_REFRESH_TIMEOUT_MS),
-        runOnLimitedConnection: true,
-      });
-      return refreshed.protocols.includes(documentLoadV4);
-    } catch {
-      return false;
-    }
+    return documentLoadResponderMayServeDocumentLoad(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, connection);
   }
 
   private _assertDocumentStateNotPoisoned(): void {
@@ -2254,12 +2108,7 @@ export class PeerborneDocument<
     localRootId: string | undefined,
     localHashes: Set<string>,
   ): Promise<[string, CRDTChangeNodeKind, ChangesType | undefined][]> {
-    return mergeRemoteSyncTree<ChangesType>(
-      remoteRootId,
-      remoteRoot,
-      localRootId,
-      localHashes,
-    );
+    return documentDagSyncMergeSyncTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, remoteRootId, remoteRoot, localRootId, localHashes);
   }
 
   private _dispatchUpdateHandlers(
@@ -2267,81 +2116,20 @@ export class PeerborneDocument<
     onFailure = () =>
       console.error(`Remote update handler failed for ${this.documentPath}`),
   ): void {
-    for (const handler of notification.handlers) {
-      if (
-        this._oversizedEditClose ||
-        (this._beekemForkGuard && !this._beekemForkGuard.acceptsWork) ||
-        notification.canDispatch?.() === false
-      ) {
-        return;
-      }
-      try {
-        void Promise.resolve(
-          handler(
-            notification.document,
-            [...notification.readers],
-            [...notification.writers],
-            [...notification.hashes],
-          ) as void | Promise<void>,
-        ).catch(onFailure);
-      } catch {
-        onFailure();
-      }
-    }
+    documentLocalChangesDispatchUpdateHandlers(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, notification, onFailure);
   }
 
   private async _prepareRemoteUpdateNotification(
     hashes: string[],
     handlers = Object.values(this._remoteHandlers),
   ): Promise<DocumentUpdateNotification<DocType, PublicKey>> {
-    if (handlers.length === 0) {
-      return {
-        handlers,
-        document: this._document,
-        readers: [],
-        writers: [],
-        hashes,
-      };
-    }
-    const [readers, writers] = await Promise.all([
-      this._readers.users(),
-      this._writers.users(),
-    ]);
-    // ACL implementations may reject overlapping operations, so keep at most
-    // one read against the reader ACL in flight.
-    const filteredWriters: PublicKey[] = [];
-    for (const writer of writers) {
-      if ((await this._readers.check(writer)) !== true) {
-        filteredWriters.push(writer);
-      }
-    }
-    return {
-      handlers,
-      document: this._document,
-      readers: [...readers, ...filteredWriters],
-      writers: [...writers],
-      hashes: [...hashes],
-    };
+    return documentLocalChangesPrepareRemoteUpdateNotification(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, hashes, handlers);
   }
 
   private _appendRemoteUpdateNotificationTask(
     task: () => void | Promise<void>,
   ): void {
-    const previous = this._remoteUpdateNotificationTail ?? Promise.resolve();
-    let queued!: Promise<void>;
-    queued = previous
-      .then(task)
-      .catch(() => {
-        console.error(
-          `Failed to prepare remote update notification for ${this.documentPath}`,
-        );
-      })
-      .finally(() => {
-        if (this._remoteUpdateNotificationTail === queued) {
-          this._remoteUpdateNotificationTail = undefined;
-        }
-      });
-    this._remoteUpdateNotificationTail = queued;
+    documentLocalChangesAppendRemoteUpdateNotificationTask(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, task);
   }
 
   private _enqueueRemoteUpdateNotification(
@@ -2349,82 +2137,21 @@ export class PeerborneDocument<
     handlers: PeerborneDocumentChangeHandler<DocType, PublicKey>[],
     initialConflict?: ACLOperationInProgressError,
   ): void {
-    const capturedHashes = [...hashes];
-    const capturedHandlers = [...handlers];
-    this._appendRemoteUpdateNotificationTask(async () => {
-      let conflict = initialConflict;
-      for (;;) {
-        if (conflict) {
-          await conflict.waitForSettlement();
-          conflict = undefined;
-        }
-        try {
-          await this._mutationQueue.run(async () => {
-            this._assertNoIncompleteBootstrapLoad();
-            const notification = await this._prepareRemoteUpdateNotification(
-              capturedHashes,
-              capturedHandlers,
-            );
-            this._dispatchUpdateHandlers(notification);
-          });
-          return;
-        } catch (error) {
-          if (!(error instanceof ACLOperationInProgressError)) throw error;
-          conflict = error;
-        }
-      }
-    });
+    documentLocalChangesEnqueueRemoteUpdateNotification(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, hashes, handlers, initialConflict);
   }
 
   private async _fireRemoteUpdateHandlers(hashes: string[]): Promise<void> {
-    const handlers = Object.values(this._remoteHandlers);
-    if (handlers.length === 0) return;
-    if (this._remoteUpdateNotificationTail) {
-      this._enqueueRemoteUpdateNotification(hashes, handlers);
-      return;
-    }
-    try {
-      const notification = await this._prepareRemoteUpdateNotification(
-        hashes,
-        handlers,
-      );
-      this._dispatchUpdateHandlers(notification);
-    } catch (error) {
-      if (error instanceof ACLOperationInProgressError) {
-        this._enqueueRemoteUpdateNotification(hashes, handlers, error);
-        return;
-      }
-      console.error(
-        `Failed to prepare remote update notification for ${this.documentPath}`,
-      );
-    }
+    return documentLocalChangesFireRemoteUpdateHandlers(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, hashes);
   }
 
   private async _fireOrDeferRemoteUpdateHandlers(hashes: string[]) {
-    if (this._bootstrapLoadApplicationState === 'poisoned') {
-      this._pendingBootstrapRemoteUpdateHashes.clear();
-      return;
-    }
-    if (this._bootstrapLoadApplicationState === 'pending') {
-      for (const hash of hashes) {
-        this._pendingBootstrapRemoteUpdateHashes.add(hash);
-      }
-      return;
-    }
-    if (this._deferredRemoteUpdates !== undefined) {
-      this._deferredRemoteUpdates.push([...hashes]);
-      return;
-    }
-    await this._fireRemoteUpdateHandlers(hashes);
+    return documentLocalChangesFireOrDeferRemoteUpdateHandlers(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, hashes);
   }
 
   private async _prepareDeferredBootstrapRemoteUpdateNotification(): Promise<
     DocumentUpdateNotification<DocType, PublicKey> | undefined
   > {
-    if (this._pendingBootstrapRemoteUpdateHashes.size === 0) return undefined;
-    return this._prepareRemoteUpdateNotification([
-      ...this._pendingBootstrapRemoteUpdateHashes,
-    ]);
+    return documentLocalChangesPrepareDeferredBootstrapRemoteUpdateNotification(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /** Run every local handler, then throw the first failure or all of them. */
@@ -2432,55 +2159,14 @@ export class PeerborneDocument<
     hashes: string[],
     postPublishOperation?: string,
   ) {
-    const errors: unknown[] = [];
-    for (const handler of Object.values(this._localHandlers)) {
-      try {
-        const result = (handler as (
-          current: DocType,
-          readers: PublicKey[],
-          writers: PublicKey[],
-          hashes: string[],
-        ) => unknown)(
-          this._document,
-          await this.getReaders(),
-          await this.getWriters(),
-          hashes,
-        );
-        if (result !== undefined) {
-          void Promise.resolve(result).catch(() => {
-            this._reportLocalUpdateHandlerFailure(
-              postPublishOperation,
-              true,
-            );
-          });
-        }
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1)
-      throw new AggregateError(errors, 'Local update handlers failed');
+    return documentLocalChangesFireLocalUpdateHandlers(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, hashes, postPublishOperation);
   }
 
   private _reportLocalUpdateHandlerFailure(
     postPublishOperation?: string,
     asynchronous = false,
   ): void {
-    if (postPublishOperation) {
-      console.error(
-        `[${this.documentPath}] ${postPublishOperation}: a local update ` +
-          `handler failed after the ACL change was published and committed. ` +
-          `The handler failure is not a retryable ACL publication failure.`,
-      );
-      return;
-    }
-    if (asynchronous) {
-      console.error(
-        `[${this.documentPath}] an asynchronous local update handler failed ` +
-          'after the change was published.',
-      );
-    }
+    documentLocalChangesReportLocalUpdateHandlerFailure(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, postPublishOperation, asynchronous);
   }
 
   private _createSyncMessage(context: SyncMessageContext): CRDTSyncMessage<ChangesType> {
@@ -2708,37 +2394,7 @@ export class PeerborneDocument<
     complete = false,
     state = this._captureLoadResponseState(),
   ): Promise<number> {
-    const { message, snapshot, hashes, covered } = state;
-    const boundary = snapshot?.lastChangeNodeCID;
-    const inline = new Set<string>();
-    const cited = new Set<string>();
-    if (message?.changes !== undefined)
-      for (const { nodeId, change } of collectBoundedChangeTree(
-        message.changeId,
-        message.changes,
-        { stopBelowNodeIds: boundary ? new Set([boundary]) : undefined },
-      ))
-        if (nodeId !== undefined)
-          (change === undefined ? cited : inline).add(nodeId);
-    for (const cid of inline) cited.delete(cid);
-    const servable = async (cid: string): Promise<boolean> =>
-      cid === boundary ||
-      inline.has(cid) ||
-      (cited.has(cid) && (await this._holdsBlock(cid)));
-    let unservable =
-      snapshot !== undefined && !(await this._isSnapshotServable(snapshot))
-        ? 1
-        : 0;
-    for (const cid of cited) if (!(await servable(cid))) unservable++;
-    if (complete)
-      for (const cid of hashes)
-        if (
-          !cited.has(cid) &&
-          covered?.has(cid) !== true &&
-          !(await servable(cid))
-        )
-          unservable++;
-    return unservable;
+    return documentCompactionUnservableChanges(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, complete, state);
   }
 
   /**
@@ -2746,12 +2402,7 @@ export class PeerborneDocument<
    * tree, snapshot and the changes checked against them agree.
    */
   private _captureLoadResponseState(): LoadResponseState<ChangesType> {
-    return {
-      message: this._lastSyncMessage,
-      snapshot: this._latestSnapshot,
-      hashes: [...(this._hashes ?? [])],
-      covered: this._snapshotCovered,
-    };
+    return documentCompactionCaptureLoadResponseState(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -2764,14 +2415,7 @@ export class PeerborneDocument<
   private async _coverUnservableChangesUnlocked(
     complete = false,
   ): Promise<number> {
-    if ((await this._unservableChanges(complete)) === 0) return 0;
-    try {
-      if ((await this._writers.check(this._userPublicKey)) === true)
-        await this._snapshotUnlocked();
-    } catch {
-      // Reported by the count below.
-    }
-    return this._unservableChanges(complete);
+    return documentCompactionCoverUnservableChangesUnlocked(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, complete);
   }
 
   /**
@@ -2781,20 +2425,7 @@ export class PeerborneDocument<
    * snapshotting. The caller holds `_mutationQueue`.
    */
   private async _coverLoadResponsesUnlocked(): Promise<void> {
-    const started = Date.now();
-    try {
-      await this._coverUnservableChangesUnlocked(true);
-    } finally {
-      const finished = Date.now();
-      this._loadCoverageNotBefore = Math.max(
-        this._loadCoverageNotBefore,
-        finished +
-          Math.max(
-            LOAD_COVERAGE_MIN_SPACING_MS,
-            LOAD_COVERAGE_SPACING_FACTOR * (finished - started),
-          ),
-      );
-    }
+    return documentCompactionCoverLoadResponsesUnlocked(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -2805,11 +2436,7 @@ export class PeerborneDocument<
    * well within the load deadline.
    */
   private _coversLoadInline(startedAt: number): boolean {
-    const now = Date.now();
-    return (
-      now >= this._loadCoverageNotBefore &&
-      now - startedAt + (this._lastSnapshotMs ?? 0) <= LOAD_COVERAGE_INLINE_MS
-    );
+    return documentCompactionCoversLoadInline(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, startedAt);
   }
 
   /**
@@ -2820,18 +2447,7 @@ export class PeerborneDocument<
   private async _requestLoadCoverageUnlocked(
     unservable: number,
   ): Promise<void> {
-    if (
-      this._snapshotUnsupported ||
-      this._loadCoverageRequestedAt !== undefined ||
-      this._loadCoverage !== undefined ||
-      (await this._writers.check(this._userPublicKey).catch(() => false)) !==
-        true
-    )
-      return;
-    console.log(
-      `[${this.documentPath}] Load responses cannot serve ${unservable} held changes until a background snapshot covers them`,
-    );
-    this._loadCoverageRequestedAt = Date.now();
+    return documentCompactionRequestLoadCoverageUnlocked(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, unservable);
   }
 
   /**
@@ -2844,49 +2460,7 @@ export class PeerborneDocument<
    * or running at a time.
    */
   private _startLoadCoverage(): void {
-    const requestedAt = this._loadCoverageRequestedAt;
-    if (
-      requestedAt === undefined ||
-      this._loadCoverage !== undefined ||
-      this._gcClosed
-    )
-      return;
-    if (this._loadCoverageTimer !== undefined)
-      clearTimeout(this._loadCoverageTimer);
-    this._loadCoverageTimer = undefined;
-    const now = Date.now();
-    const ready = Math.max(
-      this._loadCoverageNotBefore,
-      requestedAt +
-        Math.min(
-          documentLoadResponseTimeoutMs(this.swarm.config?.loadQuorumTimeoutMs) +
-            LOAD_COVERAGE_START_MARGIN_MS,
-          ADVERTISED_LOAD_RESPONSE_TTL_MS,
-        ),
-    );
-    const latest = Math.max(ready, requestedAt + ADVERTISED_LOAD_RESPONSE_TTL_MS);
-    const at = this._loadResponsesInFlight > 0 ? latest : ready;
-    if (at > now) {
-      this._loadCoverageTimer = setTimeout(() => {
-        this._loadCoverageTimer = undefined;
-        this._startLoadCoverage();
-      }, at - now);
-      unrefTimer(this._loadCoverageTimer);
-      return;
-    }
-    this._loadCoverageRequestedAt = undefined;
-    const coverage: Promise<void> = this._runStateMutation(async () => {
-      if (this._gcClosed) return;
-      console.log(
-        `Taking a snapshot of ${this.documentPath} that covers changes its load responses cannot serve`,
-      );
-      await this._coverLoadResponsesUnlocked();
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        if (this._loadCoverage === coverage) this._loadCoverage = undefined;
-      });
-    this._loadCoverage = coverage;
+    documentCompactionStartLoadCoverage(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -2898,42 +2472,24 @@ export class PeerborneDocument<
     DocumentCheckpointState,
     'aclTips' | 'aclTipChanges'
   > {
-    const aclTips: DocumentCheckpointState['aclTips'] = [];
-    const aclTipChanges: Uint8Array[] = [];
-    for (const { cid, kind } of this._recentTips) {
-      const change = this._tipNodes?.get(cid)?.node.change;
-      if (
-        change === undefined ||
-        (kind !== crdtReaderChangeNode && kind !== crdtWriterChangeNode)
-      )
-        continue;
-      aclTips.push([cid, kind]);
-      aclTipChanges.push(this._changesSerializer.serializeChanges(change));
-    }
-    return { aclTips, aclTipChanges };
+    return documentCompactionUncarriedACLTips(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /** Whether this replica stores the block `cid` names, so peers can fetch it. */
   private async _holdsBlock(cid: string): Promise<boolean> {
-    try {
-      return await this.swarm.heliaNode.blockstore.has(CID.parse(cid));
-    } catch {
-      return false;
-    }
+    return documentDagSyncHoldsBlock(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   private _hasIntegrated(changes: ChangesType): boolean {
-    return (
-      this._crdtProvider.hasIntegrated?.(this._document, changes) !== false
-    );
+    return documentDagSyncHasIntegrated(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changes);
   }
 
   private _isWaiting(cid: string): boolean {
-    return this._waiting?.entries.has(cid) === true;
+    return documentDagSyncIsWaiting(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   private _hasDiscarded(document: DocType, changes: ChangesType): boolean {
-    return this._crdtProvider.hasDiscarded?.(document, changes) === true;
+    return documentDagSyncHasDiscarded(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, document, changes);
   }
 
   /**
@@ -2945,14 +2501,11 @@ export class PeerborneDocument<
     cid: string,
     changes: ChangesType,
   ): boolean {
-    if (!this._isWaiting(cid)) return false;
-    if (!this._hasDiscarded(document, changes)) return true;
-    this._waiting!.entries.delete(cid);
-    return false;
+    return documentDagSyncHoldsWaitingChange(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, document, cid, changes);
   }
 
   private _isDelivered(cid: string): boolean {
-    return this._hashes.has(cid) || this._isWaiting(cid);
+    return documentDagSyncIsDelivered(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   private _noteWaiting(
@@ -2961,20 +2514,7 @@ export class PeerborneDocument<
     changes?: ChangesType,
     unmerged?: true,
   ): void {
-    this._waiting ??= { entries: new Map(), order: [], start: 0 };
-    const waiting = this._waiting;
-    if (!waiting.entries.has(cid)) waiting.order.push(cid);
-    waiting.entries.set(cid, { kind, changes, unmerged });
-    while (waiting.entries.size > MAX_WAITING_REMOTE_CHANGES) {
-      waiting.entries.delete(waiting.order[waiting.start++]!);
-    }
-    if (waiting.order.length - waiting.start > 2 * MAX_WAITING_REMOTE_CHANGES) {
-      waiting.order = [...waiting.entries.keys()];
-      waiting.start = 0;
-    } else if (waiting.start > MAX_WAITING_REMOTE_CHANGES) {
-      waiting.order = waiting.order.slice(waiting.start);
-      waiting.start = 0;
-    }
+    documentDagSyncNoteWaiting(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, kind, changes, unmerged);
   }
 
   /**
@@ -2983,11 +2523,7 @@ export class PeerborneDocument<
    * down to it again. It is applied if a later delivery is admitted.
    */
   private _noteRefusedChange(cid: string): void {
-    this._refusedChanges.delete(cid);
-    this._refusedChanges.add(cid);
-    if (this._refusedChanges.size > MAX_WAITING_REMOTE_CHANGES)
-      this._refusedChanges.delete(this._refusedChanges.values().next().value!);
-    this._noteWaiting(cid, crdtDocumentChangeNode);
+    documentDagSyncNoteRefusedChange(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -2996,11 +2532,7 @@ export class PeerborneDocument<
    * to it again and catch-up keeps asking for it.
    */
   private _noteMissingChange(cid: string): void {
-    const missing = (this._missingChanges ??= new Set());
-    missing.delete(cid);
-    missing.add(cid);
-    if (missing.size > MAX_WAITING_REMOTE_CHANGES)
-      missing.delete(missing.values().next().value!);
+    documentDagSyncNoteMissingChange(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -3009,34 +2541,16 @@ export class PeerborneDocument<
    * the CRDT holds and ACL changes held outside the ACL keep waiting.
    */
   private _stopWaitingFor(cids: ReadonlySet<string>): void {
-    const entries = this._waiting?.entries;
-    for (const cid of cids) {
-      this._missingChanges?.delete(cid);
-      const entry = entries?.get(cid);
-      if (
-        entry !== undefined &&
-        entry.changes === undefined &&
-        entry.unmerged === undefined &&
-        this._refusedChanges?.has(cid) !== true
-      )
-        entries!.delete(cid);
-    }
+    documentDagSyncStopWaitingFor(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cids);
   }
 
   /** Whether a node referencing `cid` in a delivered tree must wait for it. */
   private _blocksReferences(cid: string): boolean {
-    return this._isWaiting(cid) || this._missingChanges?.has(cid) === true;
+    return documentDagSyncBlocksReferences(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   private _recordRemoteChange(cid: string, kind: CRDTChangeNodeKind): void {
-    this._hashes.add(cid);
-    this._refusedChanges?.delete(cid);
-    this._missingChanges?.delete(cid);
-    this._waiting?.entries.delete(cid);
-    if (kind === crdtDocumentChangeNode) {
-      this._documentChangeCount++;
-      this._changesSinceSnapshot++;
-    }
+    documentDagSyncRecordRemoteChange(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, kind);
   }
 
   /**
@@ -3048,36 +2562,7 @@ export class PeerborneDocument<
    * cites become tips last, and stay recent tips that carry that history.
    */
   private _recordIntegratedWaitingChanges(): string[] {
-    const entries = this._waiting?.entries;
-    if (!entries?.size) return [];
-    const recorded: string[] = [];
-    for (const [cid, { kind, changes }] of entries) {
-      if (changes === undefined) continue;
-      if (this._hasIntegrated(changes)) {
-        this._recordRemoteChange(cid, kind);
-        recorded.push(cid);
-      } else if (this._hasDiscarded(this._document, changes)) {
-        entries.delete(cid);
-      }
-    }
-    if (recorded.length === 0) return recorded;
-    const kept = this._waitingNodes;
-    const keptRecorded = recorded.filter((cid) => kept?.has(cid) === true);
-    let tips = recorded;
-    if (keptRecorded.length > 0) {
-      const cited = new Set<string>();
-      for (const [cid, { node }] of kept!)
-        collectReferencedAncestors(cid, node, cited);
-      const newest = new Set(keptRecorded.filter((cid) => !cited.has(cid)));
-      tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
-    }
-    for (let i = tips.length - 1; i >= 0; i--) {
-      this._trackTip(tips[i]!, crdtDocumentChangeNode);
-    }
-    for (let i = tips.length - 1; i >= 0; i--) {
-      this._adoptWaitingNode(tips[i]!);
-    }
-    return recorded;
+    return documentDagSyncRecordIntegratedWaitingChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -3090,96 +2575,12 @@ export class PeerborneDocument<
     root: CRDTChangeNode<ChangesType>,
     waiting: ReadonlySet<string>,
   ): void {
-    if (waiting.size === 0) return;
-    const nodes = (this._waitingNodes ??= new Map());
-    for (const cid of nodes.keys()) if (!this._isWaiting(cid)) nodes.delete(cid);
-    const described = describedCids(
-      this._lastSyncMessage?.changeId,
-      this._lastSyncMessage?.changes,
-    );
-    const describing = new WeakMap<object, ReadonlySet<string>>();
-    let bytes = 0;
-    for (const entry of nodes.values()) bytes += entry.bytes;
-    for (const [cid, node] of [
-      ...findInlineNodes(rootId, root, waiting),
-    ].reverse()) {
-      const copy = carryRemoteSubtree(
-        cid,
-        node,
-        described,
-        new Set(citedWithoutChanges(cid, node)),
-      );
-      const copyBytes = this._nodeFrameBytes(copy);
-      if (copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
-      bytes -= nodes.get(cid)?.bytes ?? 0;
-      nodes.delete(cid);
-      nodes.set(cid, { node: copy, bytes: copyBytes });
-      bytes += copyBytes;
-      if (bytes > MAX_CHANGE_FRAME_BYTES)
-        bytes = this._fitWaitingNodes(describing);
-    }
-  }
-
-  /**
-   * Drop waiting histories until they fit one change frame, keeping, newest
-   * first and while each fits, those no other history describes, then those
-   * no kept history describes, then the rest. A later delivery of part of a
-   * kept history so never displaces it, and a history whose describing one
-   * is dropped stays when it fits. Returns the bytes kept.
-   */
-  private _fitWaitingNodes(
-    describing: WeakMap<object, ReadonlySet<string>>,
-  ): number {
-    const nodes = this._waitingNodes!;
-    const entries = [...nodes].reverse();
-    const describes = ([cid, entry]: (typeof entries)[number]) => {
-      let cids = describing.get(entry);
-      if (cids === undefined) {
-        cids = describedCids(cid, entry.node);
-        describing.set(entry, cids);
-      }
-      return cids;
-    };
-    const cited = new Set<string>();
-    for (const entry of entries)
-      for (const cid of describes(entry)) if (cid !== entry[0]) cited.add(cid);
-    const kept = new Set<string>();
-    const covered = new Set<string>();
-    let bytes = 0;
-    const keep = (entry: (typeof entries)[number]) => {
-      if (kept.has(entry[0]) || bytes + entry[1].bytes > MAX_CHANGE_FRAME_BYTES)
-        return;
-      kept.add(entry[0]);
-      bytes += entry[1].bytes;
-      for (const cid of describes(entry)) covered.add(cid);
-    };
-    for (const entry of entries) if (!cited.has(entry[0])) keep(entry);
-    for (const entry of entries) if (!covered.has(entry[0])) keep(entry);
-    for (const entry of entries) keep(entry);
-    for (const cid of [...nodes.keys()]) if (!kept.has(cid)) nodes.delete(cid);
-    return bytes;
+    documentDagSyncRememberWaitingNodes(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, rootId, root, waiting);
   }
 
   /** Make the delivered history of a waiting change recorded now its tip's. */
   private _adoptWaitingNode(cid: string): void {
-    const entry = this._waitingNodes?.get(cid);
-    if (entry === undefined) return;
-    this._waitingNodes!.delete(cid);
-    const tips = new Set(this._recentTips.map((tip) => tip.cid));
-    if (!tips.has(cid)) return;
-    if (entry.bytes > MAX_CHANGE_FRAME_BYTES) return;
-    const tipNodes = (this._tipNodes ??= new Map());
-    let bytes = 0;
-    for (const [tip, node] of tipNodes)
-      if (tips.has(tip) && tip !== cid) bytes += node.bytes;
-      else tipNodes.delete(tip);
-    tipNodes.set(cid, entry);
-    bytes += entry.bytes;
-    for (const [oldest, node] of tipNodes) {
-      if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
-      tipNodes.delete(oldest);
-      bytes -= node.bytes;
-    }
+    documentDagSyncAdoptWaitingNode(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -3193,54 +2594,7 @@ export class PeerborneDocument<
     root: CRDTChangeNode<ChangesType>,
     candidates: Map<string, CRDTChangeNodeKind>,
   ): string[] {
-    const entries = this._waiting?.entries;
-    if (!entries?.size && !this._missingChanges?.size) return [];
-    const carried = collectReferencedAncestors(rootId, root, new Set<string>());
-    if (rootId !== undefined) carried.add(rootId);
-    for (const cid of carried) {
-      const entry = entries?.get(cid);
-      if (
-        entry !== undefined &&
-        entry.changes === undefined &&
-        entry.unmerged === undefined &&
-        this._refusedChanges?.has(cid) !== true
-      ) {
-        candidates.set(cid, entry.kind);
-      }
-    }
-    if (candidates.size === 0) return [];
-    const held = selectAncestryClosedNodes(
-      rootId,
-      root,
-      new Set(candidates.keys()),
-      (cid) => !this._blocksReferences(cid),
-    );
-    const recorded: string[] = [];
-    const blocked = new Set<string>();
-    for (const [cid, kind] of candidates) {
-      if (held.has(cid)) {
-        if (this._hashes.has(cid)) continue;
-        this._recordRemoteChange(cid, kind);
-        recorded.push(cid);
-      } else if (this._hashes.has(cid)) {
-        this._hashes.delete(cid);
-        if (kind === crdtDocumentChangeNode) {
-          this._documentChangeCount--;
-          this._changesSinceSnapshot--;
-        }
-        this._noteWaiting(cid, kind);
-        blocked.add(cid);
-      }
-    }
-    if (blocked.size > 0) {
-      this._recentTips = this._recentTips.filter(
-        ({ cid }) => !blocked.has(cid),
-      );
-    }
-    for (let i = recorded.length - 1; i >= 0; i--) {
-      this._trackTip(recorded[i]!, candidates.get(recorded[i]!)!);
-    }
-    return recorded;
+    return documentDagSyncSettleDeliveredTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, rootId, root, candidates);
   }
 
   /**
@@ -3253,30 +2607,7 @@ export class PeerborneDocument<
     rootId: string | undefined,
     root: CRDTChangeNode<ChangesType>,
   ): string | undefined {
-    let nodeId = rootId;
-    let node = root;
-    while (nodeId !== undefined && !this._hashes.has(nodeId)) {
-      const children = node.children;
-      if (children === undefined || children === crdtChangeNodeDeferred) return;
-      const parent = Object.entries(children).find(
-        ([, child]) =>
-          child.change !== undefined || child.children !== undefined,
-      );
-      if (parent === undefined) return;
-      [nodeId, node] = parent;
-    }
-    if (nodeId === undefined) return;
-    if (this._waiting?.entries.size || this._missingChanges?.size) {
-      for (const cid of collectReferencedAncestors(
-        nodeId,
-        node,
-        new Set<string>(),
-      )) {
-        if (this._blocksReferences(cid)) return;
-      }
-    }
-    this._refreshLastSyncMessageFromSync(nodeId, node);
-    return nodeId;
+    return documentDagSyncRefreshServedTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, rootId, root);
   }
 
   /**
@@ -3290,23 +2621,7 @@ export class PeerborneDocument<
     cid: string,
     changes: ChangesType,
   ): DocType {
-    const batch = this._remoteBatchFrame;
-    if (batch?.active) {
-      const applied = batch.applied[batch.current]!;
-      if (
-        document === batch.document &&
-        batch.frames[batch.current]!.has(cid) &&
-        !applied.has(cid)
-      ) {
-        applied.set(cid, changes);
-        return document;
-      }
-      this._endRemoteBatch(batch);
-      if (document === batch.document) document = this._document;
-    }
-    const next = this._crdtProvider.remoteChange(document, changes);
-    batch?.trailing.push(changes);
-    return next;
+    return documentDagSyncApplyRemoteChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, document, cid, changes);
   }
 
   /**
@@ -3316,13 +2631,7 @@ export class PeerborneDocument<
   private _endRemoteBatch(
     batch: RemoteChangeBatch<DocType, ChangesType>,
   ): void {
-    if (!batch.active) return;
-    const complete = batch.frames.every((planned, index) =>
-      [...planned.keys()].every((cid) => batch.applied[index]?.has(cid)),
-    );
-    this._settleRemoteBatch(batch, () =>
-      complete ? batch.document : this._rebuildRemoteBatch(batch),
-    );
+    documentDagSyncEndRemoteBatch(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, batch);
   }
 
   /**
@@ -3333,17 +2642,7 @@ export class PeerborneDocument<
     batch: RemoteChangeBatch<DocType, ChangesType>,
     settle: () => DocType,
   ): void {
-    let settled: DocType;
-    try {
-      settled = settle();
-    } catch (error) {
-      this._markDocumentStatePoisoned();
-      throw error;
-    } finally {
-      batch.active = false;
-      if (this._remoteBatch === batch) this._remoteBatch = undefined;
-    }
-    this._document = settled;
+    documentDagSyncSettleRemoteBatch(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, batch, settle);
   }
 
   /**
@@ -3354,22 +2653,7 @@ export class PeerborneDocument<
     batch: RemoteChangeBatch<DocType, ChangesType>,
     frames = batch.applied.length,
   ): DocType {
-    const provider = this._crdtProvider;
-    const sets = batch.applied
-      .slice(0, frames)
-      .map((applied) => [...applied.values()]);
-    let rebuilt =
-      sets.length > 0
-        ? provider.remoteChangeBatch!(batch.base, sets)
-        : undefined;
-    const applied = rebuilt?.[1] ?? 0;
-    rebuilt ??= provider.remoteChangeBatch!(batch.base, [[]]);
-    if (rebuilt === undefined)
-      throw new Error(`Could not copy ${this.documentPath} to settle a batch`);
-    let [document] = rebuilt;
-    for (const changes of sets.slice(applied).flat())
-      document = provider.remoteChange(document, changes);
-    return document;
+    return documentDagSyncRebuildRemoteBatch(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, batch, frames);
   }
 
   /**
@@ -3382,23 +2666,7 @@ export class PeerborneDocument<
   private _revertRemoteBatchFrame(
     batch: RemoteChangeBatch<DocType, ChangesType>,
   ): void {
-    const applied = [
-      ...batch.applied[batch.current]!.values(),
-      ...batch.trailing,
-    ];
-    batch.applied[batch.current]!.clear();
-    this._settleRemoteBatch(batch, () => {
-      const provider = this._crdtProvider;
-      const before = this._rebuildRemoteBatch(batch, batch.current);
-      let after = before;
-      for (const changes of applied)
-        after = provider.remoteChange(after, changes);
-      if (after === before) return before;
-      return (
-        (provider.cloneDocument ? provider.cloneDocument(before) : before) ??
-        after
-      );
-    });
+    documentDagSyncRevertRemoteBatchFrame(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, batch);
   }
 
   /**
@@ -3411,23 +2679,7 @@ export class PeerborneDocument<
    * loaded the same snapshot.
    */
   private _trimKnownChanges(): void {
-    if (
-      this._isStateApplicationBlocked() ||
-      !knownChangesNeedTrim(this._hashes, this._referencedAncestors)
-    ) {
-      return;
-    }
-    trimKnownChanges(
-      this._hashes,
-      this._referencedAncestors,
-      retainedKnownChanges(
-        this._lastSyncMessage?.changeId,
-        this._lastSyncMessage?.changes,
-        this._latestSnapshot?.lastChangeNodeCID,
-        this._recentTips.map(({ cid }) => cid),
-        this._currentFrontier(),
-      ),
-    );
+    documentDagSyncTrimKnownChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private async _syncDocumentChanges(
@@ -3435,625 +2687,7 @@ export class PeerborneDocument<
     changes: CRDTChangeNode<ChangesType>,
     fetchOptions: DocumentChangeFetchOptions<DocumentKey> = {},
   ) {
-    const signal = fetchOptions.signal;
-    const assertStillActive = (): void => {
-      throwIfLoadAborted(signal);
-      this._assertDocumentStateNotPoisoned();
-      fetchOptions.assertStillActive?.();
-    };
-    const maxBlockBytes = fetchOptions.maxBlockBytes;
-    const maxAggregateBlockBytes = fetchOptions.maxAggregateBlockBytes;
-    if (maxBlockBytes !== undefined) {
-      assertPositiveSafeByteLimit(maxBlockBytes, 'Missing block byte limit');
-    }
-    if (maxAggregateBlockBytes !== undefined) {
-      assertPositiveSafeByteLimit(
-        maxAggregateBlockBytes,
-        'Missing block aggregate byte limit',
-      );
-    }
-    const aggregateBudget =
-      fetchOptions.aggregateBudget ??
-      (maxAggregateBlockBytes === undefined
-        ? undefined
-        : { maxBytes: maxAggregateBlockBytes, consumedBytes: 0 });
-    if (aggregateBudget !== undefined) {
-      assertPositiveSafeByteLimit(
-        aggregateBudget.maxBytes,
-        'Missing block aggregate byte limit',
-      );
-      if (
-        !Number.isSafeInteger(aggregateBudget.consumedBytes) ||
-        aggregateBudget.consumedBytes < 0 ||
-        aggregateBudget.consumedBytes > aggregateBudget.maxBytes
-      ) {
-        throw new RangeError(
-          'Missing block aggregate byte consumption must be in range',
-        );
-      }
-    }
-    const consumeBytes =
-      aggregateBudget === undefined
-        ? undefined
-        : (byteLength: number): void => {
-            assertStillActive();
-            consumeDocumentChangeFetchBytes(aggregateBudget, byteLength);
-          };
-    assertStillActive();
-    // Walk the incoming sync tree once and record every CID that appears
-    // as a `children` key. Those CIDs are referenced ancestors -- by
-    // definition no longer heads of the local DAG. Doing this BEFORE the
-    // merge keeps `_currentFrontier()` correct regardless of whether the
-    // referenced parent ends up applied inline or fetched lazily from the
-    // blockstore: either way, the receiver now knows the parent relationship
-    // the sender had.
-    //
-    // Idempotent and inexpensive: the helper walks at most the size of the
-    // delivered tree (bounded by the sender's compaction config); duplicates
-    // are no-ops in a Set. A certified ACL rejection withdraws the entries
-    // this sync added unless a node that did apply still references them, so
-    // a retried delivery can record them again without hiding applied heads.
-    // Direct ACL entries that merged before the rejection are live, so they
-    // are recorded and notified when their delivered ancestry is already
-    // known; otherwise they stay unrecorded so a retry still walks their
-    // discarded ancestors.
-    const newlyReferencedAncestors = [
-      ...collectReferencedAncestors(changeId, changes, new Set<string>()),
-    ].filter((cid) => !this._referencedAncestors.has(cid));
-    for (const cid of newlyReferencedAncestors) {
-      this._referencedAncestors.add(cid);
-    }
-    const appliedDirectACLNodes = new Map<string, CRDTChangeNodeKind>();
-    const rejectCertifiedACLMerge = async (
-      error: unknown,
-      appliedMissingHashes: readonly string[] = [],
-    ): Promise<never> => {
-      if (error instanceof ACLMergeRejectedError) {
-        const recordable = selectAncestryClosedNodes(
-          changeId,
-          changes,
-          new Set(appliedDirectACLNodes.keys()),
-          (cid) => this._hashes.has(cid),
-        );
-        const recordedDirectACLNodes = [...appliedDirectACLNodes].filter(
-          ([cid]) => recordable.has(cid),
-        );
-        for (const [cid, kind] of [...recordedDirectACLNodes].reverse()) {
-          this._hashes.add(cid);
-          this._trackTip(cid, kind);
-        }
-        appliedDirectACLNodes.clear();
-        const appliedReferences = collectReferencedAncestors(
-          changeId,
-          changes,
-          new Set<string>(),
-          (parentId) => parentId !== undefined && this._hashes.has(parentId),
-        );
-        for (const cid of newlyReferencedAncestors) {
-          if (!appliedReferences.has(cid)) {
-            this._referencedAncestors.delete(cid);
-          }
-        }
-        const committedHashes = [
-          ...recordedDirectACLNodes.map(([cid]) => cid),
-          ...appliedMissingHashes,
-        ];
-        if (committedHashes.length > 0) {
-          await this._fireOrDeferRemoteUpdateHandlers(committedHashes);
-        }
-      }
-      throw error;
-    };
-
-    // Only process hashes that we haven't seen yet.
-    const newChangeEntries = await awaitLoadWork(
-      this._mergeSyncTree(
-        changeId,
-        changes,
-        this._lastSyncMessage && this._lastSyncMessage.changeId,
-        this._hashes,
-      ),
-      signal,
-    );
-    assertStillActive();
-    let authoredChanges:
-      | Awaited<ReturnType<typeof this._admitAuthoredChanges>>
-      | undefined;
-    try {
-      authoredChanges = await this._admitAuthoredChanges(
-        changeId,
-        newChangeEntries,
-        signal,
-      );
-    } catch (error) {
-      for (const cid of newlyReferencedAncestors)
-        this._referencedAncestors.delete(cid);
-      throw error;
-    }
-    assertStillActive();
-
-    // First apply changes that were sent directly.
-    const batch = this._remoteBatchFrame;
-    const documentBeforeSync = this._document;
-    let newDocument = this._document;
-    let integratedDocumentChanges = 0;
-    const sentDocumentChanges = new Map<string, ChangesType>();
-    const newDocumentHashes: string[] = [];
-    const newDocumentTips: Array<[string, CRDTChangeNodeKind]> = [];
-    const missingDocumentHashes: [string, CRDTChangeNodeKind][] = [];
-    const heldACLHashes = new Set<string>();
-    try {
-      for (const [sentHash, sentChangeKind, sentChanges] of newChangeEntries) {
-        assertStillActive();
-        if (authoredChanges?.rejected.has(sentHash)) continue;
-        if (sentChanges) {
-          switch (sentChangeKind) {
-            case crdtDocumentChangeNode: {
-              // Apply the changes that were sent directly. The CRDT already
-              // holds a change that is waiting for a dependency, so that
-              // change is only checked again unless the CRDT discarded it.
-              // One refused earlier was never applied, and stays refused
-              // until this delivery is committed.
-              const bareChanges =
-                authoredChanges?.admitted.get(sentHash) ?? sentChanges;
-              if (
-                this._refusedChanges?.has(sentHash) === true ||
-                !this._holdsWaitingChange(newDocument, sentHash, bareChanges)
-              ) {
-                newDocument = this._applyRemoteChanges(
-                  newDocument,
-                  sentHash,
-                  bareChanges,
-                );
-              }
-              sentDocumentChanges.set(sentHash, bareChanges);
-              newDocumentHashes.push(sentHash);
-              newDocumentTips.push([sentHash, sentChangeKind]);
-              break;
-            }
-            case crdtReaderChangeNode:
-            case crdtWriterChangeNode: {
-              // The ACL pre-pass merged these causal ancestors first, so this
-              // root-first pass records them. A change still waiting for
-              // missing ACL history stays held and waits.
-              const merged = await this._mergeRemoteACL(
-                sentChangeKind,
-                sentHash,
-                sentChanges,
-                fetchOptions.signer,
-                assertStillActive,
-                signal,
-              ).catch(rejectCertifiedACLMerge);
-              if (merged) {
-                appliedDirectACLNodes.set(sentHash, sentChangeKind);
-              } else {
-                heldACLHashes.add(sentHash);
-              }
-              assertStillActive();
-              newDocumentHashes.push(sentHash);
-              newDocumentTips.push([sentHash, sentChangeKind]);
-              break;
-            }
-          }
-        } else {
-          missingDocumentHashes.push([sentHash, sentChangeKind]);
-        }
-      }
-      if (newDocumentHashes.length) assertStillActive();
-    } catch (error) {
-      // Automerge outdated the document these entries consumed, so restore a
-      // writable copy of the state the sync started from. When no faithful
-      // copy exists, keep the applied entries: they are published remote
-      // changes, and they stay unrecorded, so a redelivery records them.
-      if (batch !== undefined) {
-        this._revertRemoteBatchFrame(batch);
-      } else if (newDocument !== documentBeforeSync) {
-        this._document =
-          (this._crdtProvider.cloneDocument
-            ? this._crdtProvider.cloneDocument(documentBeforeSync)
-            : documentBeforeSync) ?? newDocument;
-      }
-      throw error;
-    }
-    for (const hash of authoredChanges?.rejected ?? [])
-      this._noteRefusedChange(hash);
-    if (newDocumentHashes.length) {
-      this._document = newDocument;
-      for (const hash of sentDocumentChanges.keys())
-        this._refusedChanges?.delete(hash);
-      // A CRDT may buffer a change until its causal dependencies arrive.
-      // Recording it now would let checkpoints and later deliveries treat it
-      // as applied, so it waits until it integrates. A node that references a
-      // waiting change in this tree waits with it, so later trees are still
-      // walked down to that change.
-      const kinds = new Map(newDocumentTips);
-      const waitingHashes = new Set<string>(heldACLHashes);
-      const waitingChanges = new Set<string>();
-      for (const [hash, sentChanges] of sentDocumentChanges) {
-        if (this._hasIntegrated(sentChanges)) continue;
-        waitingHashes.add(hash);
-        waitingChanges.add(hash);
-        this._noteWaiting(hash, crdtDocumentChangeNode, sentChanges);
-      }
-      this._rememberWaitingNodes(changeId, changes, waitingChanges);
-      let recordable = new Set(
-        newDocumentHashes.filter((hash) => !waitingHashes.has(hash)),
-      );
-      if (this._waiting?.entries.size || this._missingChanges?.size) {
-        const held = selectAncestryClosedNodes(
-          changeId,
-          changes,
-          recordable,
-          (cid) => !this._blocksReferences(cid),
-        );
-        for (const hash of recordable) {
-          if (!held.has(hash)) this._noteWaiting(hash, kinds.get(hash)!);
-        }
-        recordable = held;
-      }
-      const recordedHashes = newDocumentHashes.filter((hash) =>
-        recordable.has(hash),
-      );
-      const recordedTips = newDocumentTips.filter(([hash]) =>
-        recordable.has(hash),
-      );
-      for (const [newHash, kind] of recordedTips) {
-        this._recordRemoteChange(newHash, kind);
-        if (kind === crdtDocumentChangeNode) integratedDocumentChanges++;
-      }
-      appliedDirectACLNodes.clear();
-      // Track applied tips for Merkle-CRDT cross-linking (paper §VI.B.e)
-      // *before* firing remote update handlers. Recording remote-applied
-      // CIDs lets this peer cross-link to them on its next outgoing change,
-      // helping other peers that may have missed the original broadcast.
-      // The ordering matters: if a handler synchronously triggers a local
-      // `change()`, `_makeChange()` must see the just-received remote tips
-      // in `_recentTips` to cross-link to them. This matches the ordering
-      // used in the missing-block fetch path below.
-      //
-      // `recordedTips` is populated in `mergeRemoteSyncTree`'s traversal
-      // order, which is root-first (the remote head is the first entry, its
-      // ancestors follow). `_trackTip` appends to the back of `_recentTips`
-      // with LRU semantics, so pushing in root-first order would make the
-      // head the *oldest* entry -- and when more than MAX_RECENT_TIPS new
-      // entries arrive in one sync, the head would be evicted first. Walk
-      // in reverse so the remote head ends up at the back (most-recent),
-      // matching the intent of LRU tracking.
-      for (let i = recordedTips.length - 1; i >= 0; i--) {
-        const [cid, kind] = recordedTips[i]!;
-        this._trackTip(cid, kind);
-      }
-      if (recordedHashes.length > 0) {
-        assertStillActive();
-        await this._fireOrDeferRemoteUpdateHandlers(recordedHashes);
-      }
-    }
-
-    // Then apply missing hashes through a bounded worker pool. Every worker
-    // receives the enclosing load signal, and all workers are awaited after
-    // cancellation so no queued fetch can apply state after the caller's
-    // deadline has rejected. An indeterminate ACL merge instead poisons the
-    // document, aborts sibling fetches, and releases the queue immediately;
-    // the poison assertion prevents an abort-ignoring fetch from applying
-    // state if it ever settles later. A certified ACL rejection stops new
-    // claims but lets in-flight siblings settle under the load signal, because
-    // abandoning an opaque sibling merge would poison the document. Remote
-    // update handlers are notified of what those siblings applied before the
-    // rejection propagates, because a retry skips their recorded hashes.
-    // A block that was not prefetched is read within the message's
-    // `RemoteBlockFetches` bounds, when it has them; one they leave unread
-    // stays missing.
-    if (missingDocumentHashes.length > 0) {
-      let nextIndex = 0;
-      let fetchLimitExceeded = false;
-      const appliedMissingDocumentHashes = new Array<string | undefined>(
-        missingDocumentHashes.length,
-      );
-      const fetchController = new AbortController();
-      let signalPoisonedWorkerPool!: () => void;
-      const poisonedWorkerPool = new Promise<void>((resolve) => {
-        signalPoisonedWorkerPool = resolve;
-      });
-      const forwardAbort = (): void => {
-        if (!fetchController.signal.aborted) {
-          fetchController.abort(signal?.reason);
-        }
-      };
-      if (signal?.aborted) {
-        forwardAbort();
-      } else {
-        signal?.addEventListener('abort', forwardAbort, { once: true });
-      }
-      const fetchSignal = fetchController.signal;
-      const assertWorkerActive = (): void => {
-        assertStillActive();
-        throwIfLoadAborted(fetchSignal);
-      };
-      const fetchMissingBlock = (cid: CID, missingHash: string) => {
-        const read = (readSignal: AbortSignal, progress?: () => void) =>
-          this._getBlock(
-            cid,
-            {
-              signal: readSignal,
-              maxBlockBytes,
-              consumeBytes:
-                progress === undefined
-                  ? consumeBytes
-                  : (byteLength) => {
-                      progress();
-                      consumeBytes?.(byteLength);
-                    },
-            },
-            fetchOptions.getKey,
-          );
-        return fetchOptions.remoteFetches === undefined
-          ? readWithin(read, fetchSignal)
-          : fetchOptions.remoteFetches.fetch(missingHash, read, fetchSignal);
-      };
-      const missing = (missingHash: string): void => {
-        if (this._snapshotCovered?.has(missingHash) === true) return;
-        this._noteMissingChange(missingHash);
-        this._antiEntropy?.missingChange(missingHash);
-      };
-      let certifiedACLRejection: ACLMergeRejectedError | undefined;
-      const worker = async (): Promise<void> => {
-        while (!fetchLimitExceeded && !certifiedACLRejection) {
-          assertWorkerActive();
-          const index = nextIndex++;
-          if (index >= missingDocumentHashes.length) return;
-          const [missingHash, missingHashKind] =
-            missingDocumentHashes[index]!;
-          let fetched = false;
-          try {
-            const cid = CID.parse(missingHash);
-            const prefetched = fetchOptions.prefetchedBlocks;
-            const missingChanges = await awaitLoadWork(
-              prefetched?.has(missingHash)
-                ? this._decodeBlock(
-                    cid,
-                    prefetched.get(missingHash)!,
-                    fetchSignal,
-                    fetchOptions.getKey,
-                  )
-                : fetchMissingBlock(cid, missingHash),
-              fetchSignal,
-            );
-            assertWorkerActive();
-            // A block the message's fetch bounds left unread stays a missing
-            // dependency, which catch-up asks peers for.
-            if (missingChanges === undefined) {
-              missing(missingHash);
-              continue;
-            }
-            if (!missingChanges) {
-              console.error(`Block '${missingHash}' returned nothing`);
-              missing(missingHash);
-              continue;
-            }
-            fetched = true;
-            this._missingChanges?.delete(missingHash);
-            switch (missingHashKind) {
-              case crdtDocumentChangeNode: {
-                let bareChanges: ChangesType;
-                try {
-                  bareChanges = await awaitLoadWork(
-                    this._admitAuthoredChange(missingChanges),
-                    fetchSignal,
-                  );
-                } catch (error) {
-                  if (error instanceof CRDTActorBindingError)
-                    this._noteRefusedChange(missingHash);
-                  throw error;
-                }
-                assertWorkerActive();
-                if (
-                  this._refusedChanges?.has(missingHash) === true ||
-                  !this._holdsWaitingChange(
-                    this._document,
-                    missingHash,
-                    bareChanges,
-                  )
-                ) {
-                  this._document = this._applyRemoteChanges(
-                    this._document,
-                    missingHash,
-                    bareChanges,
-                  );
-                }
-                this._refusedChanges?.delete(missingHash);
-                if (!this._hasIntegrated(bareChanges)) {
-                  this._noteWaiting(
-                    missingHash,
-                    missingHashKind,
-                    bareChanges,
-                  );
-                  continue;
-                }
-                this._recordRemoteChange(missingHash, missingHashKind);
-                integratedDocumentChanges++;
-                this._trackTip(missingHash, missingHashKind);
-                break;
-              }
-              case crdtReaderChangeNode:
-              case crdtWriterChangeNode: {
-                if (
-                  !(await this._mergeRemoteACL(
-                    missingHashKind,
-                    missingHash,
-                    missingChanges,
-                    fetchOptions.signer,
-                    assertWorkerActive,
-                    fetchSignal,
-                  ))
-                ) {
-                  continue;
-                }
-                this._recordRemoteChange(missingHash, missingHashKind);
-                this._trackTip(missingHash, missingHashKind);
-                break;
-              }
-            }
-            appliedMissingDocumentHashes[index] = missingHash;
-            assertWorkerActive();
-          } catch (error) {
-            if (this._bootstrapLoadApplicationState === 'poisoned') {
-              if (!fetchController.signal.aborted) {
-                fetchController.abort();
-              }
-              signalPoisonedWorkerPool();
-              this._assertDocumentStateNotPoisoned();
-            }
-            if (signal?.aborted) throwIfLoadAborted(signal);
-            if (error instanceof ACLMergeRejectedError) {
-              certifiedACLRejection ??= error;
-              throw error;
-            }
-            if (fetchLimitExceeded && fetchController.signal.aborted) return;
-            if (error instanceof DocumentBlockReadLimitError) {
-              fetchLimitExceeded = true;
-              if (!fetchController.signal.aborted) {
-                fetchController.abort(
-                  new DocumentBlockReadLimitError(
-                    'Missing change block fetch limits exceeded',
-                  ),
-                );
-              }
-              return;
-            }
-            // A provider/serializer can throw arbitrary values derived from
-            // decrypted document bytes. Never pass that value to a logger.
-            console.error(
-              'Failed to fetch missing change from blockstore:',
-              missingHash,
-            );
-            if (fetched) this._antiEntropy?.missingChange(missingHash);
-            else missing(missingHash);
-          }
-        }
-      };
-      const workerCount = Math.min(
-        LOAD_PREFETCH_MAX_CONCURRENCY,
-        missingDocumentHashes.length,
-      );
-      let workerResults: PromiseSettledResult<void>[];
-      try {
-        const workersSettled = Promise.allSettled(
-          Array.from({ length: workerCount }, () => worker()),
-        );
-        const workerPoolOutcome = await Promise.race([
-          workersSettled.then((results) => ({
-            kind: 'settled' as const,
-            results,
-          })),
-          poisonedWorkerPool.then(() => ({ kind: 'poisoned' as const })),
-        ]);
-        if (workerPoolOutcome.kind === 'poisoned') {
-          throw new Error(
-            `Document ${this.documentPath} has indeterminate authorization state; ` +
-              'discard this document instance before continuing',
-          );
-        }
-        workerResults = workerPoolOutcome.results;
-      } finally {
-        signal?.removeEventListener('abort', forwardAbort);
-      }
-      assertStillActive();
-      const appliedHashes = appliedMissingDocumentHashes.filter(
-        (hash): hash is string => hash !== undefined,
-      );
-      if (certifiedACLRejection) {
-        await rejectCertifiedACLMerge(certifiedACLRejection, appliedHashes);
-      }
-      const workerFailure = workerResults.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === 'rejected',
-      );
-      if (workerFailure) throw workerFailure.reason;
-      if (fetchLimitExceeded) {
-        throw new DocumentBlockReadLimitError(
-          'Missing change block fetch limits exceeded',
-        );
-      }
-      if (appliedHashes.length > 0) {
-        assertStillActive();
-        await this._fireOrDeferRemoteUpdateHandlers(appliedHashes);
-      }
-    }
-    assertStillActive();
-
-    // A change this message integrated may have been the dependency a
-    // waiting change needed, whichever message delivered that change. A node
-    // of this tree is held only once nothing it references here waits.
-    const integratedLater = [
-      ...(this._mergedHeldACL?.splice(0) ?? []),
-      ...(integratedDocumentChanges > 0
-        ? this._recordIntegratedWaitingChanges()
-        : []),
-      ...this._settleDeliveredTree(
-        changeId,
-        changes,
-        new Map(
-          newChangeEntries
-            .filter(([cid]) => this._hashes.has(cid))
-            .map(([cid, kind]) => [cid, kind]),
-        ),
-      ),
-    ];
-    if (integratedLater.length > 0) {
-      await this._fireOrDeferRemoteUpdateHandlers(integratedLater);
-      assertStillActive();
-    }
-
-    // Only recorded nodes hide the heads they reference. A node left
-    // unrecorded, such as a change still waiting for a dependency, references
-    // nothing until it is recorded.
-    if (newChangeEntries.some(([cid]) => !this._hashes.has(cid))) {
-      const recordedReferences = collectReferencedAncestors(
-        changeId,
-        changes,
-        new Set<string>(),
-        (parentId) => parentId !== undefined && this._hashes.has(parentId),
-      );
-      for (const cid of newlyReferencedAncestors) {
-        if (!recordedReferences.has(cid)) {
-          this._referencedAncestors.delete(cid);
-        }
-      }
-    }
-    // Refresh `_lastSyncMessage` so the served frontier reflects what we now
-    // hold. Without this, a relay peer that joined via `load()` (or that has
-    // only ever applied remote changes via GossipSub) would keep
-    // `_lastSyncMessage` undefined and `_servedFrontier()` would return `[]`,
-    // making the peer advertise an empty-frontier digest in the initial-load
-    // quorum probe AND ship an empty load response. Two such relay peers would
-    // agree on the empty-set hash, satisfying quorum, and an honest newcomer
-    // would accept an empty document while the mesh actually had data.
-    //
-    // We update only when the incoming tree subsumes our prior root --
-    // i.e., `_lastSyncMessage.changeId` appears as a CID somewhere in the
-    // received tree -- so the served-frontier coverage never shrinks. The
-    // undefined-prior and same-root cases are also "subsumes" (vacuously
-    // and trivially); concurrent independent roots are intentionally left
-    // alone (matches the existing single-tree load semantics documented on
-    // `_servedFrontier()`). The next local `_makeChange()` cross-links
-    // through `_recentTips` regardless, so concurrent heads are recovered
-    // on the next local write. Changes that are not integrated are not held
-    // yet, so only the part of the tree below them is served. The frame
-    // bounds the size of whichever part is adopted.
-    const servedId = this._refreshServedTree(changeId, changes);
-    this._rememberTipNodes(changeId, changes);
-    const adoptedFrameBytes =
-      servedId !== undefined && this._lastSyncMessage?.changeId === servedId
-        ? fetchOptions.frameBytes
-        : undefined;
-
-    assertStillActive();
-    if (this._isStateApplicationBlocked()) {
-      this._bootstrapCompactionDeferred = true;
-    } else {
-      await this._maybeCompact(undefined, adoptedFrameBytes);
-    }
-    this._trimKnownChanges();
+    return documentDagSyncSyncDocumentChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeId, changes, fetchOptions);
   }
 
   /**
@@ -4095,51 +2729,7 @@ export class PeerborneDocument<
     receivedChangeId: string | undefined,
     receivedChanges: CRDTChangeNode<ChangesType>,
   ): void {
-    // Defensive: if the incoming carries no root CID we cannot meaningfully
-    // refresh the served frontier with it. (`computeServedFrontier` will
-    // produce `[]` for the resulting `_lastSyncMessage` and we would simply
-    // re-introduce the empty-served-frontier bug.)
-    if (!receivedChangeId) return;
-
-    const priorChangeId = this._lastSyncMessage?.changeId;
-
-    // Case 1: no prior cached message -- adopt the incoming. A relay peer
-    // with no local changes otherwise serves an empty payload because
-    // `_lastSyncMessage` is `undefined`.
-    if (!priorChangeId) {
-      this._lastSyncMessage = {
-        ...(this._lastSyncMessage || { documentId: this.documentPath, signatureContext: 'ordinary-sync-v1' as const }),
-        changeId: receivedChangeId,
-        changes: receivedChanges,
-        // Drop response-specific fields; they are regenerated per-response.
-        signature: undefined,
-        tips: undefined,
-        tipsHash: undefined,
-      };
-      return;
-    }
-
-    // Case 2: same root -- already up to date, nothing to do. (CIDs are
-    // content-addressed so equal `changeId` implies the same subtree.)
-    if (priorChangeId === receivedChangeId) return;
-
-    // Case 3: prior root is embedded in the incoming tree -- the incoming
-    // subsumes the prior. Replace.
-    if (treeContainsCid(receivedChangeId, receivedChanges, priorChangeId)) {
-      this._lastSyncMessage = {
-        ...this._lastSyncMessage!,
-        changeId: receivedChangeId,
-        changes: receivedChanges,
-        signature: undefined,
-        tips: undefined,
-        tipsHash: undefined,
-      };
-      return;
-    }
-
-    // Case 4: concurrent / independent roots. Leave the cached message
-    // alone so we do not shrink served-frontier coverage. The next local
-    // `_makeChange()` cross-links via `_recentTips`, recovering both heads.
+    documentDagSyncRefreshLastSyncMessageFromSync(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, receivedChangeId, receivedChanges);
   }
 
   /**
@@ -4157,29 +2747,7 @@ export class PeerborneDocument<
     readonly hasACLNodes: boolean;
     readonly changes: CRDTChangeNode<ChangesType>;
   } {
-    const { entries, root: changes } = snapshotBoundedChangeTree(rootId, node, {
-      canonicalizeNodeId: (nodeId) => CID.parse(nodeId).toString(),
-    });
-    // Reject conflicting descriptions of one content-addressed node before
-    // the ACL pre-pass can apply any of them.
-    validateRemoteSyncTreeAliases(rootId, changes);
-    return {
-      aclEntries: this._orderACLAncestorsFirst(
-        entries.filter(
-          ({ kind, change }) =>
-            change !== undefined &&
-            (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode),
-        ),
-        ({ nodeId }) => nodeId,
-        rootId,
-        changes,
-      ),
-      hasACLNodes: entries.some(
-        ({ kind }) =>
-          kind === crdtWriterChangeNode || kind === crdtReaderChangeNode,
-      ),
-      changes,
-    };
+    return documentDagSyncCollectACLFromTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, node, rootId);
   }
 
   /** Reorder the ACL entries `select` names into causal-ancestors-first order. */
@@ -4204,26 +2772,7 @@ export class PeerborneDocument<
     signal?: AbortSignal,
     signer?: string,
   ): Promise<void> {
-    for (const { nodeId, kind, change } of entries) {
-      assertStillActive?.();
-      // A recorded ACL node is already merged.
-      if (
-        change === undefined ||
-        (nodeId !== undefined && this._hashes?.has(nodeId) === true)
-      )
-        continue;
-      if (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode) {
-        await this._mergeRemoteACL(
-          kind,
-          nodeId,
-          change,
-          signer,
-          assertStillActive,
-          signal,
-        );
-      }
-      assertStillActive?.();
-    }
+    return documentDagSyncApplyCollectedACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, entries, assertStillActive, signal, signer);
   }
 
   /**
@@ -4244,40 +2793,7 @@ export class PeerborneDocument<
     assertStillActive?: () => void,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    let bare = changes;
-    let author = signer;
-    if (this._aclActorBinding(this._aclOf(kind)) !== undefined) {
-      try {
-        ({ changes: bare, signer: author } = await this._admitACLChange(
-          kind,
-          changes,
-        ));
-      } catch (error) {
-        if (!(error instanceof CRDTActorBindingError)) throw error;
-        if (cid !== undefined) this._noteWaiting(cid, kind, undefined, true);
-        return false;
-      }
-    }
-    let changed: boolean | void;
-    try {
-      changed = await this._mergeACL(kind, bare, assertStillActive, signal);
-    } catch (error) {
-      if (!(error instanceof ACLMergeDependencyError)) throw error;
-      if (cid === undefined) return false;
-      // Hold without yielding: a concurrent merge that supplies the
-      // dependency then finds this change held. One that already ran before
-      // the hold is caught by `ready()`.
-      this._holdACLChange(kind, cid, bare, author, error.ready);
-      if (error.ready?.() !== false) {
-        await this._mergeReadyHeldACL(kind, assertStillActive, signal);
-      }
-      return false;
-    }
-    if (cid !== undefined) this._heldACL?.release(cid);
-    if (changed !== false) {
-      await this._mergeReadyHeldACL(kind, assertStillActive, signal);
-    }
-    return true;
+    return documentDagSyncMergeRemoteACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, kind, cid, changes, signer, assertStillActive, signal);
   }
 
   private _mergeACL(
@@ -4286,9 +2802,7 @@ export class PeerborneDocument<
     assertStillActive?: () => void,
     signal?: AbortSignal,
   ): Promise<boolean | void> {
-    return kind === crdtWriterChangeNode
-      ? this._mergeWriters(changes, assertStillActive, signal)
-      : this._mergeReaders(changes, assertStillActive, signal);
+    return documentDagSyncMergeACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, kind, changes, assertStillActive, signal);
   }
 
   private _holdACLChange(
@@ -4298,25 +2812,7 @@ export class PeerborneDocument<
     signer: string | undefined,
     ready: (() => boolean) | undefined,
   ): void {
-    this._noteWaiting(cid, kind, undefined, true);
-    this._heldACL ??= new HeldACLChanges();
-    const held = this._heldACL.get(cid);
-    if (held !== undefined) {
-      held.ready = ready;
-      return;
-    }
-    let byteLength = Number.POSITIVE_INFINITY;
-    try {
-      byteLength = this._changesSerializer.serializeChanges(changes).byteLength;
-    } catch {}
-    this._heldACL.hold({
-      cid,
-      kind,
-      changes,
-      signer: signer ?? '',
-      byteLength,
-      ready,
-    });
+    documentDagSyncHoldACLChange(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, kind, cid, changes, signer, ready);
   }
 
   /** Merge held changes of `kind` whose dependencies may have arrived. */
@@ -4325,36 +2821,13 @@ export class PeerborneDocument<
     assertStillActive?: () => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const held = this._heldACL;
-    if (held === undefined) return;
-    for (let progressed = true; progressed;) {
-      progressed = false;
-      for (const entry of held.ready(kind)) {
-        // Taken out first, so a concurrent drain cannot merge it as well.
-        if (held.release(entry.cid) === undefined) continue;
-        try {
-          await this._mergeACL(kind, entry.changes, assertStillActive, signal);
-        } catch (error) {
-          if (error instanceof ACLMergeDependencyError) {
-            held.hold({ ...entry, ready: error.ready });
-            continue;
-          }
-          if (!(error instanceof ACLMergeRejectedError)) throw error;
-          continue;
-        }
-        this._recordRemoteChange(entry.cid, kind);
-        this._trackTip(entry.cid, kind);
-        (this._mergedHeldACL ??= []).push(entry.cid);
-        progressed = true;
-      }
-    }
+    return documentDagSyncMergeReadyHeldACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, kind, assertStillActive, signal);
   }
 
   private _applyACLFromTree(
     node: CRDTChangeNode<ChangesType>,
   ): Promise<void> {
-    const { aclEntries } = this._collectACLFromTree(node);
-    return this._applyCollectedACL(aclEntries);
+    return documentDagSyncApplyACLFromTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, node);
   }
 
   /**
@@ -4386,40 +2859,7 @@ export class PeerborneDocument<
     assertStillActive?: () => void,
     signal?: AbortSignal,
   ): Promise<boolean | void> {
-    let applied = false;
-    let changed: boolean | void = true;
-    this._readerMutationsInFlight = (this._readerMutationsInFlight ?? 0) + 1;
-    try {
-      changed = await retryLoadACLConflict(async () => {
-        if (this._readerPublicationsInFlight > 0) {
-          throw new Error(
-            `Cannot merge a remote reader ACL change for ${this.documentPath} ` +
-              'while a staged local reader publication is in flight. Retry the ' +
-              'sync through the document membership queue.',
-          );
-        }
-        assertStillActive?.();
-        return await this._awaitACLMerge(
-          () => this._readers.merge(changes),
-          signal,
-          () => {
-            applied = true;
-          },
-        );
-      }, signal);
-      assertStillActive?.();
-    } catch (error) {
-      if (applied) this._markDocumentStatePoisoned();
-      throw error;
-    } finally {
-      this._readerMutationsInFlight--;
-      if (changed !== false)
-        this._readerACLVersion = (this._readerACLVersion ?? 0) + 1;
-    }
-    if (!this._isStateApplicationBlocked()) {
-      this._schedulePendingWelcomeDrain();
-    }
-    return changed;
+    return documentDagSyncMergeReaders(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changes, assertStillActive, signal);
   }
 
   /**
@@ -4477,45 +2917,7 @@ export class PeerborneDocument<
   private async _captureLoadSession(
     issuer?: PublicKey,
   ): Promise<InitialLoadSessionBase<PublicKey>> {
-    const writerVersion = this._writerKeysVersion ?? 0;
-    this._assertLoadWriterVersion(writerVersion);
-    const commitments = issuer === undefined
-      ? await captureTrustedLoadSecurityCommitments(
-          this.documentPath, this.swarm.resolveLoadSecurityCommitments,
-        )
-      : undefined;
-    const existingWriterKeys = issuer === undefined
-      ? await this._getWriterKeys()
-      : [issuer];
-    const stableKeys = new Map<string, PublicKey>();
-    const authorities = await captureInitialLoadSignerAuthorities({
-      documentPath: this.documentPath,
-      existingWriterKeys,
-      resolveTrustedDocumentWriters: this.swarm.resolveTrustedDocumentWriters as
-        ((path: string) => readonly PublicKey[] | Promise<readonly PublicKey[]>) | undefined,
-      serializePublicKey: async (key) => {
-        const snapshot = await this._startMembershipPublicKeySnapshot(
-          key,
-          'Initial load',
-        );
-        stableKeys.set(snapshot.serialized, snapshot.publicKey);
-        return snapshot.serialized;
-      },
-    });
-    this._assertLoadWriterVersion(writerVersion);
-    const stableAuthorities = Object.freeze(authorities.map(({ authorityId }) => Object.freeze({
-      authorityId, publicKey: stableKeys.get(authorityId)!,
-    })));
-    const captured = {
-      authorities: stableAuthorities,
-      trustedSigners: createInitialLoadSignerLookup(stableAuthorities),
-      authenticationBudget: new InitialLoadAuthenticationBudget(),
-      writerVersion,
-      bootstrap: existingWriterKeys.length === 0,
-    };
-    return issuer === undefined
-      ? Object.freeze({ ...captured, context: 'load-response-v4', commitments: commitments! })
-      : Object.freeze({ ...captured, context: 'invitation-catch-up-v1' });
+    return documentLoadClientCaptureLoadSession(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, issuer);
   }
 
   /**
@@ -4527,42 +2929,15 @@ export class PeerborneDocument<
     session: InitialLoadSessionBase<PublicKey>,
     responder: string,
   ): InitialLoadSession<PublicKey> {
-    validateInitialLoadResponder(responder);
-    return Object.freeze({
-      ...session,
-      responder,
-      challenge: createInitialLoadChallenge(),
-    });
+    return documentLoadClientAddressLoadSession(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, responder);
   }
 
   private async _serializeInitialLoadRequest(session: InitialLoadSession<PublicKey>): Promise<Uint8Array> {
-    const signature = this._serializeSignature(await this._authProvider.sign(
-      initialLoadRequestSignaturePayload(this.documentPath, session.challenge, session.responder),
-      this._userKey,
-    ));
-    const request: CRDTLoadRequest = {
-      documentId: this.documentPath, signature,
-      loadChallenge: new Uint8Array(session.challenge),
-      responder: session.responder,
-    };
-    const encoded = copyUnsharedUint8Array(
-      this._loadMessageSerializer.serializeLoadRequest(request), 1,
-      MAX_SHARED_PROTOCOL_REQUEST_BYTES, 'Initial load request',
-    );
-    if (request.documentId !== this.documentPath || request.signature !== signature ||
-        request.responder !== session.responder ||
-        !initialLoadChallengeEquals(session.challenge, request.loadChallenge)) {
-      throw new Error('Initial load request changed during serialization');
-    }
-    this._assertLoadWriterVersion(session.writerVersion);
-    return encoded;
+    return documentLoadClientSerializeInitialLoadRequest(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session);
   }
 
   private _assertLoadWriterVersion(writerVersion: number): void {
-    if ((this._writerMutationsInFlight ?? 0) !== 0 ||
-        (this._writerKeysVersion ?? 0) !== writerVersion) {
-      throw new _LoadWriterVersionConflictError();
-    }
+    documentLoadClientAssertLoadWriterVersion(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, writerVersion);
   }
 
   /**
@@ -4572,20 +2947,7 @@ export class PeerborneDocument<
    * moves it.
    */
   private _loadResponseRevision(): string | undefined {
-    if (
-      (this._writerMutationsInFlight ?? 0) !== 0 ||
-      (this._writerPublicationsInFlight ?? 0) !== 0 ||
-      (this._readerMutationsInFlight ?? 0) !== 0 ||
-      (this._readerPublicationsInFlight ?? 0) !== 0 ||
-      this._isStateApplicationBlocked()
-    )
-      return undefined;
-    return [
-      this._writerKeysVersion ?? 0,
-      this._readerACLVersion ?? 0,
-      this._loadResponseKeysVersion ?? 0,
-      this._bootstrapLoadApplicationRevision ?? 0,
-    ].join(':');
+    return documentLoadResponderLoadResponseRevision(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -4598,26 +2960,11 @@ export class PeerborneDocument<
     bytes: number;
     estimate: number;
   } {
-    const entries =
-      state.message?.changes === undefined
-        ? []
-        : collectBoundedChangeTree(state.message.changeId, state.message.changes);
-    const cids = entries.flatMap(({ nodeId }) =>
-      nodeId === undefined ? [] : [nodeId],
-    );
-    const boundary = state.snapshot?.lastChangeNodeCID;
-    if (boundary !== undefined) cids.push(boundary);
-    const bytes = loadResponseValueBytes([
-      state.snapshot?.state,
-      ...entries.map(({ change }) => change),
-    ]);
-    return { cids, bytes, estimate: estimateLoadResponseBytes(bytes) };
+    return documentLoadResponderLoadResponseFootprint(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, state);
   }
 
   private _advertisedLoadResponses(): AdvertisedLoadResponses {
-    return (this._advertisedLoadResponseCache ??= new AdvertisedLoadResponses(
-      advertisedLoadResponseBudget(this.swarm),
-    ));
+    return documentLoadResponderAdvertisedLoadResponses(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -4628,32 +2975,7 @@ export class PeerborneDocument<
   private async _advertisedLoadResponse(
     request: CRDTLoadRequest,
   ): Promise<AdvertisedLoadResponse | undefined> {
-    const responses = this._advertisedLoadResponseCache;
-    if (responses === undefined) return undefined;
-    const challenge = bytesToHex(cloneInitialLoadChallenge(request.loadChallenge));
-    if (!responses.has(challenge, request.signature)) return undefined;
-    if (this._loadResponseRevision() === undefined)
-      await this._runStateMutation(async () => undefined, true);
-    const advertised = responses.get(
-      challenge,
-      request.signature,
-      this._loadResponseRevision(),
-    );
-    if (advertised === undefined) return undefined;
-    const securityState = await captureTrustedLoadSecurityCommitments(
-      this.documentPath,
-      this.swarm.resolveLoadSecurityCommitments,
-    );
-    if (
-      !loadSecurityCommitmentsEqual(
-        securityState,
-        advertised.securityState as LoadSecurityCommitments,
-      )
-    ) {
-      responses.delete(challenge, request.signature);
-      return undefined;
-    }
-    return advertised;
+    return documentLoadResponderAdvertisedLoadResponse(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request);
   }
 
   /**
@@ -4676,86 +2998,14 @@ export class PeerborneDocument<
       revision: string | undefined,
     ) => void,
   ): Promise<CRDTSyncMessage<ChangesType> | undefined> {
-    const challenge = cloneInitialLoadChallenge(request.loadChallenge!);
-    const complete = context === 'invitation-catch-up-v1';
-    const { state, keychainChanges, unservable, bytes } =
-      await this._runStateMutation(async () => {
-        let captured = this._captureLoadResponseState();
-        let unservable = await this._unservableChanges(true, captured);
-        if (
-          unservable > 0 &&
-          !complete &&
-          !this._coversLoadInline(startedAt) &&
-          (await this._unservableChanges(false, captured)) === 0
-        ) {
-          await this._requestLoadCoverageUnlocked(unservable);
-          unservable = 0;
-        }
-        if (
-          unservable > 0 &&
-          (complete || Date.now() >= this._loadCoverageNotBefore)
-        ) {
-          await this._coverLoadResponsesUnlocked();
-          captured = this._captureLoadResponseState();
-          unservable = await this._unservableChanges(true, captured);
-        }
-        if (unservable > 0 && !complete) {
-          await this._requestLoadCoverageUnlocked(unservable);
-          unservable = await this._unservableChanges(false, captured);
-        }
-        if (unservable > 0)
-          return { state: captured, keychainChanges: undefined, unservable, bytes: 0 };
-        const footprint = this._loadResponseFootprint(captured);
-        if (footprint.bytes > MAX_DOCUMENT_LOAD_RESPONSE_SIZE)
-          return { state: captured, keychainChanges: undefined, unservable, bytes: footprint.bytes };
-        const keychainChanges = await this._keychainChangesForVisibility();
-        onCapture?.(footprint, this._loadResponseRevision());
-        return { state: captured, keychainChanges, unservable, bytes: footprint.bytes };
-      }, true);
-    if (unservable > 0) {
-      console.warn(
-        `[${this.documentPath}] Declining a load: this replica cannot serve ${unservable} of the changes its tree names`,
-      );
-      throw new Error('Load response names changes it cannot serve');
-    }
-    if (!this._loadResponseFits(bytes, ' in document state alone')) return undefined;
-    const message = this._syncMessageFrom(context, state.message);
-    delete message.signature;
-    message.loadChallenge = challenge;
-    message.keychainChanges = keychainChanges;
-    if (message.keychainChanges === undefined) throw new Error('Load response requires keychain changes');
-    if (state.snapshot) message.snapshot = state.snapshot;
-    message.tips = computeServedFrontier(
-      message.changeId, message.changes, message.snapshot?.lastChangeNodeCID,
-    );
-    if (context === 'load-response-v4') {
-      const signerAuthority = await requireSerializePublicKey(
-        this._authProvider, 'Initial-load signer',
-      )(this._userPublicKey);
-      validateInitialLoadSignerAuthority(signerAuthority);
-      message.signerAuthority = signerAuthority;
-      message.loadSecurityState = await captureTrustedLoadSecurityCommitments(
-        this.documentPath, this.swarm.resolveLoadSecurityCommitments,
-      );
-    }
-    return snapshotSyncMessageForContext<ChangesType>(message, context);
+    return documentLoadResponderCreateLoadResponsePlan(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, context, startedAt, onCapture);
   }
 
   private async _loadResponseManifestHash(
     message: CRDTSyncMessage<ChangesType>,
     snapshotBytes?: Uint8Array,
   ): Promise<Uint8Array> {
-    message = snapshotSyncMessageForContext<ChangesType>(message, 'load-response-v4');
-    return loadResponseManifestHash({
-      changeId: message.changeId,
-      changes: message.changes,
-      snapshot: message.snapshot === undefined ? undefined : {
-        stateBytes: snapshotBytes ?? this._loadResponseSnapshotBytes(message)!,
-        lastChangeNodeCID: message.snapshot.lastChangeNodeCID,
-      },
-      keychainChangesBytes: message.keychainChanges === undefined ? undefined :
-        this._changesSerializer.serializeChanges(message.keychainChanges),
-    });
+    return documentLoadResponderLoadResponseManifestHash(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, snapshotBytes);
   }
 
   public async handleLoadRequestData(
@@ -4763,9 +3013,7 @@ export class PeerborneDocument<
     stream: ProtocolWriteStream,
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    return this._handleLoadRequestData(message, stream, 'load-response-v4', admission);
+    return documentLoadResponderHandleLoadRequestData(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, admission);
   }
 
   /**
@@ -4781,15 +3029,7 @@ export class PeerborneDocument<
     admission?: SharedProtocolHandlerAdmission,
     beforeResponse?: () => Promise<void>,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    return this._handleLoadRequestData(
-      message,
-      stream,
-      'invitation-catch-up-v1',
-      admission,
-      beforeResponse,
-    );
+    return documentLoadResponderHandleInvitationCatchUpRequestData(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, admission, beforeResponse);
   }
 
   /**
@@ -4798,21 +3038,14 @@ export class PeerborneDocument<
    * from a writer the request was not addressed to.
    */
   private _isLoadRequestAddressedHere(message: CRDTLoadRequest): boolean {
-    let localPeer: unknown;
-    try {
-      localPeer = this.libp2p.peerId?.toString();
-    } catch {
-      return false;
-    }
-    return typeof localPeer === 'string' && localPeer.length > 0 &&
-      message.responder === localPeer;
+    return documentLoadResponderIsLoadRequestAddressedHere(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   private async _isLoadRequesterAuthorized(
     message: CRDTLoadRequest,
     retryConflicts = true,
   ): Promise<boolean> {
-    return (await this._loadRequester(message, retryConflicts)) !== undefined;
+    return documentLoadResponderIsLoadRequesterAuthorized(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, retryConflicts);
   }
 
   /** The reader or writer key that signed a load request addressed here. */
@@ -4820,36 +3053,7 @@ export class PeerborneDocument<
     message: CRDTLoadRequest,
     retryConflicts = true,
   ): Promise<PublicKey | undefined> {
-    if (!message.signature || !this._isLoadRequestAddressedHere(message)) return undefined;
-
-    let signature: Uint8Array;
-    let requestBytes: Uint8Array;
-    try {
-      signature = this._deserializeSignature(message.signature);
-      requestBytes = initialLoadRequestSignaturePayload(
-        message.documentId, message.loadChallenge!, message.responder,
-      );
-    } catch {
-      return undefined;
-    }
-    const authorizedKeys = (
-      await Promise.all(
-        retryConflicts
-          ? [
-              retryACLConflict(() => this._readers.users()),
-              retryACLConflict(() => this._writers.users()),
-            ]
-          : [this._readers.users(), this._writers.users()],
-      )
-    ).flat();
-    for (const key of authorizedKeys) {
-      if (
-        (await this._authProvider.verify(new Uint8Array(requestBytes), key, new Uint8Array(signature))) === true
-      ) {
-        return key;
-      }
-    }
-    return undefined;
+    return documentLoadResponderLoadRequester(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, retryConflicts);
   }
 
   /**
@@ -4868,58 +3072,7 @@ export class PeerborneDocument<
     admission?: SharedProtocolHandlerAdmission,
     capturedRevision?: string,
   ): Promise<void> {
-    const dispatch = (authorized: boolean, revision: string | undefined) => {
-      if (
-        !authorized ||
-        (capturedRevision !== undefined && revision !== capturedRevision)
-      ) {
-        return writeStream(stream, [] as Iterable<Uint8Array>);
-      }
-      this._assertBootstrapResponseRevision(bootstrapRevision);
-      return writeStream(stream, data);
-    };
-    for (;;) {
-      if (!isSharedProtocolHandlerActive(admission)) return;
-      const revision = this._loadResponseRevision();
-      if (revision === undefined) break;
-      let authorized: boolean;
-      try {
-        authorized = await this._isLoadRequesterAuthorized(message, false);
-      } catch (error) {
-        if (!(error instanceof ACLOperationInProgressError)) throw error;
-        await error.waitForSettlement();
-        continue;
-      }
-      if (!isSharedProtocolHandlerActive(admission)) return;
-      if (revision !== this._loadResponseRevision()) break;
-      await dispatch(authorized, revision);
-      return;
-    }
-    for (;;) {
-      let conflict: ACLOperationInProgressError | undefined;
-      const queued = await this._runStateMutation(async () => {
-        if (!isSharedProtocolHandlerActive(admission)) return;
-        // A provider-reported conflict cannot be awaited while this operation
-        // owns the document FIFO. Release the queue, wait for settlement, and
-        // re-authorize in a fresh queue slot.
-        let authorized: boolean;
-        try {
-          authorized = await this._isLoadRequesterAuthorized(message, false);
-        } catch (error) {
-          if (!(error instanceof ACLOperationInProgressError)) throw error;
-          conflict = error;
-          return;
-        }
-        if (!isSharedProtocolHandlerActive(admission)) return;
-        return { completion: dispatch(authorized, this._loadResponseRevision()) };
-      });
-      if (conflict === undefined) {
-        await queued?.completion;
-        return;
-      }
-      await (conflict as ACLOperationInProgressError).waitForSettlement();
-      if (!isSharedProtocolHandlerActive(admission)) return;
-    }
+    return documentLoadResponderSendAuthorizedLoadResponse(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, data, bootstrapRevision, admission, capturedRevision);
   }
 
   /**
@@ -5244,28 +3397,7 @@ export class PeerborneDocument<
     snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    try {
-      const payload = this._buildSnapshotSignPayload(
-        this._changesSerializer.serializeChanges(snapshot.state),
-        snapshot.lastChangeNodeCID,
-        snapshot.timestamp,
-        snapshot.compactedCount,
-        snapshot.includes,
-      );
-      if (
-        !(await awaitLoadWork(
-          this._verifySnapshotSignature(payload, snapshot.signature),
-          signal,
-        ))
-      )
-        return false;
-      if (this._actorBinding() !== undefined)
-        await awaitLoadWork(this._verifySnapshotActors(snapshot.state), signal);
-      return true;
-    } catch {
-      throwIfLoadAborted(signal);
-      return false;
-    }
+    return documentLoadResponderServedSnapshotVerifies(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, snapshot, signal);
   }
 
   /**
@@ -5277,13 +3409,7 @@ export class PeerborneDocument<
   private async _isSnapshotServable(
     snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
   ): Promise<boolean> {
-    const writers = await this._getWriterKeys();
-    const checked = this._snapshotServable;
-    if (checked?.snapshot === snapshot && checked.writers === writers)
-      return checked.verifies;
-    const verifies = await this._servedSnapshotVerifies(snapshot);
-    this._snapshotServable = { snapshot, writers, verifies };
-    return verifies;
+    return documentLoadResponderIsSnapshotServable(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, snapshot);
   }
 
   private async _isServedSnapshotSignedByServedWriter(
@@ -5292,74 +3418,7 @@ export class PeerborneDocument<
     prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    if (!this._isSigningEnabled()) return true;
-    const snapshot = message.snapshot;
-    if (snapshot === undefined) return false;
-    let payload: Uint8Array;
-    let signature: Uint8Array;
-    try {
-      payload = this._buildSnapshotSignPayload(
-        this._changesSerializer.serializeChanges(snapshot.state),
-        snapshot.lastChangeNodeCID,
-        snapshot.timestamp,
-        snapshot.compactedCount,
-        snapshot.includes,
-      );
-      signature = copyUnsharedUint8Array(
-        snapshot.signature,
-        1,
-        MAX_INITIAL_LOAD_AUTHENTICATION_SIGNATURE_BYTES,
-        'Load snapshot signature',
-      );
-    } catch {
-      return false;
-    }
-    if (
-      payload.byteLength > MAX_INITIAL_LOAD_AUTHENTICATION_PAYLOAD_BYTES ||
-      !session.authenticationBudget.reserve(payload.byteLength)
-    ) {
-      return false;
-    }
-    try {
-      const writers = await this._writersEstablishedByLoadResponse(
-        message,
-        prefetchedBlocks,
-        signal,
-      );
-      const serialize = requireSerializePublicKey(
-        this._authProvider,
-        'Load snapshot signer',
-      );
-      const seen = new Set<string>();
-      const candidates: PublicKey[] = [];
-      for (const writer of writers) {
-        const authority = await serialize(writer);
-        if (seen.has(authority)) continue;
-        seen.add(authority);
-        if (authority === message.signerAuthority) candidates.unshift(writer);
-        else candidates.push(writer);
-      }
-      for (const writer of candidates) {
-        throwIfLoadAborted(signal);
-        if (
-          (await this._authProvider.verify(
-            new Uint8Array(payload),
-            writer,
-            new Uint8Array(signature),
-          )) === true
-        ) {
-          if (this._actorBinding() !== undefined)
-            await awaitLoadWork(
-              this._verifySnapshotActors(snapshot.state),
-              signal,
-            );
-          return true;
-        }
-      }
-    } catch {
-      throwIfLoadAborted(signal);
-    }
-    return false;
+    return documentLoadResponderIsServedSnapshotSignedByServedWriter(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, message, prefetchedBlocks, signal);
   }
 
   /**
@@ -5372,58 +3431,7 @@ export class PeerborneDocument<
     prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
     signal?: AbortSignal,
   ): Promise<PublicKey[]> {
-    const staged =
-      message.keychainChanges === undefined
-        ? undefined
-        : this._keychain.prepareMerge(message.keychainChanges);
-    if (staged !== undefined) {
-      await awaitLoadWork(staged.hydrateKeys(), signal);
-    }
-    const getKey = (keyID: Uint8Array): DocumentKey | undefined =>
-      staged?.getKey(keyID) ?? this._keychain.getKey(keyID);
-    const writers = this._aclProvider.initialize();
-    if (message.changes !== undefined) {
-      const entries = collectBoundedChangeTree(
-        message.changeId,
-        message.changes,
-      );
-      const decoded = new Set<string>();
-      const changes: ChangesType[] = [];
-      for (const { nodeId, kind } of this._orderACLAncestorsFirst(
-        entries,
-        ({ nodeId, kind }) =>
-          kind === crdtWriterChangeNode ? nodeId : undefined,
-        message.changeId,
-        message.changes,
-      )) {
-        if (kind !== crdtWriterChangeNode || nodeId === undefined) continue;
-        const block = prefetchedBlocks.get(nodeId);
-        if (block === undefined || decoded.has(nodeId)) continue;
-        decoded.add(nodeId);
-        const change = await this._decodeBlock(
-          CID.parse(nodeId),
-          block,
-          signal,
-          getKey,
-        );
-        if (this._aclActorBinding(writers) === undefined) {
-          changes.push(change);
-          continue;
-        }
-        try {
-          changes.push(
-            (await this._verifyACLChange(crdtWriterChangeNode, writers, change))
-              .changes,
-          );
-        } catch (error) {
-          if (!(error instanceof CRDTActorBindingError)) throw error;
-        }
-      }
-      // A writer change still waiting for history would leave the set
-      // partial, so no writer is established.
-      if (mergeACLChanges(writers, changes).length > 0) return [];
-    }
-    return writers.users();
+    return documentLoadClientWritersEstablishedByLoadResponse(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, prefetchedBlocks, signal);
   }
 
   /** The ACL nodes the tree at `rootId` cites and nowhere carries inline. */
@@ -5431,14 +3439,7 @@ export class PeerborneDocument<
     rootId: string | undefined,
     root: CRDTChangeNode<ChangesType>,
   ): string[] {
-    const acl = new Set<string>();
-    for (const { nodeId, kind } of collectBoundedChangeTree(rootId, root))
-      if (
-        nodeId !== undefined &&
-        (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode)
-      )
-        acl.add(nodeId);
-    return citedWithoutChanges(rootId, root).filter((cid) => acl.has(cid));
+    return documentLoadClientCitedACLNodes(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, rootId, root);
   }
 
   private async _signAsWriter(
@@ -5672,38 +3673,7 @@ export class PeerborneDocument<
     kind: CRDTChangeNodeKind = crdtDocumentChangeNode,
     postPublishCommit?: PostPublishCommit,
   ) {
-    // Every later frame carries this change inline, so one change may use at
-    // most half a frame. Refuse it before a block is stored or signed.
-    if (kind === crdtDocumentChangeNode) {
-      const ownFrameBytes = this._changeFrameBytes(changes, kind);
-      if (ownFrameBytes > MAX_CHANGE_FRAME_BYTES)
-        throw new GossipFrameLimitError(ownFrameBytes, MAX_CHANGE_FRAME_BYTES);
-    }
-    try {
-      await this._makeChangeOnce(changes, kind, postPublishCommit);
-      return;
-    } catch (error) {
-      // No change within that limit is refused for retained size: the tree is
-      // compacted and the change published again from scratch.
-      if (
-        !(error instanceof GossipFrameLimitError) ||
-        !(await this._compactRetainedTree())
-      )
-        throw error;
-    }
-    const compacted = this._lastSyncMessage;
-    try {
-      await this._makeChangeOnce(changes, kind, postPublishCommit);
-    } catch (error) {
-      // The snapshot holds the unpublished edit, so it cannot be discarded.
-      if (
-        kind !== crdtDocumentChangeNode ||
-        error instanceof GossipFrameLimitError ||
-        this._lastSyncMessage !== compacted
-      )
-        throw error;
-      throw this._retireAfterUnrecoverableRollback(error);
-    }
+    return documentLocalChangesMakeChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changes, kind, postPublishCommit);
   }
 
   private async _makeChangeOnce(
@@ -5711,301 +3681,32 @@ export class PeerborneDocument<
     kind: CRDTChangeNodeKind,
     postPublishCommit?: PostPublishCommit,
   ) {
-    // A staged ACL change does not mutate live authorization until publication
-    // resolves. Every caller supplying `postPublishCommit` owns the shared
-    // membership queue, so supported remote sync cannot interleave with these
-    // snapshots. A rejected publication restores exactly this call's DAG
-    // bookkeeping and cannot be attached as an ancestor or cross-link by a
-    // later message. A commit exception also rolls back the DAG, but a generic
-    // ACL may already have changed its backing state; that path poisons the
-    // document instance rather than assuming the staged mutation was atomic.
-    // The encrypted block itself may remain orphaned in the content-addressed
-    // blockstore, but no in-memory DAG root points to it.
-    // GossipSub does not expose an acknowledgement that distinguishes
-    // "rejected before send" from "accepted by the transport, then rejected
-    // locally." In that narrow delivery-ambiguous case a remote peer may have
-    // applied a delta that this sender rolls back; a later sync/load must
-    // reconcile it. This boundary prevents deterministic local reattachment,
-    // not a distributed publish transaction.
-    const lastSyncMessageBefore = this._lastSyncMessage;
-    const recentTipsBefore = [...this._recentTips];
-    const newlyReferencedAncestors: string[] = [];
-    let hash = '';
-    let hashWasKnown = false;
-    let commitResolved = false;
-    let publishedBytes = 0;
-    let uncoveredTip = false;
-    let reachedNoMember = false;
-    try {
-      // Store changes in blockstore.
-      hash = await this._putBlock(changes, kind);
-      hashWasKnown = this._hashes.has(hash);
-      this._hashes.add(hash);
-
-      // Send new message.
-      const updateMessage = this._createSyncMessage('ordinary-sync-v1');
-      const changeNode: CRDTChangeNode<ChangesType> = { kind, change: changes };
-      const primaryParentId = updateMessage.changeId;
-      if (primaryParentId && updateMessage.changes) {
-        // Primary back-pointer: include the previous head's subtree inline so
-        // peers can apply our change without an extra round-trip for the parent.
-        changeNode.children = {};
-        changeNode.children[primaryParentId] = updateMessage.changes;
-
-        // Cross-links (Merkle CRDT paper §VI.B.e): additionally reference other
-        // recent tips so a peer who missed an intermediate message can still
-        // discover the missing CID via a later message. A tip whose block
-        // this replica stores is emitted as a *deferred* leaf (no `change`,
-        // no `children`), which receivers that lack it fetch in
-        // `_syncDocumentChanges`. A replica stores only the blocks of its own
-        // changes and of those it fetched, so a remote tip delivered inline
-        // is carried inline instead, with the delivered history this tree
-        // does not carry yet, within the frame a change may use. When that
-        // history is gone, as after a restore, or does not fit, the tip is
-        // not cited at all: no peer could be relied on to serve it once its
-        // author leaves. A snapshot then covers it.
-        const crossLinkTips = selectCrossLinks(
-          this._recentTips,
-          primaryParentId,
-          hash,
-          MAX_CROSS_LINKS,
-        );
-        const stored = await Promise.all(
-          crossLinkTips.map(({ cid }) => this._holdsBlock(cid)),
-        );
-        let carried: Set<string> | undefined;
-        let inlineBytes: number | undefined;
-        for (const [index, tip] of crossLinkTips.entries()) {
-          // Skip if the tip is already a direct child of the new change node.
-          if (changeNode.children[tip.cid]) continue;
-          if (stored[index]) {
-            changeNode.children[tip.cid] = { kind: tip.kind };
-            continue;
-          }
-          carried ??= describedCids(primaryParentId, updateMessage.changes);
-          if (carried.has(tip.cid)) continue;
-          const tipNode = this._tipNodes?.get(tip.cid)?.node;
-          if (tipNode !== undefined) {
-            const held = new Set<string>();
-            for (const cid of citedWithoutChanges(tip.cid, tipNode))
-              if (!carried.has(cid) && (await this._holdsBlock(cid)))
-                held.add(cid);
-            const copy = carryRemoteSubtree(tip.cid, tipNode, carried, held);
-            const tipBytes = this._nodeFrameBytes(copy);
-            inlineBytes ??= this._changeFrameBytes(changes, kind);
-            if (inlineBytes + tipBytes <= MAX_CHANGE_FRAME_BYTES) {
-              inlineBytes += tipBytes;
-              changeNode.children[tip.cid] = copy;
-              for (const cid of describedCids(tip.cid, copy)) carried.add(cid);
-              continue;
-            }
-          }
-          if (this._snapshotCovered?.has(tip.cid) !== true) uncoveredTip = true;
-        }
-      }
-      updateMessage.changeId = hash;
-      updateMessage.changes = changeNode;
-
-      // Record every CID this new change references as a parent / cross-link
-      // target. The primary parent and all cross-link tips become *referenced
-      // ancestors* and drop out of `_currentFrontier()`. Walks just the new
-      // `changeNode` (not the full inherited subtree below it) because the
-      // inherited subtree's ancestor relationships were already recorded
-      // when each of those nodes was created or applied.
-      if (changeNode.children) {
-        for (const childCid of Object.keys(changeNode.children)) {
-          if (!this._referencedAncestors.has(childCid)) {
-            newlyReferencedAncestors.push(childCid);
-          }
-          this._referencedAncestors.add(childCid);
-        }
-      }
-
-      // Track this new tip for future cross-linking. The primary parent is
-      // also retained -- it's the immediate predecessor of *this* tip and may
-      // still be useful as a cross-link target for the *next* change if a
-      // later remote sync arrives in between.
-      this._trackTip(hash, kind);
-
-      // Sign new message.
-      updateMessage.signature = await this._signAsWriter(updateMessage);
-
-      const serializedUpdate =
-        this._syncMessageSerializer.serializeSyncMessage(updateMessage);
-      // GossipSub would silently drop a longer frame; this happens only when
-      // compaction could not bound the retained tree. It is rolled back below
-      // before the change becomes part of the retained tree.
-      if (serializedUpdate.byteLength > MAX_GOSSIP_SYNC_MESSAGE_BYTES) {
-        throw new GossipFrameLimitError(
-          serializedUpdate.byteLength,
-          MAX_GOSSIP_SYNC_MESSAGE_BYTES,
-        );
-      }
-      publishedBytes = serializedUpdate.byteLength;
-      if (!postPublishCommit) {
-        this._lastSyncMessage = updateMessage;
-      }
-
-      // Encrypt sync message.
-      const [documentKeyID, documentKey] = await this._keychain.current();
-      if (!documentKey) {
-        throw new Error(`Document ${this.documentPath} has an empty keychain!`);
-      }
-      const { nonce, data } = await this._authProvider.encrypt(
-        serializedUpdate,
-        documentKey,
-        this._payloadAAD(documentKeyID, 'frame'),
-      );
-      if (!nonce) {
-        throw new Error(`Failed to encrypt sync message! Nonce cannot be empty`);
-      }
-      const publication: unknown =
-        await this.swarm.heliaNode.libp2p.services.pubsub.publish(
-          this._topic,
-          concatBytes([documentKeyID, nonce, data]),
-        );
-      const recipients = publicationRecipients(
-        publication,
-        this.swarm.heliaNode.libp2p.peerId?.toString(),
-      );
-      reachedNoMember =
-        recipients !== undefined && !this._memberPeers.includesAny(recipients);
-      if (!reachedNoMember) this._setDeliveryFailure(undefined);
-      // Recorded once the founder frame is out, so a failure after this point
-      // cannot let a retry found a second document under a new key.
-      if (this._foundingPublication)
-        this.swarm.recordFoundedDocument(this.documentPath);
-      // This is the sole live-authorization commit point for staged writer
-      // changes: publication has resolved, but no local observer has run yet.
-      if (postPublishCommit) {
-        try {
-          postPublishCommit.commit();
-        } catch (error) {
-          // Custom ACL providers may mutate partially before throwing. The DAG
-          // rollback below cannot prove their backing authorization reverted,
-          // so every commit exception makes this instance unusable.
-          this._markDocumentStatePoisoned();
-          throw error;
-        }
-      }
-      if (postPublishCommit) {
-        this._lastSyncMessage = updateMessage;
-      }
-      commitResolved = true;
-    } catch (error) {
-      if (
-        (postPublishCommit || error instanceof GossipFrameLimitError) &&
-        !commitResolved
-      ) {
-        if (hash && !hashWasKnown) {
-          this._hashes.delete(hash);
-        }
-        for (const childCid of newlyReferencedAncestors) {
-          this._referencedAncestors.delete(childCid);
-        }
-        this._recentTips = recentTipsBefore;
-        this._lastSyncMessage = lastSyncMessageBefore;
-      }
-      // A document change already in the retained tree is committed locally
-      // when encryption or publication fails: the next frame carries it
-      // inline, and sync and load responses serve it.
-      if (postPublishCommit || this._lastSyncMessage === lastSyncMessageBefore)
-        throw error;
-      this._reportDeliveryFailure(hash, error);
-    }
-    if (reachedNoMember)
-      this._reportDeliveryFailure(hash, new NoDeliveryPeersError());
-
-    // Fire change handlers. Once the staged commit above succeeds, handler
-    // failures are observer failures rather than retryable ACL publication
-    // failures. Report them, but preserve the successful membership result.
-    // A document change is still counted and compacted before its handler
-    // failure is thrown, so a failing handler cannot grow the retained tree.
-    let handlerFailure: { error: unknown } | undefined;
-    try {
-      await this._fireLocalUpdateHandlers(
-        [hash],
-        postPublishCommit?.operation,
-      );
-    } catch (error) {
-      if (postPublishCommit)
-        this._reportLocalUpdateHandlerFailure(postPublishCommit.operation);
-      else handlerFailure = { error };
-    }
-
-    // Track document changes for compaction. Membership nodes deepen the
-    // retained tree too, so every kind reaches the depth bound.
-    if (kind === crdtDocumentChangeNode) {
-      this._documentChangeCount++;
-      this._changesSinceSnapshot++;
-    }
-    try {
-      await this._maybeCompact(undefined, publishedBytes, uncoveredTip);
-    } catch (error) {
-      throw handlerFailure
-        ? new AggregateError(
-            [handlerFailure.error, error],
-            'A local update handler and compaction failed after the change was committed',
-          )
-        : error;
-    }
-    if (handlerFailure) throw handlerFailure.error;
+    return documentLocalChangesMakeChangeOnce(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changes, kind, postPublishCommit);
   }
 
   private _reportDeliveryFailure(changeId: string, error: unknown): void {
-    const failure: ChangeDeliveryFailure = Object.freeze({
-      documentPath: this.documentPath,
-      changeId,
-      error,
-    });
-    this._setDeliveryFailure(failure);
-    const report = () =>
-      console.error(`[${this.documentPath}] a delivery failure handler failed.`);
-    for (const handler of Object.values(this._deliveryFailureHandlers)) {
-      try {
-        const result: unknown = handler(failure);
-        if (result !== undefined) void Promise.resolve(result).catch(report);
-      } catch {
-        report();
-      }
-    }
+    documentLocalChangesReportDeliveryFailure(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeId, error);
   }
 
   private _setDeliveryFailure(next: ChangeDeliveryFailure | undefined): void {
-    if (this._deliveryFailure === next) return;
-    this._deliveryFailure = next;
-    for (const handler of Object.values(this._deliveryStateHandlers)) {
-      try {
-        const result: unknown = handler(next);
-        if (result !== undefined)
-          void Promise.resolve(result).catch(() =>
-            console.error(`[${this.documentPath}] a delivery state handler failed.`),
-          );
-      } catch {
-        console.error(`[${this.documentPath}] a delivery state handler failed.`);
-      }
-    }
+    documentLocalChangesSetDeliveryFailure(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, next);
   }
 
   /** A member holds, or was sent, the state that `covered` was undelivered in. */
   private _confirmDelivery(covered: ChangeDeliveryFailure | undefined): void {
-    if (covered !== undefined && this._deliveryFailure === covered)
-      this._setDeliveryFailure(undefined);
+    documentLocalChangesConfirmDelivery(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, covered);
   }
 
   /** `peer` published a sync request signed by a member's key that names it. */
   private _noteMemberPeer(peer: string): void {
-    this._antiEntropy?.memberPeer(peer);
-    this._memberPeers.note(peer);
+    documentLocalChangesNoteMemberPeer(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, peer);
   }
 
   /** A verified writer's message that names the undelivered change delivers it. */
   private _confirmDeliveryByMessage(
     message: CRDTSyncMessage<ChangesType>,
   ): void {
-    const pending = this._deliveryFailure;
-    if (pending !== undefined && syncMessageReferences(message, pending.changeId))
-      this._confirmDelivery(pending);
+    documentLocalChangesConfirmDeliveryByMessage(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -6091,77 +3792,7 @@ export class PeerborneDocument<
     frameBytes = 0,
     uncovered = false,
   ) {
-    // Each local change nests the retained tree one level deeper, so a writer
-    // must compact before the tree reaches the serialization depth limit even
-    // when periodic compaction is disabled.
-    const canBound =
-      !this._snapshotUnsupported &&
-      !this._compactionInProgress &&
-      this._lastSyncMessage?.changes !== undefined;
-    const depthBound =
-      canBound &&
-      changeTreeDepth(
-        this._lastSyncMessage!.changes!,
-        CHANGE_TREE_COMPACTION_DEPTH,
-      ) >= CHANGE_TREE_COMPACTION_DEPTH;
-    // Every frame carries the retained tree, so it is also kept within half a
-    // GossipSub frame. A writer that adopts a published tree measures the same
-    // frame and prunes it the same way as its author, so their trees, and
-    // load digests, stay identical.
-    const oversized = canBound && frameBytes > RETAINED_TREE_HIGH_BYTES;
-    const sizeBound = oversized && !depthBound;
-    // A change the retained tree cannot carry reaches peers only through a
-    // snapshot, which catch-up replies, loads and invitations include. So
-    // does history that only the snapshots this replica merged cover.
-    const coverage = canBound && (uncovered || this._snapshotMergePending);
-    if (
-      !depthBound &&
-      !sizeBound &&
-      !coverage &&
-      !shouldCompact(
-        this._compactionConfig.enabled,
-        this._snapshotUnsupported,
-        this._compactionInProgress,
-        this._documentChangeCount,
-        this._changesSinceSnapshot,
-        this._compactionConfig.minChangesBeforeSnapshot,
-        this._compactionConfig.snapshotInterval,
-      )
-    )
-      return;
-
-    // Only writers can create snapshots; read-only peers must not attempt compaction.
-    if (
-      (await retryLoadACLConflict(
-        () => this._writers.check(this._userPublicKey),
-        signal,
-      )) !== true
-    ) {
-      return;
-    }
-    throwIfLoadAborted(signal);
-    if (this._remoteBatch !== undefined)
-      this._endRemoteBatch(this._remoteBatch);
-    this._compactionInProgress = true;
-    try {
-      await this._snapshotUnlocked(
-        signal,
-        depthBound || sizeBound,
-        oversized
-          ? Math.min(CHANGE_TREE_COMPACTION_KEEP, this._sizeBoundKeepCount())
-          : undefined,
-      );
-    } catch (error) {
-      // The triggering change is already published. A failed bounded
-      // snapshot is retried by the next change instead of rolling it back.
-      if (!(depthBound || sizeBound || coverage) || signal?.aborted)
-        throw error;
-      console.warn(
-        `${depthBound ? 'Depth' : sizeBound ? 'Size' : 'Coverage'}-bound compaction failed for ${this.documentPath}`,
-      );
-    } finally {
-      this._compactionInProgress = false;
-    }
+    return documentCompactionMaybeCompact(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, signal, frameBytes, uncovered);
   }
 
   /** Serialized size of a frame carrying only `changes`. */
@@ -6169,18 +3800,12 @@ export class PeerborneDocument<
     changes: ChangesType,
     kind: CRDTChangeNodeKind,
   ): number {
-    return this._nodeFrameBytes({ kind, change: changes });
+    return documentCompactionChangeFrameBytes(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changes, kind);
   }
 
   /** Serialized size of a frame carrying only `node`. */
   private _nodeFrameBytes(node: CRDTChangeNode<ChangesType>): number {
-    return this._syncMessageSerializer.serializeSyncMessage({
-      documentId: this.documentPath,
-      signatureContext: 'ordinary-sync-v1',
-      changeId: FRAME_CID_PLACEHOLDER,
-      changes: node,
-      signature: FRAME_SIGNATURE_PLACEHOLDER,
-    }).byteLength;
+    return documentCompactionNodeFrameBytes(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, node);
   }
 
   /**
@@ -6189,46 +3814,12 @@ export class PeerborneDocument<
    * tree's content decides, so every writer holding it prunes it alike.
    */
   private _sizeBoundKeepCount(): number {
-    const root = this._lastSyncMessage?.changes;
-    if (root === undefined) return 1;
-    let bytes = 0;
-    let kept = 0;
-    const queue: CRDTChangeNode<ChangesType>[] = [root];
-    for (let index = 0; index < queue.length; index++) {
-      const node = queue[index]!;
-      if (node.change !== undefined) {
-        bytes += this._changesSerializer.serializeChanges(
-          node.change,
-        ).byteLength;
-        if (kept > 0 && bytes > RETAINED_TREE_KEEP_BYTES) break;
-        kept++;
-      }
-      if (
-        node.children !== undefined &&
-        node.children !== crdtChangeNodeDeferred
-      )
-        queue.push(...Object.values(node.children));
-    }
-    return Math.max(1, kept);
+    return documentCompactionSizeBoundKeepCount(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /** Size-bound compaction before a change is retried; true if it ran. */
   private async _compactRetainedTree(): Promise<boolean> {
-    if (this._snapshotUnsupported || this._compactionInProgress) return false;
-    this._compactionInProgress = true;
-    try {
-      return (
-        (await this._snapshotUnlocked(
-          undefined,
-          true,
-          this._sizeBoundKeepCount(),
-        )) !== undefined
-      );
-    } catch {
-      return false;
-    } finally {
-      this._compactionInProgress = false;
-    }
+    return documentCompactionCompactRetainedTree(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -6252,210 +3843,7 @@ export class PeerborneDocument<
     keepCount: number,
     depthBound = false,
   ): Set<string> {
-    const prunedCIDs = new Set<string>();
-
-    if (keepCount <= 0) {
-      // Pruning everything (including root) is destructive and nonsensical; skip.
-      return prunedCIDs;
-    }
-    if (!this._lastSyncMessage?.changes || !this._lastSyncMessage.changeId) {
-      return prunedCIDs;
-    }
-
-    // Collect all ACL nodes from a subtree that is about to be pruned.
-    // Re-attached ACL nodes are stored as leaf nodes (children stripped) so they
-    // don't keep nested children subtrees alive after pruning. When one CID
-    // appears both inline and as a deferred alias, the inline payload is kept
-    // so receivers can apply it without fetching the block.
-    // Non-ACL (document) node CIDs are added to the prunedCIDs set.
-    const collectACLNodes = (
-      children: Record<string, CRDTChangeNode<ChangesType>>,
-      out: Record<string, CRDTChangeNode<ChangesType>>,
-    ) => {
-      const pending = Object.entries(children).reverse();
-      while (pending.length > 0) {
-        const [childHash, childNode] = pending.pop()!;
-        if (
-          childNode.kind === crdtReaderChangeNode ||
-          childNode.kind === crdtWriterChangeNode
-        ) {
-          if (out[childHash]?.change === undefined) {
-            // Shallow copy without children to avoid retaining the full subtree.
-            const { children: _dropped, ...leafNode } = childNode;
-            out[childHash] = leafNode as CRDTChangeNode<ChangesType>;
-          }
-        } else {
-          // Document node being pruned -- record its CID.
-          prunedCIDs.add(childHash);
-        }
-        if (
-          childNode.children !== undefined &&
-          childNode.children !== crdtChangeNodeDeferred
-        ) {
-          const nested = Object.entries(childNode.children);
-          for (let index = nested.length - 1; index >= 0; index--) {
-            pending.push(nested[index]!);
-          }
-        }
-      }
-    };
-
-    // Validate, budget, and detach the entire retained tree before pruning.
-    // All later traversal uses this immutable structural snapshot, so a proxy
-    // cannot expose a different tree between preflight and mutation.
-    const { root: preflightRoot } = snapshotBoundedChangeTree(
-      this._lastSyncMessage.changeId,
-      this._lastSyncMessage.changes,
-      {
-        canonicalizeNodeId: (nodeId) => CID.parse(nodeId).toString(),
-      },
-    );
-    validateRemoteSyncTreeAliases(
-      this._lastSyncMessage.changeId,
-      preflightRoot,
-    );
-
-    // Work on a detached mutable copy and publish it only after the complete
-    // prune succeeds. Change payloads remain shared, but traversal containers
-    // are plain data objects captured by the preflight walk.
-    const prunedRoot = { ...preflightRoot } as CRDTChangeNode<ChangesType>;
-    const cloneQueue: Array<
-      readonly [CRDTChangeNode<ChangesType>, CRDTChangeNode<ChangesType>]
-    > = [[preflightRoot, prunedRoot]];
-    for (let cloneIndex = 0; cloneIndex < cloneQueue.length; cloneIndex++) {
-      const [source, target] = cloneQueue[cloneIndex]!;
-      if (
-        source.children === undefined ||
-        source.children === crdtChangeNodeDeferred
-      ) {
-        continue;
-      }
-      const children: Record<string, CRDTChangeNode<ChangesType>> =
-        Object.create(null);
-      target.children = children;
-      for (const [childId, child] of Object.entries(source.children)) {
-        const childClone = { ...child } as CRDTChangeNode<ChangesType>;
-        children[childId] = childClone;
-        cloneQueue.push([child, childClone]);
-      }
-    }
-
-    // BFS traversal to collect nodes up to the limit.
-    // ACL nodes (reader/writer) are always preserved regardless of keepCount.
-    //
-    // When a document node at the boundary is pruned, ACL nodes from the
-    // entire pruned subtree are collected and re-attached. This prevents
-    // losing ACL state during pruning.
-    //
-    // For branching histories (DAG with multiple branches), keepCount is applied
-    // globally across all branches. Once the limit is reached, all further
-    // document nodes in any branch are pruned.
-    const queue: Array<CRDTChangeNode<ChangesType>> = [
-      prunedRoot,
-    ];
-    let documentNodesVisited = 0;
-    let admitted = prunedRoot.change !== undefined ? 1 : 0;
-    let qi = 0;
-
-    while (qi < queue.length) {
-      const current = queue[qi++]!;
-
-      // ACL nodes are always kept -- never count them toward the limit.
-      const isACLNode =
-        current.kind === crdtReaderChangeNode ||
-        current.kind === crdtWriterChangeNode;
-
-      if (depthBound ? current.change !== undefined : !isACLNode) {
-        documentNodesVisited++;
-      }
-
-      if (
-        current.children !== undefined &&
-        current.children !== crdtChangeNodeDeferred
-      ) {
-        if (
-          shouldPruneDocumentChildren(
-            isACLNode && !depthBound,
-            documentNodesVisited,
-            keepCount,
-          )
-        ) {
-          // This document node is at the boundary -- prune its children,
-          // but preserve any ACL nodes within the entire subtree.
-          const preservedACL: Record<string, CRDTChangeNode<ChangesType>> = {};
-          collectACLNodes(current.children, preservedACL);
-          if (Object.keys(preservedACL).length > 0) {
-            current.children = preservedACL;
-          } else {
-            delete current.children;
-          }
-        } else {
-          const children = current.children;
-          const cut: Record<string, CRDTChangeNode<ChangesType>> = {};
-          for (const [childId, childNode] of Object.entries(children)) {
-            if (depthBound && childNode.change !== undefined) {
-              if (admitted >= keepCount) {
-                cut[childId] = childNode;
-                delete children[childId];
-                continue;
-              }
-              admitted++;
-            }
-            queue.push(childNode);
-          }
-          if (Object.keys(cut).length > 0) {
-            const preservedACL: Record<string, CRDTChangeNode<ChangesType>> =
-              {};
-            collectACLNodes(cut, preservedACL);
-            for (const [aclId, aclNode] of Object.entries(preservedACL))
-              if (children[aclId]?.change === undefined)
-                children[aclId] = aclNode;
-            if (Object.keys(children).length === 0) delete current.children;
-          }
-        }
-      }
-    }
-
-    // Cross-links into pruned history name blocks a new replica cannot fetch
-    // from the retained tree, and the snapshot already covers them.
-    const retained: CRDTChangeNode<ChangesType>[] = [prunedRoot];
-    const retainedInline = new Set<string>();
-    for (let index = 0; index < retained.length; index++) {
-      const children = retained[index]!.children;
-      if (children === undefined || children === crdtChangeNodeDeferred)
-        continue;
-      for (const [childId, child] of Object.entries(children)) {
-        if (child.change !== undefined) retainedInline.add(childId);
-        retained.push(child);
-      }
-    }
-    for (const node of retained) {
-      const children = node.children;
-      if (children === undefined || children === crdtChangeNodeDeferred)
-        continue;
-      for (const [childId, child] of Object.entries(children)) {
-        if (
-          child.kind === crdtDocumentChangeNode &&
-          child.change === undefined &&
-          child.children === undefined &&
-          prunedCIDs.has(childId) &&
-          !retainedInline.has(childId)
-        ) {
-          delete children[childId];
-        }
-      }
-      if (Object.keys(children).length === 0) delete node.children;
-    }
-
-    console.log(
-      `Pruned change tree for ${this.documentPath}: kept ${documentNodesVisited} document nodes, pruned ${prunedCIDs.size} blocks`,
-    );
-    this._lastSyncMessage = {
-      ...this._lastSyncMessage,
-      changes: prunedRoot,
-    };
-
-    return prunedCIDs;
+    return documentCompactionPruneChanges(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, keepCount, depthBound);
   }
 
   /**
@@ -6468,115 +3856,7 @@ export class PeerborneDocument<
     prunedCIDs: Set<string>,
     lifecycle: object = this._gcLifecycle,
   ): Promise<void> {
-    if (this._gcClosed || lifecycle !== this._gcLifecycle) return;
-    if (prunedCIDs.size === 0 && this._gcCandidates.size === 0) return;
-    if (prunedCIDs.size > MAX_CHANGE_TREE_NODES)
-      throw new RangeError('Garbage collection candidate limit exceeded');
-    const nextCandidates = new Set(this._gcCandidates);
-    for (const cid of prunedCIDs) {
-      if (typeof cid === 'string' && !this._ownBlocks.has(cid)) continue;
-      if (
-        typeof cid !== 'string' ||
-        !canRetainGcCandidate(
-          nextCandidates.has(cid),
-          nextCandidates.size,
-          cid.length,
-        )
-      )
-        throw new RangeError('Garbage collection candidate limit exceeded');
-      nextCandidates.add(cid);
-    }
-    this._gcCandidates = nextCandidates;
-    if (this._gcInProgress) {
-      this._gcRequested = true;
-      return this._gcInProgress;
-    }
-    const run = (async () => {
-      for (let pass = 0; pass < 2; pass++) {
-        if (this._gcClosed || lifecycle !== this._gcLifecycle) break;
-        this._gcRequested = false;
-        let reported = false;
-        await collectLiveBlocks({
-          exclusive: (operation) => this._mutationQueue.run(operation),
-          capture: () => {
-            const message = this._lastSyncMessage;
-            const snapshot = this._latestSnapshot;
-            const root = message?.changes;
-            const boundary = snapshot?.lastChangeNodeCID;
-            const tips = this._recentTips.map((tip) => ({ ...tip }));
-            const isCurrent = () =>
-              gcLeaseIsCurrent(
-                this._lastSyncMessage === message && message?.changes === root,
-                this._latestSnapshot === snapshot &&
-                  snapshot?.lastChangeNodeCID === boundary,
-                this._recentTips.length === tips.length &&
-                  tips.every(
-                    (tip, index) =>
-                      this._recentTips[index].cid === tip.cid &&
-                      this._recentTips[index].kind === tip.kind,
-                  ),
-                !this._gcClosed &&
-                  this._gcLifecycle === lifecycle &&
-                  !this._isStateApplicationBlocked(),
-              );
-            const protectedCids = [
-              ...(boundary ? [boundary] : []),
-              ...tips.map((tip) => tip.cid),
-              ...(this._advertisedLoadResponseCache?.protectedCids() ?? []),
-              ...(this._invitationBootstrapRetention?.protectedCids(
-                this._readerRevocationCount,
-              ) ?? []),
-            ];
-            const candidates = [...this._gcCandidates].filter((cid) =>
-              this._ownBlocks.has(cid),
-            );
-            const selected =
-              message?.changeId && root && snapshot
-                ? filterDeletableCIDs(
-                    candidates,
-                    message.changeId,
-                    root,
-                    protectedCids,
-                  )
-                : new Set<string>();
-            return {
-              candidates: selected,
-              isCurrent,
-            };
-          },
-          isPinned: (cid) => this.swarm.heliaNode.pins.isPinned(CID.parse(cid)),
-          remove: async (cid) => {
-            // A change over one UnixFS chunk is a dag-pb root over leaves
-            // this document wrote with it.
-            const helia = this.swarm.heliaNode;
-            const root = CID.parse(cid);
-            for (const block of await listUnixFSFileBlocks(helia, root))
-              await helia.blockstore.delete(block);
-            await helia.blockstore.delete(root);
-          },
-          completed: (cid, outcome) => {
-            if (outcome !== 'deleted') return;
-            this._gcCandidates.delete(cid);
-            this._ownBlocks.delete(cid);
-          },
-          yield: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
-          failed: (error) => {
-            if (reported) return;
-            reported = true;
-            console.error(
-              `Document block garbage collection failed: ${describeGcFailure(error)}`,
-            );
-          },
-        });
-        if (!this._gcRequested || this._gcCandidates.size === 0) break;
-      }
-    })();
-    this._gcInProgress = run;
-    try {
-      await run;
-    } finally {
-      if (this._gcInProgress === run) this._gcInProgress = undefined;
-    }
+    return documentCompactionGcPrunedBlocks(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, prunedCIDs, lifecycle);
   }
 
   /**
@@ -6594,108 +3874,7 @@ export class PeerborneDocument<
     admission?: SharedProtocolHandlerAdmission,
     beforeResponse?: () => Promise<void>,
   ): Promise<void> {
-    const startedAt = Date.now();
-    let admitted = false;
-    try {
-      const bootstrapRevision = this._captureBootstrapResponseRevision();
-      if (!isSharedProtocolHandlerActive(admission)) return;
-      if (message.documentId !== this.documentPath) {
-        console.warn('Shared doc-load request targeted the wrong document');
-        await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-
-      if (!(await this._isLoadRequesterAuthorized(message))) {
-        console.warn('Shared doc-load request was unauthorized');
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-        return;
-      }
-      admitted = true;
-      this._loadResponsesInFlight++;
-      if (!isSharedProtocolHandlerActive(admission)) return;
-
-      const advertised =
-        context === 'load-response-v4'
-          ? await this._advertisedLoadResponse(message)
-          : undefined;
-      let serializedLoad: Uint8Array;
-      if (advertised !== undefined) {
-        serializedLoad = advertised.plaintext;
-      } else {
-        const loadMessage = await this._createLoadResponsePlan(
-          message,
-          context,
-          startedAt,
-        );
-        if (loadMessage === undefined) {
-          if (isSharedProtocolHandlerActive(admission))
-            await writeStream(stream, [] as Iterable<Uint8Array>);
-          return;
-        }
-        await beforeResponse?.();
-        if (!isSharedProtocolHandlerActive(admission)) return;
-
-        loadMessage.signature =
-          await this._signAsWriterUnconditional(loadMessage);
-        serializedLoad =
-          this._syncMessageSerializer.serializeSyncMessage(loadMessage);
-      }
-
-      // Encrypt the load response so keychain is not sent in plaintext.
-      // NOTE: This uses the current key, which works for existing peers requesting
-      // a reload (they already have the key). For NEW members being onboarded for
-      // the first time, the key must be delivered out-of-band via BeeKEM Welcome
-      // message -- they cannot decrypt this load response without the key.
-      const [documentKeyID, documentKey] = await this._keychain.current();
-      if (!documentKey) {
-        throw new Error(`Document ${this.documentPath} has an empty keychain!`);
-      }
-      const { nonce, data } = await this._authProvider.encrypt(
-        serializedLoad,
-        documentKey,
-        this._payloadAAD(documentKeyID, 'response'),
-      );
-      if (!nonce) {
-        throw new Error(`Failed to encrypt sync message! Nonce cannot be empty`);
-      }
-      const assembled = concatBytes([documentKeyID, nonce, data]);
-      if (!this._loadResponseFits(assembled.byteLength)) {
-        if (isSharedProtocolHandlerActive(admission))
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-      assertSharedProtocolRequestSize(
-        assembled.byteLength,
-        'Encrypted document-load response',
-      );
-      console.log('Sending encrypted shared doc-load response');
-
-      await this._sendAuthorizedLoadResponse(
-        message,
-        stream,
-        [assembled] as Iterable<Uint8Array>,
-        bootstrapRevision,
-        admission,
-        advertised?.revision,
-      );
-    } catch {
-      console.error('Shared doc-load request handling failed');
-      // Ensure the stream is closed so the requester doesn't hang.
-      try {
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-      } catch {
-        // The shared handler owns final stream teardown.
-      }
-    } finally {
-      if (admitted) {
-        this._loadResponsesInFlight--;
-        this._startLoadCoverage();
-      }
-    }
+    return documentLoadResponderHandleLoadRequestDataInternal(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, context, admission, beforeResponse);
   }
 
   /**
@@ -6711,110 +3890,7 @@ export class PeerborneDocument<
     stream: ProtocolWriteStream,
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    const startedAt = Date.now();
-    let admitted = false;
-    try {
-      const bootstrapRevision = this._captureBootstrapResponseRevision();
-      if (!isSharedProtocolHandlerActive(admission)) return;
-      if (message.documentId !== this.documentPath) {
-        console.warn(
-          'Shared snapshot-load request targeted the wrong document',
-        );
-        await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-
-      if (!(await this._isLoadRequesterAuthorized(message))) {
-        console.warn('Shared snapshot-load request was unauthorized');
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-        return;
-      }
-      admitted = true;
-      this._loadResponsesInFlight++;
-      if (!isSharedProtocolHandlerActive(admission)) return;
-
-      const advertised = await this._advertisedLoadResponse(message);
-      if (advertised ? !advertised.hasSnapshot : !this._latestSnapshot) {
-        // No snapshot available -- respond with empty payload so the peer
-        // can fall back to the normal doc-load protocol.
-        console.log('No snapshot available; sending an empty response');
-        await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-
-      let serialized: Uint8Array;
-      if (advertised !== undefined) {
-        serialized = advertised.plaintext;
-      } else {
-        const snapshotMessage = await this._createLoadResponsePlan(
-          message,
-          'load-response-v4',
-          startedAt,
-        );
-        if (snapshotMessage === undefined) {
-          if (isSharedProtocolHandlerActive(admission))
-            await writeStream(stream, [] as Iterable<Uint8Array>);
-          return;
-        }
-        snapshotMessage.signature =
-          await this._signAsWriterUnconditional(snapshotMessage);
-        serialized =
-          this._syncMessageSerializer.serializeSyncMessage(snapshotMessage);
-      }
-
-      // Encrypt the response.
-      const [documentKeyID, documentKey] = await this._keychain.current();
-      if (!documentKey) {
-        throw new Error(`Document ${this.documentPath} has an empty keychain!`);
-      }
-      const { nonce, data } = await this._authProvider.encrypt(
-        serialized,
-        documentKey,
-        this._payloadAAD(documentKeyID, 'response'),
-      );
-      if (!nonce) {
-        throw new Error(`Failed to encrypt snapshot response! Nonce cannot be empty`);
-      }
-      const assembled = concatBytes([documentKeyID, nonce, data]);
-      if (!this._loadResponseFits(assembled.byteLength)) {
-        if (isSharedProtocolHandlerActive(admission))
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-      assertSharedProtocolRequestSize(
-        assembled.byteLength,
-        'Encrypted snapshot-load response',
-      );
-      console.log('Sending encrypted shared snapshot-load response');
-
-      await this._sendAuthorizedLoadResponse(
-        message,
-        stream,
-        [assembled] as Iterable<Uint8Array>,
-        bootstrapRevision,
-        admission,
-        advertised?.revision,
-      );
-    } catch {
-      console.error('Shared snapshot-load request handling failed');
-      // Ensure the stream is closed so the requester doesn't hang.
-      try {
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-      } catch {
-        // The shared handler owns final stream teardown.
-      }
-    } finally {
-      if (admitted) {
-        this._loadResponsesInFlight--;
-        this._startLoadCoverage();
-      }
-    }
+    return documentLoadResponderHandleSnapshotLoadRequestData(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, admission);
   }
 
   /**
@@ -6848,167 +3924,14 @@ export class PeerborneDocument<
     stream: ProtocolWriteStream,
     admission?: SharedProtocolHandlerAdmission,
   ): Promise<void> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    const startedAt = Date.now();
-    let admitted = false;
-    try {
-      const bootstrapRevision = this._captureBootstrapResponseRevision();
-      if (!isSharedProtocolHandlerActive(admission)) return;
-      // Security advertisement runs on every `open()` from every peer that opens
-      // this document, so a per-request log line scales with mesh size.
-      // Drop the unconditional log entirely; the only field the handler
-      // would have logged is attacker-controlled (`message`), and the
-      // mismatch/unauthorized branches below already emit targeted
-      // warnings when they fail.
-
-      if (message.documentId !== this.documentPath) {
-        console.warn(
-          'Shared security-advertise request targeted the wrong document',
-        );
-        await writeStream(stream, [] as Iterable<Uint8Array>);
-        return;
-      }
-
-      // Signing-disabled deployments retain the same trust posture across
-      // all shared load protocols through the common authorization helper.
-      const requester = await this._loadRequester(message);
-      if (requester === undefined) {
-        console.warn('Shared security-advertise request was unauthorized');
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-        return;
-      }
-      admitted = true;
-      this._loadResponsesInFlight++;
-      const signer = await requireSerializePublicKey(
-        this._authProvider,
-        'Load requester',
-      )(requester);
-      if (!isSharedProtocolHandlerActive(admission)) return;
-
-      // The doc-load or snapshot-load that follows this advertisement serves
-      // the plan captured here, if no ACL changed while it was captured.
-      const preparation = this._advertisedLoadResponses().prepare(signer);
-      let revision: string | undefined;
-      let assembled: Uint8Array;
-      try {
-        const responsePlan = await this._createLoadResponsePlan(
-          message,
-          'load-response-v4',
-          startedAt,
-          ({ cids, estimate }, captured) => {
-            if (preparation?.capture(cids, estimate) === true)
-              revision = captured;
-          },
-        );
-        const snapshotBytes =
-          responsePlan && this._loadResponseSnapshotBytes(responsePlan);
-        if (
-          responsePlan === undefined ||
-          !this._loadResponseSnapshotFits(snapshotBytes)
-        ) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-          return;
-        }
-        const hash = await loadAdvertisementHash(
-          this.documentPath, responsePlan.tips!, responsePlan.loadSecurityState!,
-          await this._loadResponseManifestHash(responsePlan, snapshotBytes),
-        );
-
-        const advertisement: CRDTSyncMessage<ChangesType> = {
-          documentId: this.documentPath,
-          signatureContext: 'security-advertisement-v1',
-          signerAuthority: responsePlan.signerAuthority,
-          tipsHash: hash,
-          loadChallenge: responsePlan.loadChallenge,
-          loadSecurityState: responsePlan.loadSecurityState,
-        };
-
-        advertisement.signature =
-          await this._signAsWriterUnconditional(advertisement);
-
-        const serialized =
-          this._syncMessageSerializer.serializeSyncMessage(advertisement);
-
-        // Encrypt the response with the document's current key so that an
-        // unauthorized peer that managed to connect to us but does not have
-        // the key cannot read (or use as an oracle) the tip hash.
-        const [documentKeyID, documentKey] = await this._keychain.current();
-        if (!documentKey) {
-          throw new Error(`Document ${this.documentPath} has an empty keychain!`);
-        }
-        const { nonce, data } = await this._authProvider.encrypt(
-          serialized,
-          documentKey,
-          this._payloadAAD(documentKeyID, 'response'),
-        );
-        if (!nonce) {
-          throw new Error(`Failed to encrypt security-advertise response! Nonce cannot be empty`);
-        }
-        assembled = concatBytes([documentKeyID, nonce, data]);
-
-        if (revision !== undefined && revision === this._loadResponseRevision()) {
-          responsePlan.signature =
-            await this._signAsWriterUnconditional(responsePlan);
-          const plaintext =
-            this._syncMessageSerializer.serializeSyncMessage(responsePlan);
-          if (
-            plaintext.byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE &&
-            isSharedProtocolHandlerActive(admission)
-          ) {
-            preparation?.retain(
-              bytesToHex(responsePlan.loadChallenge!),
-              message.signature,
-              {
-                plaintext,
-                hasSnapshot: responsePlan.snapshot !== undefined,
-                revision,
-                securityState: responsePlan.loadSecurityState,
-              },
-            );
-          }
-        }
-      } finally {
-        preparation?.release();
-      }
-      console.log('Sending encrypted shared security-advertise response');
-
-      await this._sendAuthorizedLoadResponse(
-        message,
-        stream,
-        [assembled] as Iterable<Uint8Array>,
-        bootstrapRevision,
-        admission,
-      );
-    } catch {
-      console.error('Shared security-advertise request handling failed');
-      // Ensure the stream is closed so the requester doesn't hang.
-      try {
-        if (isSharedProtocolHandlerActive(admission)) {
-          await writeStream(stream, [] as Iterable<Uint8Array>);
-        }
-      } catch {
-        // The shared handler owns final stream teardown.
-      }
-    } finally {
-      if (admitted) {
-        this._loadResponsesInFlight--;
-        this._startLoadCoverage();
-      }
-    }
+    return documentLoadResponderHandleSecurityAdvertiseRequestData(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, stream, admission);
   }
 
   /** The serialized state of the snapshot `message` serves, if any. */
   private _loadResponseSnapshotBytes(
     message: CRDTSyncMessage<ChangesType>,
   ): Uint8Array | undefined {
-    return message.snapshot === undefined
-      ? undefined
-      : this._changesSerializer.serializeChanges(
-          this._bareSnapshotState(message.snapshot.state),
-        );
+    return documentLoadResponderLoadResponseSnapshotBytes(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -7017,15 +3940,7 @@ export class PeerborneDocument<
    * with the load limit's warning before any hashing.
    */
   private _loadResponseSnapshotFits(snapshotBytes: Uint8Array | undefined): boolean {
-    if (
-      snapshotBytes === undefined ||
-      snapshotBytes.byteLength <= MAX_LOAD_RESPONSE_MANIFEST_PAYLOAD_BYTES
-    )
-      return true;
-    console.warn(
-      `Load response for ${this.documentPath} carries a ${snapshotBytes.byteLength}-byte snapshot, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit; peers cannot load the document from this replica`,
-    );
-    return false;
+    return documentLoadResponderLoadResponseSnapshotFits(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, snapshotBytes);
   }
 
   /**
@@ -7033,11 +3948,7 @@ export class PeerborneDocument<
    * that does not is refused with a warning, which `measured` qualifies.
    */
   private _loadResponseFits(byteLength: number, measured = ''): boolean {
-    if (byteLength <= MAX_DOCUMENT_LOAD_RESPONSE_SIZE) return true;
-    console.warn(
-      `Load response for ${this.documentPath} is ${byteLength} bytes, over the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit${measured}; peers cannot load the document from this replica`,
-    );
-    return false;
+    return documentLoadResponderLoadResponseFits(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, byteLength, measured);
   }
 
   private _buildSnapshotSignPayload(
@@ -7047,39 +3958,11 @@ export class PeerborneDocument<
     compactedCount: number,
     includes?: readonly string[],
   ): Uint8Array {
-    return buildSnapshotSignaturePayload(
-      this.documentPath,
-      stateBytes,
-      lastChangeNodeCID,
-      timestamp,
-      compactedCount,
-      includes,
-    );
+    return documentCompactionBuildSnapshotSignPayload(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, stateBytes, lastChangeNodeCID, timestamp, compactedCount, includes);
   }
 
   private _snapshotId(snapshot: CRDTSnapshotNode<ChangesType>): Promise<string> {
-    let id = snapshotIds.get(snapshot);
-    if (id === undefined) {
-      try {
-        id = snapshotIdentity(
-          this._buildSnapshotSignPayload(
-            this._changesSerializer.serializeChanges(snapshot.state),
-            snapshot.lastChangeNodeCID,
-            snapshot.timestamp,
-            snapshot.compactedCount,
-            snapshot.includes,
-          ),
-        );
-      } catch (error) {
-        id = Promise.reject(error);
-      }
-      snapshotIds.set(snapshot, id);
-      id.then(
-        (settled) => settledSnapshotIds.set(snapshot, settled),
-        () => {},
-      );
-    }
-    return id;
+    return documentCompactionSnapshotId(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, snapshot);
   }
 
   /**
@@ -7087,23 +3970,12 @@ export class PeerborneDocument<
    * as far as identities already computed show.
    */
   private _holdsSnapshotState(id: string): boolean {
-    return (
-      (this._latestSnapshot !== undefined &&
-        settledSnapshotIds.get(this._latestSnapshot) === id) ||
-      this._includedSnapshots?.includes(id) === true
-    );
+    return documentCompactionHoldsSnapshotState(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, id);
   }
 
   /** Identities of the snapshots whose state this replica holds, newest first. */
   private async _snapshotsHeld(): Promise<string[]> {
-    return [
-      ...new Set([
-        ...(this._latestSnapshot === undefined
-          ? []
-          : [await this._snapshotId(this._latestSnapshot)]),
-        ...(this._includedSnapshots ?? []),
-      ]),
-    ].slice(0, MAX_SNAPSHOT_INCLUDES);
+    return documentCompactionSnapshotsHeld(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private async _ensureCurrentUserCanWrite() {
@@ -7151,1216 +4023,7 @@ export class PeerborneDocument<
     bootstrapContinuation?: InvitationBootstrapContinuation,
     transferCapAt?: number,
   ): Promise<boolean> {
-    const requiredResponseSigner = session.context === 'invitation-catch-up-v1'
-      ? session.authorities[0]?.publicKey : undefined;
-    try {
-      this._assertLoadWriterVersion(session.writerVersion);
-      if (session.authorities.length === 0) {
-        throw new Error('Initial loads require a trusted signing authority');
-      }
-      if (session.context === 'invitation-catch-up-v1' && expectedTipsHashHex !== null) {
-        throw new Error('Invitation catch-up uses its pinned issuer, not a load quorum');
-      }
-    } catch (error) {
-      try { stream.abort(new Error('Load session admission rejected')); } catch { /* already closed */ }
-      throw error;
-    }
-    const continuingInvitationBootstrap =
-      this._isActiveInvitationBootstrapContinuation(bootstrapContinuation);
-    if (continuingInvitationBootstrap && requiredResponseSigner === undefined) {
-      throw new Error(
-        'Invitation bootstrap continuation requires a pinned response signer',
-      );
-    }
-    const canUseCurrentBootstrapState = (): boolean =>
-      (!this._beekemForkGuard || this._beekemForkGuard.acceptsWork) &&
-      (continuingInvitationBootstrap
-        ? this._bootstrapLoadApplicationState === 'pending' &&
-          this._isActiveInvitationBootstrapContinuation(
-            bootstrapContinuation,
-          )
-        : !this._isStateApplicationBlocked() &&
-          this._activeInvitationBootstrapContinuation === undefined);
-    const responseLimit = Math.min(
-      assertPositiveSafeByteLimit(
-        maxResponseBytes ?? MAX_DOCUMENT_LOAD_RESPONSE_SIZE,
-        'Document load response byte limit',
-      ),
-      MAX_SHARED_PROTOCOL_REQUEST_BYTES,
-    );
-    const aggregateBudget: DocumentChangeFetchBudget = {
-      maxBytes: responseLimit,
-      consumedBytes: 0,
-    };
-    const prefetchedBlocks = new Map<string, Uint8Array>();
-    let changeFetchOptions: DocumentChangeFetchOptions<DocumentKey> = {
-      signal,
-      prefetchedBlocks,
-      assertStillActive: continuingInvitationBootstrap
-        ? () => {
-            if (!canUseCurrentBootstrapState()) {
-              throw new Error(
-                `Invitation bootstrap continuation for ${this.documentPath} is no longer active`,
-              );
-            }
-          }
-        : undefined,
-    };
-    const responseTimeoutMs = documentLoadResponseTimeoutMs(
-      configuredResponseTimeoutMs ?? this.swarm.config?.loadQuorumTimeoutMs,
-    );
-    let responseAborted = false;
-    const abortResponse = (error: Error): void => {
-      if (responseAborted) return;
-      responseAborted = true;
-      try {
-        stream.abort(error);
-      } catch {
-        // The stream may already have been reset by the transport.
-      }
-    };
-    // Reject a poisoned instance before sending or consuming any more load
-    // protocol traffic. Abort the already-dialed stream so this overlap does
-    // not leak transport resources. The second check after response parsing
-    // closes the race where another bootstrap becomes pending in flight.
-    try {
-      throwIfLoadAborted(signal);
-    } catch (error) {
-      abortResponse(error as Error);
-      throw error;
-    }
-    if (!canUseCurrentBootstrapState()) {
-      abortResponse(new Error('Document load rejected on poisoned instance'));
-      return false;
-    }
-    let responseDeadline!: TransferDeadline;
-    let onAbort: (() => void) | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
-      const fail = (error: Error): void => {
-        abortResponse(error);
-        reject(error);
-      };
-      responseDeadline = new TransferDeadline(
-        responseTimeoutMs,
-        () => fail(new Error('Document load response deadline exceeded')),
-        transferCapAt,
-      );
-      if (signal === undefined) return;
-      onAbort = () => {
-        try {
-          throwIfLoadAborted(signal);
-        } catch (error) {
-          fail(error as Error);
-        }
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    const endResponseDeadline = (): void => {
-      responseDeadline.clear();
-      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
-    };
-    try {
-      await Promise.race([writeStream(stream, [serializedRequest]), deadline]);
-    } catch (error) {
-      endResponseDeadline();
-      throw error;
-    }
-    return await pipe(
-      stream,
-      async (source: AsyncIterable<Uint8ArrayList | Uint8Array>) => {
-        let assembled: Uint8Array;
-        const readResponse = readUint8Iterable(
-          (async function* () {
-            for await (const chunk of source) {
-              if (chunk) responseDeadline.read(chunk.byteLength);
-              yield chunk;
-            }
-          })(),
-          responseLimit,
-        ).catch((error) => {
-          abortResponse(new Error('Document load response rejected'));
-          throw error;
-        });
-        try {
-          assembled = await Promise.race([readResponse, deadline]);
-        } finally {
-          endResponseDeadline();
-        }
-        throwIfLoadAborted(signal);
-        if (!canUseCurrentBootstrapState()) return false;
-
-        // Empty response means the peer couldn't serve this request.
-        if (assembled.length === 0) {
-          if (expectedTipsHashHex !== null)
-            console.warn(
-              `Load response for ${this.documentPath} was empty although its responder advertised the document; the responder declined to serve it, as it does, with a warning that names the size, when the response would exceed the ${MAX_DOCUMENT_LOAD_RESPONSE_SIZE}-byte load limit`,
-            );
-          return false;
-        }
-
-        // Decrypt the response. Extract the keyID from the header and
-        // look it up in the keychain. Responses shorter than the encryption
-        // header are treated as malformed and rejected.
-        const keyIDLength = this._keychainProvider.keyIDLength;
-        const nonceLength = this._authProvider.nonceBytes;
-        if (
-          !Number.isSafeInteger(keyIDLength) ||
-          keyIDLength <= 0 ||
-          !Number.isSafeInteger(nonceLength) ||
-          nonceLength <= 0 ||
-          !Number.isSafeInteger(keyIDLength + nonceLength + 1)
-        ) {
-          console.warn(
-            `Load response for ${this.documentPath}: invalid provider framing widths`,
-          );
-          return false;
-        }
-        const headerLength = keyIDLength + nonceLength;
-        if (responseLimit <= headerLength) {
-          console.warn(
-            `Load response for ${this.documentPath}: configured byte limit is below the minimum encrypted framing size`,
-          );
-          return false;
-        }
-        let rawContent: Uint8Array;
-        if (assembled.length <= headerLength) {
-          // Too short to contain a valid encrypted payload -- reject.
-          console.warn(
-            `Load response for ${this.documentPath}: payload too short (${assembled.length} <= ${headerLength}), skipping peer`,
-          );
-          return false;
-        }
-
-        const blockKeyID = assembled.slice(0, keyIDLength);
-        const key = this._keychain.getKey(blockKeyID);
-        if (key) {
-          const blockNonce = assembled.slice(keyIDLength, headerLength);
-          const blockData = assembled.slice(headerLength);
-          const decrypted = await awaitLoadWork(
-            this._authProvider.decrypt(
-              blockData,
-              key,
-              blockNonce,
-              this._payloadAAD(blockKeyID, 'response'),
-            ),
-            signal,
-          );
-          if (!decrypted) {
-            throw new Error(
-              `Failed to decrypt load response for ${this.documentPath}`,
-            );
-          }
-          try {
-            rawContent = copyUnsharedUint8Array(
-              decrypted,
-              1,
-              responseLimit,
-              'Load response plaintext',
-            );
-          } catch {
-            console.warn(
-              `Load response for ${this.documentPath}: malformed plaintext, skipping peer`,
-            );
-            return false;
-          }
-        } else {
-          // KeyID not recognized -- peer sent encrypted data with a key we
-          // don't have. Fail and let the caller try the next peer.
-          console.warn(
-            `Load response for ${this.documentPath}: unrecognized keyID, skipping peer`,
-          );
-          return false;
-        }
-
-        let message: CRDTSyncMessage<ChangesType>;
-        try {
-          message = snapshotSyncMessageForContext<ChangesType>(
-            this._syncMessageSerializer.deserializeSyncMessage(rawContent),
-            session.context,
-          );
-        } catch {
-          console.warn(
-            `Load response for ${this.documentPath}: malformed or cross-context message, skipping peer`,
-          );
-          return false;
-        }
-        throwIfLoadAborted(signal);
-        if (!initialLoadChallengeEquals(session.challenge, message.loadChallenge)) return false;
-        if (session.context === 'load-response-v4' &&
-            !loadSecurityCommitmentsEqual(session.commitments, message.loadSecurityState!)) return false;
-        if (message.documentId !== this.documentPath) {
-          console.warn(
-            `Load response documentId mismatch: expected ${this.documentPath}, got ${message.documentId}`,
-          );
-          return false;
-        }
-        // A partially-applied bootstrap cannot be repaired in place because
-        // later trusted state would merge atop the prior live poison. Reject
-        // every response, including an explicitly signer-pinned one, before
-        // consulting the potentially attacker-shaped writer ACL.
-        if (!canUseCurrentBootstrapState()) {
-          return false;
-        }
-        if (
-          !Array.isArray(message.tips) ||
-          message.tips.some((tip) => typeof tip !== 'string')
-        ) {
-          console.warn(
-            `Load response for ${this.documentPath}: missing required load tips, skipping peer`,
-          );
-          if (expectedTipsHashHex !== null) {
-            throw new _QuorumBindCheckFailedError(
-              '(missing tips)',
-              'Quorum frontier binding: responder omitted required valid `tips` ' +
-                'attestation on a current load response.',
-            );
-          }
-          return false;
-        }
-        const loadWriterKeysVersion = session.writerVersion;
-        const loadWriterAdmission: 'pinned' | 'bootstrap' | 'current-writer' =
-          requiredResponseSigner !== undefined
-            ? 'pinned'
-            : session.bootstrap
-              ? 'bootstrap'
-              : 'current-writer';
-        const originalSignature = message.signature;
-        let originalUnsigned:
-          | { raw: Uint8Array; unchanged: () => boolean }
-          | undefined;
-        if (
-          originalSignature
-        ) {
-          originalUnsigned = this._serializeUnsignedForVerification(
-            message,
-            session.context,
-            responseLimit,
-          );
-        }
-        const originalSignedRaw = originalUnsigned?.raw;
-        let originalSignatureBytes: Uint8Array | undefined;
-        const getOriginalSignatureBytes = (): Uint8Array | undefined => {
-          if (originalSignatureBytes) return originalSignatureBytes;
-          if (!originalSignature) return undefined;
-          try {
-            originalSignatureBytes = this._deserializeSignature(
-              originalSignature,
-            );
-            return originalSignatureBytes;
-          } catch {
-            return undefined;
-          }
-        };
-        const selectedSigner = session.context === 'load-response-v4'
-          ? session.trustedSigners(message.signerAuthority ?? '')
-          : undefined;
-        const verifyOriginalLoadSignature = async (): Promise<boolean> => {
-          const signatureBytes = getOriginalSignatureBytes();
-          if (!originalSignedRaw || !signatureBytes) return false;
-          return await verifyInitialLoadAuthentication({
-            payload: originalSignedRaw,
-            signature: signatureBytes,
-            signerAuthority: message.signerAuthority,
-            trustedSigners: session.trustedSigners,
-            budget: session.authenticationBudget,
-            signal,
-            verify: (payload, key, signature) => this._authProvider.verify(payload, key, signature),
-          }) && originalUnsigned!.unchanged();
-        };
-        const reverifyCurrentLoadSigner = async (): Promise<boolean> => {
-          if (!selectedSigner) return false;
-          const allowed = await this._writers.check(selectedSigner.publicKey);
-          this._assertLoadWriterVersion(loadWriterKeysVersion);
-          if (allowed !== true) return false;
-          const verified = await verifyOriginalLoadSignature();
-          this._assertLoadWriterVersion(loadWriterKeysVersion);
-          return verified;
-        };
-        {
-          {
-            if (!originalSignature) {
-              console.warn(
-                `Load response for ${this.documentPath}: missing signature, skipping peer`,
-              );
-              return false;
-            }
-            if (originalUnsigned === undefined) {
-              console.warn(
-                `Load response for ${this.documentPath}: unstable unsigned serialization, skipping peer`,
-              );
-              return false;
-            }
-            // Mirror `_verifyWriterSignature`: a malformed/non-string signature
-            // can cause `js-base64` to throw. Treat decode failure as a
-            // verification failure for this peer (skip and let the caller try
-            // the next one) rather than letting the exception escape -- the
-            // outer snapshot-load attempt swallows errors via a blanket
-            // catch{}, which would hide the malformed input entirely.
-            const signatureBytes = getOriginalSignatureBytes();
-            if (!signatureBytes) {
-              console.warn(
-                `Load response for ${this.documentPath}: malformed signature, skipping peer`,
-              );
-              return false;
-            }
-            const verified =
-              requiredResponseSigner === undefined
-                ? await awaitLoadWork(
-                    verifyOriginalLoadSignature(),
-                    signal,
-                  )
-                : await awaitLoadWork(
-                    this._authProvider.verify(
-                      new Uint8Array(originalUnsigned.raw),
-                      requiredResponseSigner,
-                      new Uint8Array(signatureBytes),
-                    ),
-                    signal,
-                  );
-            if (verified !== true) {
-              console.warn(
-                `Load response for ${this.documentPath} failed writer signature verification, skipping peer`,
-              );
-              return false;
-            }
-            if (!originalUnsigned.unchanged()) {
-              console.warn(
-                `Load response for ${this.documentPath}: unstable unsigned serialization, skipping peer`,
-              );
-              return false;
-            }
-          }
-        }
-        const hasReplicatedState = (): boolean =>
-          this._hashes.size > 0 ||
-          this._lastSyncMessage !== undefined ||
-          this._latestSnapshot !== undefined;
-        const trackedBootstrapLoad =
-          loadWriterAdmission === 'bootstrap' ||
-          loadWriterAdmission === 'pinned';
-        if (trackedBootstrapLoad) {
-          changeFetchOptions = {
-            ...changeFetchOptions,
-            maxBlockBytes: responseLimit,
-            maxAggregateBlockBytes: responseLimit,
-            aggregateBudget,
-          };
-        }
-        let beganBootstrapStateApplication = false;
-        let trackedLoadHadEstablishedState = false;
-        let trackedLoadMadeReplicatedProgress = false;
-        const assertBootstrapCanComplete = async (): Promise<void> => {
-          throwIfLoadAborted(signal);
-          if (
-            continuingInvitationBootstrap &&
-            !canUseCurrentBootstrapState()
-          ) {
-            throw new Error(
-              `Invitation bootstrap continuation for ${this.documentPath} is no longer active`,
-            );
-          }
-          await awaitLoadWork(beforeBootstrapComplete?.(), signal);
-          throwIfLoadAborted(signal);
-          if (
-            continuingInvitationBootstrap &&
-            !canUseCurrentBootstrapState()
-          ) {
-            throw new Error(
-              `Invitation bootstrap continuation for ${this.documentPath} is no longer active`,
-            );
-          }
-        };
-        const completeBootstrapStateApplication = async (): Promise<void> => {
-          if (beganBootstrapStateApplication) {
-            await this._mutationQueue.run(() => {
-              throwIfLoadAborted(signal);
-              return this._completeBootstrapStateApplicationUnlocked(
-                assertBootstrapCanComplete,
-                signal,
-              );
-            });
-          }
-        };
-        const beginBootstrapStateApplication = (): void => {
-          throwIfLoadAborted(signal);
-          this._markBootstrapStateApplicationPending();
-          beganBootstrapStateApplication = true;
-        };
-        const syncTrackedLoadMessageUnlocked = async (): Promise<boolean> => {
-          // Established issuer-pinned catch-up can temporarily return a
-          // complete document to the pending bootstrap state. Do not begin
-          // that transition while an older observer notification is waiting:
-          // finalization cannot await the observer without retaining this
-          // queue slot, and dispatching first would overtake it.
-          if (this._remoteUpdateNotificationTail) {
-            return false;
-          }
-          const hashesBefore = this._hashes.size;
-          const lastSyncMessageBefore = this._lastSyncMessage;
-          const latestSnapshotBefore = this._latestSnapshot;
-          trackedLoadHadEstablishedState =
-            this._bootstrapLoadApplicationState === 'complete' ||
-            hasReplicatedState();
-
-          throwIfLoadAborted(signal);
-          if (!canUseCurrentBootstrapState()) return false;
-          const synced = await this._syncUnlocked(
-            message,
-            false,
-            session.context,
-            continuingInvitationBootstrap
-              ? undefined
-              : beginBootstrapStateApplication,
-            continuingInvitationBootstrap,
-            changeFetchOptions,
-          );
-          throwIfLoadAborted(signal);
-          if (
-            continuingInvitationBootstrap &&
-            !canUseCurrentBootstrapState()
-          ) {
-            return false;
-          }
-          trackedLoadMadeReplicatedProgress =
-            this._hashes.size > hashesBefore ||
-            this._lastSyncMessage !== lastSyncMessageBefore ||
-            this._latestSnapshot !== latestSnapshotBefore;
-
-          if (
-            synced === true &&
-            loadWriterAdmission === 'pinned' &&
-            !beganBootstrapStateApplication &&
-            trackedLoadHadEstablishedState
-          ) {
-            await assertBootstrapCanComplete();
-          }
-          return synced;
-        };
-        const trackedLoadIsVacuous = (): boolean =>
-          trackedBootstrapLoad &&
-          !trackedLoadHadEstablishedState &&
-          (!beganBootstrapStateApplication ||
-            !trackedLoadMadeReplicatedProgress);
-        // Writer authorization that changed after admission is a conflict,
-        // not a peer miss; `load()` must not treat it as an unserved document.
-        const assertLoadWriterVersionUnchanged = (): void =>
-          this._assertLoadWriterVersion(loadWriterKeysVersion);
-        const syncLoadMessage = async (): Promise<boolean> => {
-          if (loadWriterAdmission === 'current-writer') {
-            // Reverify while holding the membership queue. The writer set may
-            // have changed after the early load-response admission check.
-            return this._mutationQueue.run(async () => {
-              if (!canUseCurrentBootstrapState()) {
-                return false;
-              }
-              assertLoadWriterVersionUnchanged();
-              if (
-                (await awaitLoadWork(
-                  reverifyCurrentLoadSigner(),
-                  signal,
-                )) !== true
-              ) {
-                return false;
-              }
-              return this._syncUnlocked(
-                message,
-                false,
-                session.context,
-                undefined,
-                false,
-                changeFetchOptions,
-              );
-            });
-          }
-          if (loadWriterAdmission === 'bootstrap') {
-            // A pinned first-load authority is valid only while the
-            // writer ACL and local DAG are still pristine at the queued
-            // application boundary. An existing document whose ACL
-            // reached zero writers must not regain bootstrap authority merely
-            // because a peer still holds an old document key.
-            return this._mutationQueue.run(async () => {
-              if (!canUseCurrentBootstrapState()) {
-                return false;
-              }
-              assertLoadWriterVersionUnchanged();
-              const currentWriters = await awaitLoadWork(
-                this._getWriterKeys(),
-                signal,
-              );
-              if (currentWriters.length > 0) {
-                if (
-                  (await awaitLoadWork(
-                  reverifyCurrentLoadSigner(),
-                  signal,
-                )) !== true
-                ) {
-                  return false;
-                }
-                return syncTrackedLoadMessageUnlocked();
-              }
-              if (
-                this._bootstrapLoadApplicationState !== 'pristine' ||
-                this._hashes.size > 0 ||
-                this._lastSyncMessage !== undefined ||
-                this._latestSnapshot !== undefined ||
-                this._subscribed ||
-                this._createdLocally
-              ) {
-                return false;
-              }
-              return syncTrackedLoadMessageUnlocked();
-            });
-          }
-          // Pinned invitation catch-up uses
-          // the same fail-closed application marker. A pinned signer cannot
-          // recover an instance after a partial bootstrap because that would
-          // merge trusted data atop unknown live state.
-          if (continuingInvitationBootstrap) {
-            // Invitation acceptance already owns the mutation FIFO across
-            // open and catch-up. Re-entering it here would deadlock; the
-            // unforgeable continuation capability confines this unlocked
-            // path to that one in-progress transaction.
-            if (!canUseCurrentBootstrapState()) return false;
-            assertLoadWriterVersionUnchanged();
-            return syncTrackedLoadMessageUnlocked();
-          }
-          return this._mutationQueue.run(async () => {
-            if (!canUseCurrentBootstrapState()) return false;
-            assertLoadWriterVersionUnchanged();
-            return syncTrackedLoadMessageUnlocked();
-          });
-        };
-        // CIDs the sync will skip, with everything beneath them.
-        const knownLoadCids = async (): Promise<Set<string> | undefined> => {
-          if (message.changeId === undefined && message.changes === undefined)
-            return new Set();
-          // Snapshot only committed-known hashes while serialized with state
-          // mutation. Reading the live Set outside the queue could observe a
-          // hash installed by a mutation that later rolls back, skip its
-          // prefetch, and let sync partially mutate before discovering the
-          // block is unavailable. Invitation catch-up already owns this
-          // queue slot, so its direct snapshot is equally stable.
-          return continuingInvitationBootstrap
-            ? canUseCurrentBootstrapState()
-              ? new Set(this._hashes)
-              : undefined
-            : await this._mutationQueue.run(async () =>
-                canUseCurrentBootstrapState()
-                  ? new Set(this._hashes)
-                  : undefined,
-              );
-        };
-        const prefetchLoadBlocks = async (
-          cidsToPrefetch: readonly string[],
-        ): Promise<{ missingCids: string[]; limitExceeded: boolean }> => {
-          const missingCids: string[] = [];
-          let nextIndex = 0;
-          let prefetchLimitExceeded = false;
-          const consumePrefetchedBytes = (byteLength: number): void =>
-            consumeDocumentChangeFetchBytes(aggregateBudget, byteLength);
-          const prefetchController = new AbortController();
-          const forwardPrefetchAbort = (): void => {
-            if (!prefetchController.signal.aborted) {
-              prefetchController.abort(signal?.reason);
-            }
-          };
-          if (signal?.aborted) {
-            forwardPrefetchAbort();
-          } else {
-            signal?.addEventListener('abort', forwardPrefetchAbort, {
-              once: true,
-            });
-          }
-          const prefetchSignal = prefetchController.signal;
-          const workerCount = Math.min(
-            LOAD_PREFETCH_MAX_CONCURRENCY,
-            cidsToPrefetch.length,
-          );
-          // Bitswap waits for a block no reachable peer holds until the read
-          // is aborted. A block whose bytes stop arriving for the deadline is
-          // unavailable, and the first one ends the prefetch, since the load
-          // needs them all.
-          let unavailable = false;
-          const worker = async (): Promise<void> => {
-            while (!prefetchLimitExceeded && !unavailable) {
-              throwIfLoadAborted(signal);
-              const i = nextIndex++;
-              if (i >= cidsToPrefetch.length) return;
-              const cidStr = cidsToPrefetch[i]!;
-              try {
-                const cid = CID.parse(cidStr);
-                // Fetch once before state application. Helia validates
-                // content vs CID on `get`; caching the bounded raw block lets
-                // `_syncDocumentChanges` decrypt and deserialize that exact
-                // value without a second blockstore read or byte budget.
-                const block = await readWithin(
-                  (readSignal, progress) =>
-                    this._readBlock(cid, {
-                      signal: readSignal,
-                      maxBlockBytes: trackedBootstrapLoad
-                        ? responseLimit
-                        : undefined,
-                      consumeBytes: (byteLength) => {
-                        progress();
-                        if (trackedBootstrapLoad)
-                          consumePrefetchedBytes(byteLength);
-                      },
-                    }),
-                  prefetchSignal,
-                );
-                throwIfLoadAborted(prefetchSignal);
-                prefetchedBlocks.set(cidStr, block);
-              } catch (error) {
-                if (signal?.aborted) throwIfLoadAborted(signal);
-                if (
-                  (prefetchLimitExceeded || unavailable) &&
-                  prefetchController.signal.aborted
-                ) {
-                  return;
-                }
-                if (error instanceof DocumentBlockReadLimitError) {
-                  prefetchLimitExceeded = true;
-                  prefetchController.abort(
-                    new DocumentBlockReadLimitError(
-                      'Load pre-fetch limits exceeded',
-                    ),
-                  );
-                  return;
-                }
-                missingCids.push(cidStr);
-                unavailable = true;
-                prefetchController.abort(
-                  new Error('Load pre-fetch found an unavailable block'),
-                );
-                return;
-              }
-            }
-          };
-          let prefetchResults: PromiseSettledResult<void>[];
-          try {
-            prefetchResults = await Promise.allSettled(
-              Array.from({ length: workerCount }, () => worker()),
-            );
-          } finally {
-            signal?.removeEventListener('abort', forwardPrefetchAbort);
-          }
-          throwIfLoadAborted(signal);
-          const prefetchFailure = prefetchResults.find(
-            (result): result is PromiseRejectedResult =>
-              result.status === 'rejected',
-          );
-          if (prefetchFailure) throw prefetchFailure.reason;
-          return { missingCids, limitExceeded: prefetchLimitExceeded };
-        };
-        let responseDigest: string | undefined;
-        if (session.context === 'load-response-v4') {
-          const manifestHash = await awaitLoadWork(this._loadResponseManifestHash(message), signal);
-          const servedFrontier = computeServedFrontier(
-            message.changeId, message.changes, message.snapshot?.lastChangeNodeCID,
-          );
-          responseDigest = bytesToHex(await awaitLoadWork(loadAdvertisementHash(
-            this.documentPath, servedFrontier, session.commitments, manifestHash,
-          ), signal));
-          const advertisedDigest = bytesToHex(await awaitLoadWork(loadAdvertisementHash(
-            this.documentPath, message.tips, session.commitments, manifestHash,
-          ), signal));
-          if (!constantTimeHexEquals(responseDigest, advertisedDigest)) {
-            throw new _QuorumBindCheckFailedError(advertisedDigest, 'Load frontier attestation contradicts the served state');
-          }
-        }
-        // Quorum frontier binding (#186 / #189 §5.4.2). When the loader
-        // ran a quorum probe round, the served full-load payload must
-        // structurally describe the same tip set the responder voted
-        // for. Done BEFORE `this.sync(...)` so a Byzantine peer that
-        // voted hash X but serves a load with a different frontier
-        // never gets to mutate the in-memory document.
-        //
-        // CRITICAL: the bind decision is derived from the ACTUAL served
-        // payload, NOT from the responder-supplied `message.tips`.
-        // Trusting `message.tips` creates a hole: a Byzantine peer could
-        // vote hash X, put the matching
-        // tip CIDs in `message.tips`, and then serve a `changes` /
-        // `snapshot` payload describing a completely different state.
-        // The advertised-vs-claimed check would pass even though the
-        // application would receive divergent content. Frontier
-        // computation therefore delegates to `computeServedFrontier`, which
-        // walks the served `changes` tree (plus the snapshot boundary
-        // CID) and returns the set of payload CIDs that no other node
-        // in the same payload references as a parent -- i.e. the heads
-        // of what was actually served. We then hash that frontier and
-        // compare to `winningHashHex`.
-        //
-        // We additionally REQUIRE `message.tips` on every load response.
-        // The load-response contract mandates the responder commit
-        // to an explicit frontier attestation; a responder that omits
-        // `tips` is recorded as a per-peer bind failure so the loader
-        // retries the next agreeing peer. The structural check is the
-        // primary defense; the explicit `tips` requirement ensures
-        // protocol compliance AND that the defense-in-depth check above
-        // (verifying `tips` matches the structurally-derived served
-        // frontier inside the response digest) actually runs. Catches the
-        // responder-equivocation mode where `tips` and `changes` were
-        // assembled inconsistently — e.g. a peer that claims extra
-        // heads in `tips` that are not present in the served tree.
-        //
-        // Throws the module-private `_QuorumBindCheckFailedError` on
-        // mismatch so the surrounding `load()` loop can record this
-        // peer as a bind-failure and proceed to the NEXT peer in the
-        // agreeing cohort. Previously this site threw
-        // `LoadQuorumFailedError` directly, which `load()` re-raised --
-        // letting a single malicious peer in the agreeing cohort vote
-        // for the majority hash, serve a mismatched full load, and
-        // unilaterally DoS the entire load by aborting before the
-        // honest agreeing peers could be tried. `load()` only escalates to
-        // a structured `LoadQuorumFailedError` with reason
-        // `bind-check-failed-all-agreeing-peers`
-        // when EVERY narrowed peer fails the bind step.
-        if (expectedTipsHashHex !== null) {
-          // The response digest above binds the STRUCTURALLY derived
-          // served frontier, not the responder's own `tips` attestation.
-          const servedHex = responseDigest!;
-          if (!constantTimeHexEquals(expectedTipsHashHex, servedHex)) {
-            console.warn(
-              `[${this.documentPath}] Quorum frontier binding FAILED: ` +
-                `expected tipsHash=${expectedTipsHashHex.slice(0, 12)}... but ` +
-                `served payload's frontier hashes to ${servedHex.slice(0, 12)}.... ` +
-                `An agreeing peer voted for one tip set and served a ` +
-                `different one; treating as Byzantine equivocation.`,
-            );
-            throw new _QuorumBindCheckFailedError(
-              servedHex,
-              `Quorum frontier binding mismatch (served payload): expected ` +
-                `${expectedTipsHashHex.slice(0, 12)}... got ${servedHex.slice(0, 12)}...`,
-            );
-          }
-          // Content-address verification.
-          //
-          // The structural bind above proves Q peers agree on the
-          // FRONTIER CIDs and that those CIDs appear as keys in the
-          // served tree. It does NOT prove the inline `change` content
-          // for each CID actually hashes back to that CID -- a Byzantine
-          // peer could vote for the agreed frontier and then serve a
-          // tree whose `children` map uses the agreed CIDs as keys but
-          // whose inline `change` values are forged.
-          //
-          // On a FIRST load (`_writers` empty), per-change signature
-          // verification inside the CRDT merge cannot fire -- there are
-          // no writer keys to verify against -- so forged inline content
-          // would otherwise reach `_crdtProvider.remoteChange`/
-          // `_mergeWriters`/`_mergeReaders` unchecked.
-          //
-          // Defense: strip inline `change` content from every node in
-          // the served tree before applying. `sync()` then routes each
-          // CID through `missingDocumentHashes -> _getBlock(cid) ->
-          // helia.blockstore.get(cid)`, which content-validates the
-          // fetched bytes against the CID intrinsically (a Byzantine
-          // peer cannot serve bytes that hash to a CID they did not
-          // produce, and bitswap will retrieve from an honest peer in
-          // the agreeing cohort that does hold the legitimate block).
-          //
-          // Cost: N bitswap roundtrips instead of one inline load. Paid
-
-          // null` path is untouched.
-          //
-          // Snapshots: `CRDTSnapshotNode.state` is NOT CID-addressed --
-          // the snapshot's `lastChangeNodeCID` only identifies the
-          // boundary, not the snapshot bytes. Defense is the writer
-          // signature (`_verifySnapshotSignature`). On a first load the
-          // writer set exists only in the CID-validated ACL blocks, so the
-          // snapshot is verified and applied after those blocks merge; the
-          // stripped inline ACL is never trusted. Pruning keeps history only
-          // in the snapshot, so a first load that does not apply the agreed
-          // snapshot is a bind failure rather than a partial success.
-          // Capture every CID that appears in the served tree BEFORE
-          // stripping. `_syncDocumentChanges` swallows per-block fetch
-          // failures (logs + returns); without a post-sync verification
-          // step a transient bitswap/blockstore miss would let this
-          // method return `true` with only a partially-applied document
-          // and `load()` report success. After `sync()` we re-check that
-          // every captured CID is now in `_hashes`; any missing CID is
-          // surfaced as a per-peer bind failure so the loader can retry
-          // the next peer in the agreeing cohort. A CID known before the
-          // sync is not captured, nor is anything beneath it: the merge
-          // stops there, and its older ancestors may have been forgotten.
-          const provenSnapshotBoundariesBeforeSync =
-            this._latestSnapshot?.lastChangeNodeCID === undefined
-              ? new Set<string>()
-              : new Set([this._latestSnapshot.lastChangeNodeCID]);
-          const knownBeforeSync = await knownLoadCids();
-          if (knownBeforeSync === undefined) return false;
-          const preLoadWriterCount = (
-            await retryLoadACLConflict(() => this._writers.users(), signal)
-          ).length;
-          const requiresServedSnapshot =
-            preLoadWriterCount === 0 && message.snapshot !== undefined;
-          // Once a writer set exists, the agreed snapshot covers its boundary
-          // and everything beneath it, which the merge then skips, so only
-          // the changes above it are fetched and installed.
-          const servedBoundary =
-            preLoadWriterCount > 0
-              ? message.snapshot?.lastChangeNodeCID
-              : undefined;
-          const cidsToInstall = (stopBelow: ReadonlySet<string>) =>
-            collectInvitationCidsToInstall(
-              message.changeId,
-              message.changes,
-              stopBelow,
-              knownBeforeSync,
-            );
-          const expectedCids =
-            servedBoundary === undefined
-              ? cidsToInstall(provenSnapshotBoundariesBeforeSync)
-              : cidsToInstall(
-                  new Set([
-                    ...provenSnapshotBoundariesBeforeSync,
-                    servedBoundary,
-                  ]),
-                ).filter((cid) => cid !== servedBoundary);
-          const servedSnapshotHeld =
-            message.snapshot !== undefined &&
-            (await this._snapshotsHeld()).includes(
-              await this._snapshotId(message.snapshot),
-            );
-          const reliesOnServedSnapshot =
-            servedBoundary !== undefined &&
-            !knownBeforeSync.has(servedBoundary) &&
-            !servedSnapshotHeld;
-          if (
-            servedBoundary !== undefined &&
-            !servedSnapshotHeld &&
-            !(await this._servedSnapshotVerifies(message.snapshot!, signal))
-          ) {
-            throw new _QuorumBindCheckFailedError(
-              '(untrusted-snapshot-signature)',
-              'Quorum-bound load snapshot is not signed by a current writer or does not bind its actors',
-            );
-          }
-
-          stripInlineChanges(message.changes);
-          if (requiresServedSnapshot) {
-            changeFetchOptions = {
-              ...changeFetchOptions,
-              applySnapshotAfterChanges: true,
-            };
-          }
-
-          // A response without a changes tree serves nothing usable when it
-          // also lacks a snapshot, and on a first load it has no
-          // CID-validated ACL that could authenticate one. Without this guard
-          // the path falls through to the validated load-response sync
-          // boundary (which returns `true` for a vacuously-empty message)
-          // and `load()` reports success with no state applied. Treat it as
-          // a per-peer bind failure so the agreeing-cohort load loop tries
-          // the next peer (which may serve a real changes tree).
-          if (
-            message.changes === undefined &&
-            (message.snapshot === undefined || preLoadWriterCount === 0)
-          ) {
-            console.warn(
-              `[${this.documentPath}] Quorum-bound first-load response ` +
-                `carries no changes tree that can establish its writer ` +
-                `set. Treating as bind failure so the loader tries the next ` +
-                `agreeing peer.`,
-            );
-            throw new _QuorumBindCheckFailedError(
-              '(snapshot-only first-load)',
-              `Quorum-bound first-load response had no changes tree; no ` +
-                `authenticated state can be applied.`,
-            );
-          }
-
-          // PRE-FETCH gate.
-          //
-          // A POST-sync `_hashes`-coverage check alone is insufficient because
-          // `sync()` mutates the document as each fetched block lands
-          // -- so a missing CID would still leave the document
-          // partially mutated by the time the post-check threw a bind
-          // failure. To keep a failed quorum-bound load from altering
-          // local state at all, pull every required block from Helia
-          // here (BEFORE `sync()` is allowed to mutate). Helia's
-          // blockstore content-validates each fetch against its CID
-          // intrinsically; bitswap retrieves from any peer in the swarm
-          // that holds the legitimate block. If ANY fetch fails (CID
-          // not retrievable from any peer, content/CID mismatch, or
-          // timeout inside Helia), throw a per-peer bind failure with
-          // ZERO state mutation -- the load loop can cleanly retry the
-          // next peer in the agreeing cohort, or escalate to
-          // `bind-check-failed-all-agreeing-peers` if every peer
-          // exhausts.
-          //
-          // Run via a bounded worker pool so a single slow peer cannot
-          // pessimize the load AND a large load response (many CIDs)
-          // cannot trigger a burst of parallel `blockstore.get()` fetches
-          // that exhaust libp2p/Helia per-connection stream quotas or
-          // pressure memory by buffering N inline payloads at once. The
-          // previous implementation used `Promise.allSettled` over the
-          // full `expectedCids` list with no concurrency cap, which
-          // worked fine for typical loads but scaled linearly with the
-          // worst-case adversary-shaped response. `LOAD_PREFETCH_MAX_CONCURRENCY`
-          // (8) is a balance: large enough to overlap WAN-latency-bound
-          // bitswap fetches, small enough to bound peak resource use on
-          // the loader. Block bytes are cached locally on success; the
-          // subsequent `sync()` call only does local lookups for those
-          // CIDs and applies them.
-          const cidsToPrefetch = expectedCids;
-          if (cidsToPrefetch.length > 0) {
-            const { missingCids, limitExceeded } =
-              await prefetchLoadBlocks(cidsToPrefetch);
-            if (limitExceeded) {
-              throw new _QuorumBindCheckFailedError(
-                '(prefetch-limits-exceeded)',
-                'Quorum-bound load pre-fetch exceeded block retrieval limits',
-              );
-            }
-            if (missingCids.length > 0) {
-              console.warn(
-                `[${this.documentPath}] Quorum-bound load pre-fetch ` +
-                  `failed: ${missingCids.length} of ${cidsToPrefetch.length} ` +
-                  `expected CIDs were not retrievable from Helia (e.g. ` +
-                  `${missingCids
-                    .slice(0, 3)
-                    .map((c) => c.slice(0, 12) + '...')
-                    .join(', ')}). Recording peer as bind-failed BEFORE ` +
-                  `any state mutation; the loader will try the next ` +
-                  `agreeing peer with a clean document.`,
-              );
-              throw new _QuorumBindCheckFailedError(
-                '(prefetch-missing-blocks)',
-                `Quorum-bound load pre-fetch could not retrieve ` +
-                  `${missingCids.length} of ${cidsToPrefetch.length} expected ` +
-                  `CIDs from Helia; aborting before sync() so document ` +
-                  `state is unchanged.`,
-              );
-            }
-          }
-
-          // The agreed digest binds the snapshot's state and boundary but not
-          // who signed it. A first load verifies the snapshot only after its
-          // writer blocks merge, when the instance can no longer try another
-          // peer, so check the same rule here before any state application.
-          if (
-            requiresServedSnapshot &&
-            !(await awaitLoadWork(
-              this._isServedSnapshotSignedByServedWriter(
-                session,
-                message,
-                prefetchedBlocks,
-                signal,
-              ),
-              signal,
-            ))
-          ) {
-            throw new _QuorumBindCheckFailedError(
-              '(untrusted-snapshot-signature)',
-              'Quorum-bound first-load snapshot is not signed by a writer its ACL establishes',
-            );
-          }
-
-          const syncResult = await syncLoadMessage();
-          throwIfLoadAborted(signal);
-          if (syncResult !== true) {
-            console.warn(
-              `sync rejected message during load for ${this.documentPath}`,
-            );
-            // Return false so the caller tries the next peer.
-            return false;
-          }
-          // Post-sync verification: every
-          // CID we expected from the (stripped) served tree must have
-          // been delivered via either inline application (for the
-          // non-stripped path this branch never reaches) or via the
-          // `_getBlock(cid)` Helia fetch path inside
-          // `_syncDocumentChanges`. A missing CID means bitswap could
-          // not retrieve that block; without surfacing this the load
-          // would silently report success with a partial document.
-          const missingCids: string[] = [];
-          for (const cid of expectedCids) {
-            if (!this._isDelivered(cid)) missingCids.push(cid);
-          }
-          if (missingCids.length > 0) {
-            console.warn(
-              `[${this.documentPath}] Quorum-bound load did not complete: ` +
-                `${missingCids.length} of ${expectedCids.length} expected ` +
-                `CIDs were not fetched from Helia (e.g. ${missingCids
-                  .slice(0, 3)
-                  .map((c) => c.slice(0, 12) + '...')
-                  .join(', ')}). Recording peer as bind-failed so the ` +
-                `loader tries the next agreeing peer.`,
-            );
-            throw new _QuorumBindCheckFailedError(
-              '(missing-blocks)',
-              `Quorum-bound load completed sync() but ${missingCids.length} ` +
-                `of ${expectedCids.length} expected CIDs were not retrievable; ` +
-                `served tree had stripped inline content and bitswap could ` +
-                `not retrieve the missing blocks.`,
-            );
-          }
-          if (
-            (requiresServedSnapshot || reliesOnServedSnapshot) &&
-            !this._holdsSnapshotFrom(message)
-          ) {
-            console.warn(
-              `[${this.documentPath}] Quorum-bound load did not apply ` +
-                `its agreed snapshot. Recording peer as bind-failed so the ` +
-                `loader does not report a partial document.`,
-            );
-            throw new _QuorumBindCheckFailedError(
-              '(snapshot-not-applied)',
-              `Quorum-bound load did not apply its agreed snapshot; ` +
-                `the served change tail alone can omit pruned history.`,
-            );
-          }
-
-          if (trackedLoadIsVacuous()) {
-            console.warn(
-              `Bootstrap load for ${this.documentPath} applied no state; skipping peer`,
-            );
-            return false;
-          }
-
-          await completeBootstrapStateApplication();
-          throwIfLoadAborted(signal);
-          return true;
-        }
-
-        const snapshotBoundaryBeforeSync =
-          this._latestSnapshot?.lastChangeNodeCID;
-        const knownBeforeSync =
-          requireCompleteCids || trackedBootstrapLoad
-            ? await knownLoadCids()
-            : new Set<string>();
-        if (knownBeforeSync === undefined) return false;
-        if (trackedBootstrapLoad) {
-          // Tracked loads cannot recover from a partial application, so fetch
-          // every hash-only node before state application, except those the
-          // tree also carries inline, which the merge applies from there. A
-          // peer whose advertised blocks are unavailable is skipped with
-          // state unchanged.
-          const servedSnapshotBoundary = message.snapshot?.lastChangeNodeCID;
-          const stopBelowNodeIds = new Set<string>();
-          if (snapshotBoundaryBeforeSync !== undefined) {
-            stopBelowNodeIds.add(snapshotBoundaryBeforeSync);
-          }
-          if (servedSnapshotBoundary !== undefined) {
-            stopBelowNodeIds.add(servedSnapshotBoundary);
-          }
-          let hashOnlyCids: string[];
-          // A first load verifies its snapshot against the writers the ACL
-          // pre-pass merges from inline nodes, beneath the snapshot boundary
-          // too, so the ACL nodes the tree only cites are fetched and carried
-          // inline.
-          let citedACL: string[] = [];
-          try {
-            hashOnlyCids =
-              message.changes === undefined
-                ? message.changeId === undefined
-                  ? []
-                  : [message.changeId]
-                : citedWithoutChanges(
-                    message.changeId,
-                    message.changes,
-                    stopBelowNodeIds,
-                  );
-            if (
-              loadWriterAdmission === 'bootstrap' &&
-              message.snapshot !== undefined &&
-              message.changes !== undefined
-            )
-              citedACL = this._citedACLNodes(message.changeId, message.changes);
-          } catch {
-            console.warn(
-              `Load response for ${this.documentPath}: malformed change tree, skipping peer`,
-            );
-            return false;
-          }
-          hashOnlyCids = hashOnlyCids.filter(
-            (cid) => cid !== servedSnapshotBoundary,
-          );
-          // The merge stops at known CIDs, so nothing at or beneath one is needed.
-          const needed = new Set(
-            collectInvitationCidsToInstall(
-              message.changeId,
-              message.changes,
-              stopBelowNodeIds,
-              knownBeforeSync,
-            ),
-          );
-          const cidsToPrefetch = [
-            ...new Set([
-              ...hashOnlyCids.filter((cid) => needed.has(cid)),
-              ...citedACL,
-            ]),
-          ];
-          if (cidsToPrefetch.length > 0) {
-            const { missingCids, limitExceeded } =
-              await prefetchLoadBlocks(cidsToPrefetch);
-            if (limitExceeded || missingCids.length > 0) {
-              console.warn(
-                `Load response for ${this.documentPath}: ` +
-                  `${limitExceeded ? 'block retrieval limits exceeded' : `${missingCids.length} of ${cidsToPrefetch.length} blocks unavailable`}` +
-                  ` before state application, skipping peer`,
-              );
-              return false;
-            }
-          }
-          if (citedACL.length > 0) {
-            const changes = new Map<string, ChangesType>();
-            try {
-              for (const cid of citedACL)
-                changes.set(
-                  cid,
-                  await this._decodeBlock(
-                    CID.parse(cid),
-                    prefetchedBlocks.get(cid)!,
-                    signal,
-                  ),
-                );
-            } catch {
-              throwIfLoadAborted(signal);
-              console.warn(
-                `Load response for ${this.documentPath}: a cited ACL block could not be decoded before state application, skipping peer`,
-              );
-              return false;
-            }
-            inlineCitedChanges(message.changeId, message.changes!, changes);
-          }
-        }
-        const syncResult = requireCompleteCids || trackedBootstrapLoad
-          ? await syncInvitationMessageCompletely(
-              message,
-              { has: (cid) => this._isDelivered(cid) },
-              syncLoadMessage,
-              loadWriterAdmission === 'pinned' ? 'catch-up' : 'bootstrap',
-              {
-                provenSnapshotBoundariesBeforeSync:
-                  snapshotBoundaryBeforeSync === undefined
-                    ? undefined
-                    : new Set([snapshotBoundaryBeforeSync]),
-                knownBeforeSync,
-                isSnapshotApplied: () =>
-                  this._holdsSnapshotFrom(message),
-              },
-            )
-          : await syncLoadMessage();
-        throwIfLoadAborted(signal);
-        if (syncResult !== true) {
-          console.warn(
-            `sync rejected message during load for ${this.documentPath}`,
-          );
-          // Return false so the caller tries the next peer.
-          return false;
-        }
-        if (trackedLoadIsVacuous()) {
-          console.warn(
-            `Bootstrap load for ${this.documentPath} applied no state; skipping peer`,
-          );
-          return false;
-        }
-        await completeBootstrapStateApplication();
-        throwIfLoadAborted(signal);
-        return true;
-      },
-    );
+    return documentLoadClientSendLoadRequestAndSync(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, stream, serializedRequest, expectedTipsHashHex, maxResponseBytes, requireCompleteCids, configuredResponseTimeoutMs, beforeBootstrapComplete, signal, bootstrapContinuation, transferCapAt);
   }
 
   /**
@@ -8377,153 +4040,7 @@ export class PeerborneDocument<
     serializedRequest: Uint8Array,
     signal?: AbortSignal,
   ): Promise<SignerAttributedLoadQuorumVote | null> {
-    let rawStream: import('@libp2p/interface').Stream;
-    let stream: Stream;
-    try {
-      this._beekemForkGuard?.assertAcceptsWork();
-      rawStream = await this.libp2p.dialProtocol(peer, [securityAdvertiseV1], {
-        runOnLimitedConnection: true,
-        signal,
-      });
-      stream = rawStream;
-    } catch {
-      return null;
-    }
-    let streamAborted = false;
-    const abortStream = (message: string): void => {
-      if (streamAborted) return;
-      streamAborted = true;
-      try {
-        rawStream.abort(new Error(message));
-      } catch {
-        void Promise.resolve()
-          .then(() => rawStream.close())
-          .catch(() => undefined);
-        void Promise.resolve()
-          .then(() => rawStream.closeRead())
-          .catch(() => undefined);
-      }
-    };
-    const onAbort = () => abortStream('security-advertise probe aborted');
-    if (signal) {
-      if (signal.aborted) {
-        abortStream('security-advertise probe aborted');
-        return null;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    try {
-      this._beekemForkGuard?.assertAcceptsWork();
-      await writeStream(stream, [serializedRequest]);
-      const assembled = await readUint8Iterable(
-        stream,
-        MAX_SECURITY_ADVERTISE_RESPONSE_SIZE,
-      );
-      this._beekemForkGuard?.assertAcceptsWork();
-      if (assembled.length === 0) {
-        return null;
-      }
-      const keyIDLength = this._keychainProvider.keyIDLength;
-      const nonceLength = this._authProvider.nonceBytes;
-      if (
-        !Number.isSafeInteger(keyIDLength) ||
-        keyIDLength <= 0 ||
-        !Number.isSafeInteger(nonceLength) ||
-        nonceLength <= 0 ||
-        !Number.isSafeInteger(keyIDLength + nonceLength + 1) ||
-        keyIDLength + nonceLength + 1 > MAX_SECURITY_ADVERTISE_RESPONSE_SIZE
-      ) {
-        return null;
-      }
-      const headerLength = keyIDLength + nonceLength;
-      if (assembled.length <= headerLength) {
-        return null;
-      }
-      const blockKeyID = assembled.slice(0, keyIDLength);
-      const key = this._keychain.getKey(blockKeyID);
-      if (!key) {
-        return null;
-      }
-      const blockNonce = assembled.slice(keyIDLength, headerLength);
-      const blockData = assembled.slice(headerLength);
-      const decrypted = await this._authProvider.decrypt(
-        blockData,
-        key,
-        blockNonce,
-        this._payloadAAD(blockKeyID, 'response'),
-      );
-      if (!decrypted) {
-        return null;
-      }
-      let stablePlaintext: Uint8Array;
-      try {
-        stablePlaintext = copyUnsharedUint8Array(
-          decrypted,
-          1,
-          MAX_SECURITY_ADVERTISE_RESPONSE_SIZE,
-          'Security advertisement plaintext',
-        );
-      } catch {
-        return null;
-      }
-      let message: CRDTSyncMessage<ChangesType>;
-      try {
-        message = snapshotSyncMessageForContext<ChangesType>(
-          this._syncMessageSerializer.deserializeSyncMessage(stablePlaintext),
-          'security-advertisement-v1',
-        );
-      } catch {
-        return null;
-      }
-      if (message.documentId !== this.documentPath) {
-        return null;
-      }
-      let stableTipsHash: Uint8Array;
-      try {
-        stableTipsHash = copyUnsharedUint8Array(
-          message.tipsHash,
-          TIPS_HASH_LENGTH,
-          TIPS_HASH_LENGTH,
-          'Security advertisement digest',
-        );
-      } catch {
-        return null;
-      }
-      if (session.context !== 'load-response-v4' ||
-          !initialLoadChallengeEquals(session.challenge, message.loadChallenge) ||
-          !loadSecurityCommitmentsEqual(session.commitments, message.loadSecurityState!)) return null;
-      this._assertLoadWriterVersion(session.writerVersion);
-      if (!message.signature) return null;
-      const unsigned = this._serializeUnsignedForVerification(
-        message,
-        'security-advertisement-v1',
-        MAX_SECURITY_ADVERTISE_RESPONSE_SIZE,
-      );
-      if (unsigned === undefined) return null;
-      const signer = await identifyInitialLoadSigner({
-        payload: unsigned.raw,
-        signature: this._deserializeSignature(message.signature),
-        signerAuthority: message.signerAuthority,
-        trustedSigners: session.trustedSigners,
-        budget: session.authenticationBudget,
-        signal,
-        verify: (payload, key, sig) => this._authProvider.verify(payload, key, sig),
-      });
-      this._assertLoadWriterVersion(session.writerVersion);
-      this._beekemForkGuard?.assertAcceptsWork();
-      if (!signer || !unsigned.unchanged()) return null;
-      return {
-        hash: stableTipsHash,
-        signerAuthority: session.authorities[signer.keyIndex].authorityId,
-      };
-    } catch {
-      return null;
-    } finally {
-      if (signal) {
-        signal.removeEventListener('abort', onAbort);
-      }
-      abortStream('security-advertise probe completed');
-    }
+    return documentLoadClientProbeSecurityAdvertise(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, peer, serializedRequest, signal);
   }
 
   /**
@@ -8547,25 +4064,7 @@ export class PeerborneDocument<
     serializedRequest: Uint8Array,
     timeoutMs: number,
   ): Promise<SignerAttributedLoadQuorumVote | null> {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), timeoutMs);
-    });
-    try {
-      return await Promise.race([
-        this._probeSecurityAdvertise(session, peer, serializedRequest, controller.signal),
-        timeout,
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      // Whether the probe won or the timeout won, abort the controller so
-      // any in-flight probe (loser of the race, still pending on the event
-      // loop) tears down its stream. Aborting AFTER the probe has already
-      // resolved is a no-op: the probe's finally block will have already
-      // detached the listener and closed the stream itself.
-      controller.abort();
-    }
+    return documentLoadClientRaceSecurityAdvertiseProbe(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, peer, serializedRequest, timeoutMs);
   }
 
   /**
@@ -8579,9 +4078,7 @@ export class PeerborneDocument<
    * @internal
    */
   private _peerIdOf(peer: import('@multiformats/multiaddr').Multiaddr): string {
-    const str = peer.toString();
-    const matches = [...str.matchAll(/\/p2p\/([^/]+)/g)];
-    return matches.length > 0 ? matches[matches.length - 1][1] : str;
+    return documentLoadClientPeerIdOf(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, peer);
   }
 
   // API Methods --------------------------------------------------------------
@@ -8598,74 +4095,7 @@ export class PeerborneDocument<
     role: 'reader' | 'editor',
     bootstrapContinuation?: InvitationBootstrapContinuation,
   ): Promise<boolean> {
-    if (
-      !this._isActiveInvitationBootstrapContinuation(bootstrapContinuation) ||
-      this._bootstrapLoadApplicationState !== 'pending'
-    ) {
-      this._assertNoIncompleteBootstrapLoad();
-      throw new Error(
-        `Invitation catch-up for ${this.documentPath} requires an active bootstrap transaction`,
-      );
-    }
-    const deadline = Date.now() + INVITATION_STREAM_TIMEOUT_MS;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) throw new Error('Invitation catch-up deadline exceeded');
-        const responders = new WeakMap<object, string>();
-        return await withIssuerPinnedInvitationStream(
-          founderAddress,
-          async (address, signal, forceNewConnection) => {
-            const options = {
-              runOnLimitedConnection: true,
-              force: forceNewConnection,
-              signal,
-            };
-            const connection = await this.libp2p.dial(multiaddr(address) as any, options);
-            const stream = await connection.newStream([invitationCatchUpV1], options);
-            responders.set(stream, connection.remotePeer.toString());
-            return stream;
-          },
-          async (rawStream, signal) => {
-            // Capture and sign inside each stream deadline so a provider that
-            // never settles cannot hold the invitation transaction's
-            // `_mutationQueue` slot.
-            const session = this._addressLoadSession(
-              await awaitLoadWork(this._captureLoadSession(issuerPublicKey), signal),
-              responders.get(rawStream) as string,
-            );
-            const serializedRequest = await awaitLoadWork(
-              this._serializeInitialLoadRequest(session),
-              signal,
-            );
-            throwIfLoadAborted(signal);
-            return this._sendLoadRequestAndSync(
-              session,
-              rawStream,
-              serializedRequest,
-              null,
-              MAX_INVITATION_MESSAGE_BYTES,
-              true,
-              remainingMs,
-              () =>
-                this._assertAcceptedInvitationMembership(
-                  issuerPublicKey,
-                  role,
-                  signal,
-                ),
-              signal,
-              bootstrapContinuation,
-            );
-          },
-          remainingMs,
-        );
-      } catch (error) {
-        if (!(error instanceof _LoadWriterVersionConflictError) || attempt === 2) {
-          throw error;
-        }
-      }
-    }
-    throw new Error('Invitation catch-up exhausted its retry limit');
+    return documentLoadClientLoadInvitationCatchUp(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, founderAddress, issuerPublicKey, role, bootstrapContinuation);
   }
 
   // https://gist.github.com/alanshaw/591dc7dd54e4f99338a347ef568d6ee9#duplex-it
@@ -8706,7 +4136,7 @@ export class PeerborneDocument<
     preferredPeer?: PeerId | string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    return this._loadAuthenticated(preferredPeer, signal);
+    return documentLoadClientLoad(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, preferredPeer, signal);
   }
 
   private async _loadAuthenticated(
@@ -8715,283 +4145,7 @@ export class PeerborneDocument<
     soleWriter?: SoleWriterAdvertisement,
     catchUp = false,
   ): Promise<boolean> {
-    if (this._coordinated)
-      throw new Error('Legacy document operations are unavailable in coordinated mode');
-    if (this._beekemForkGuard) await this._beekemForkGuard.acquire();
-    this._assertNoIncompleteBootstrapLoad();
-
-    if (soleWriter && !this._canLoadFromSoleWriter(soleWriter)) return false;
-    const shuffledPeers = await this._shuffledPeers(soleWriter?.peer);
-    if (shuffledPeers.length === 0) {
-      this._assertNoIncompleteBootstrapLoad();
-      return false;
-    }
-
-    this._beekemForkGuard?.assertAcceptsWork();
-    const session = await this._captureLoadSession();
-    throwIfLoadAborted(signal);
-    let trustedAuthorities = session.authorities.map(
-      ({ authorityId }) => authorityId,
-    );
-    if (soleWriter) {
-      const local = await requireSerializePublicKey(
-        this._authProvider,
-        'Initial load',
-      )(this._userPublicKey);
-      throwIfLoadAborted(signal);
-      // A witness of this replica's own key, from another of its devices,
-      // trusts only that key, so other writers cannot vote against it.
-      if (
-        session.bootstrap ||
-        !session.authorities.some(
-          ({ authorityId }) => authorityId === soleWriter.member,
-        ) ||
-        (soleWriter.ownKey === true
-          ? soleWriter.member !== local
-          : session.authorities.some(
-              ({ authorityId }) =>
-                authorityId !== soleWriter.member && authorityId !== local,
-            )) ||
-        !this._canLoadFromSoleWriter(soleWriter)
-      )
-        return false;
-      trustedAuthorities = [soleWriter.member];
-    } else if (catchUp && !session.bootstrap) {
-      // No quorum this replica could reach excludes its only other writer,
-      // since its own devices are the remaining voters.
-      const local = await requireSerializePublicKey(
-        this._authProvider,
-        'Initial load',
-      )(this._userPublicKey);
-      throwIfLoadAborted(signal);
-      const others = trustedAuthorities.filter((id) => id !== local);
-      if (others.length === 1 && others.length < trustedAuthorities.length)
-        trustedAuthorities = others;
-    }
-
-    const orderedPeers = [...shuffledPeers];
-
-    if (preferredPeer) {
-      const preferredId = preferredPeer.toString();
-      const preferredIdx = orderedPeers.findIndex(p => {
-        const matches = [...p.toString().matchAll(/\/p2p\/([^/]+)/g)];
-        const peerId = matches.length > 0 ? matches[matches.length - 1][1] : null;
-        return peerId != null && peerId === preferredId;
-      });
-      if (preferredIdx > 0) {
-        const [preferred] = orderedPeers.splice(preferredIdx, 1);
-        orderedPeers.unshift(preferred);
-      }
-    }
-
-    // Each responder receives its own signed request and challenge, so a peer
-    // cannot relay another responder's request or answer as its own vote.
-    const addressedRequests = new Map<string, Promise<{
-      session: InitialLoadSession<PublicKey>;
-      serializedRequest: Uint8Array;
-    }>>();
-    const addressedRequest = (peer: import('@multiformats/multiaddr').Multiaddr) => {
-      const responder = loadCandidateResponders.get(peer) ?? this._peerIdOf(peer);
-      let request = addressedRequests.get(responder);
-      if (request === undefined) {
-        request = (async () => {
-          const addressed = this._addressLoadSession(session, responder);
-          return {
-            session: addressed,
-            serializedRequest: await this._serializeInitialLoadRequest(addressed),
-          };
-        })();
-        addressedRequests.set(responder, request);
-      }
-      return request;
-    };
-
-    const quorumPeers = dedupePeersByPeerId(
-      orderedPeers,
-      (p) => this._peerIdOf(p),
-    );
-
-    const timeoutMs = this.swarm.config?.loadQuorumTimeoutMs ?? 5000;
-    const quorumResult = await runLoadQuorum({
-      peers: quorumPeers,
-      peerIdOf: (p) => this._peerIdOf(p),
-      probeFn: async (peer) => {
-        const request = await addressedRequest(peer);
-        return this._raceSecurityAdvertiseProbe(
-          request.session, peer, request.serializedRequest, timeoutMs,
-        );
-      },
-      documentPath: this.documentPath,
-      trustedAuthorities,
-      config: {
-        enabled: this.swarm.config?.loadQuorumEnabled ?? true,
-        k: this.swarm.config?.loadQuorumK ?? DEFAULT_LOAD_QUORUM_K,
-        q: this.swarm.config?.loadQuorumQ,
-        timeoutMs,
-        allowSinglePeer:
-          this.swarm.config?.loadQuorumAllowSinglePeer ?? false,
-      },
-    });
-
-    let winningHashHex: string | null = null;
-    const boundHashHexes = new Map<
-      import('@multiformats/multiaddr').Multiaddr,
-      string
-    >();
-    if ('skipped' in quorumResult) {
-
-      const quorumWasEnabled = this.swarm.config?.loadQuorumEnabled ?? true;
-      if (quorumWasEnabled && quorumPeers.length === 0) {
-        this._assertNoIncompleteBootstrapLoad();
-        return false;
-      }
-
-    } else {
-      winningHashHex = quorumResult.winningHashHex;
-      orderedPeers.length = 0;
-      orderedPeers.push(...quorumResult.narrowedPeers);
-      quorumResult.narrowedPeers.forEach((peer, index) =>
-        boundHashHexes.set(peer, quorumResult.boundHashHexes[index]),
-      );
-    }
-
-    const narrowedCohortSize = orderedPeers.length;
-
-    const agreeingPeerBindFailures = new Map<string, string>();
-    let writerConflict: _LoadWriterVersionConflictError | undefined;
-    const peerTransferBudgetMs = loadPeerTransferBudgetMs(
-      documentLoadResponseTimeoutMs(this.swarm.config?.loadQuorumTimeoutMs),
-      MAX_DOCUMENT_LOAD_RESPONSE_SIZE,
-    );
-    for (const peer of orderedPeers) {
-      throwIfLoadAborted(signal);
-      // One budget covers the peer's snapshot-load and doc-load, so a peer
-      // that trickles both cannot hold the load for twice its share.
-      const transferCapAt = Date.now() + peerTransferBudgetMs;
-      let peerBindFailed = false;
-      if (this._compactionConfig.enabled) {
-        try {
-          this._beekemForkGuard?.assertAcceptsWork();
-          console.log('Trying snapshot-load from peer:', peer.toString());
-          const request = await addressedRequest(peer);
-          const snapshotStream = await this.libp2p.dialProtocol(peer, [
-            snapshotLoadV4,
-          ], { runOnLimitedConnection: true, signal });
-          const loaded = await this._sendLoadRequestAndSync(
-            request.session,
-            snapshotStream,
-            request.serializedRequest,
-            boundHashHexes.get(peer) ?? winningHashHex,
-            undefined,
-            false,
-            undefined,
-            undefined,
-            signal,
-            undefined,
-            transferCapAt,
-          );
-          if (loaded) {
-            this._assertNoIncompleteBootstrapLoad();
-            return true;
-          }
-        } catch (err) {
-          this._assertNoIncompleteBootstrapLoad();
-          if (err instanceof _QuorumBindCheckFailedError) {
-            console.warn(
-              `[${this.documentPath}] Agreeing peer ${peer.toString()} failed ` +
-                `quorum frontier bind on snapshot-load (offending hash ${err.advertisedHex}); ` +
-                `marking peer as Byzantine for this load and trying next peer in agreeing cohort.`,
-            );
-            agreeingPeerBindFailures.set(this._peerIdOf(peer), err.advertisedHex);
-            peerBindFailed = true;
-          } else if (err instanceof _LoadWriterVersionConflictError) {
-            writerConflict = err;
-          }
-        }
-      }
-
-      if (peerBindFailed || Date.now() >= transferCapAt) {
-        continue;
-      }
-
-      try {
-        this._beekemForkGuard?.assertAcceptsWork();
-        console.log('Trying doc-load from peer:', peer.toString());
-        const request = await addressedRequest(peer);
-        const docStream = await this.libp2p.dialProtocol(peer, [
-          documentLoadV4,
-        ], { runOnLimitedConnection: true, signal });
-        const loaded = await this._sendLoadRequestAndSync(
-          request.session,
-          docStream,
-          request.serializedRequest,
-          boundHashHexes.get(peer) ?? winningHashHex,
-          undefined,
-          false,
-          undefined,
-          undefined,
-          signal,
-          undefined,
-          transferCapAt,
-        );
-        if (loaded) {
-          this._assertNoIncompleteBootstrapLoad();
-          return true;
-        }
-      } catch (err) {
-        this._assertNoIncompleteBootstrapLoad();
-        if (err instanceof _QuorumBindCheckFailedError) {
-          console.warn(
-            `[${this.documentPath}] Agreeing peer ${peer.toString()} failed ` +
-              `quorum frontier bind on doc-load (offending hash ${err.advertisedHex}); ` +
-              `marking peer as Byzantine for this load and trying next peer in agreeing cohort.`,
-          );
-          agreeingPeerBindFailures.set(this._peerIdOf(peer), err.advertisedHex);
-          continue;
-        }
-        if (err instanceof _LoadWriterVersionConflictError) {
-          writerConflict = err;
-        }
-        console.warn(
-          `Failed to load document via ${documentLoadV4}:`,
-          peer.toString(),
-        );
-      }
-    }
-
-    if (winningHashHex !== null) {
-      if (
-        narrowedCohortSize > 0 &&
-        agreeingPeerBindFailures.size === narrowedCohortSize
-      ) {
-        throw new LoadQuorumFailedError({
-          documentPath: this.documentPath,
-          reason: 'bind-check-failed-all-agreeing-peers',
-          respondingCount: 0,
-          requiredQ: 0,
-          agreement: new Map([[winningHashHex, 0]]),
-          agreeingPeerBindFailures,
-        });
-      }
-      throw new LoadQuorumFailedError({
-        documentPath: this.documentPath,
-        reason: 'agreeing-peers-unreachable',
-        respondingCount: 0,
-        requiredQ: 0,
-        agreement: new Map([[winningHashHex, 0]]),
-        agreeingPeerBindFailures,
-      });
-    }
-
-    // A response discarded because writer authorization changed mid-apply
-    // is not a peer miss; report the conflict so the caller can retry.
-    if (writerConflict !== undefined) {
-      throw writerConflict;
-    }
-
-    this._assertNoIncompleteBootstrapLoad();
-    console.log(`No connected peer served ${this.documentPath}`);
-    return false;
+    return documentLoadClientLoadAuthenticated(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, preferredPeer, signal, soleWriter, catchUp);
   }
 
   /**
@@ -9049,15 +4203,15 @@ export class PeerborneDocument<
     handlerId: string,
     handler: AntiEntropyHandler,
   ): void {
-    this._antiEntropyHandlers.set(handlerId, handler);
+    documentSyncRequestsSubscribeToAntiEntropy(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, handlerId, handler);
   }
 
   public unsubscribeFromAntiEntropy(handlerId: string): void {
-    this._antiEntropyHandlers.delete(handlerId);
+    documentSyncRequestsUnsubscribeFromAntiEntropy(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, handlerId);
   }
 
   private _localPeerId(): string | undefined {
-    return this.swarm.heliaNode.libp2p.peerId?.toString();
+    return documentSyncRequestsLocalPeerId(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -9066,13 +4220,7 @@ export class PeerborneDocument<
    * change whose block could not be fetched is not held.
    */
   private _holdsChange(cid: string): boolean {
-    if (this._missingChanges?.has(cid) === true) return false;
-    return (
-      this._hashes.has(cid) ||
-      this._referencedAncestors.has(cid) ||
-      this._latestSnapshot?.lastChangeNodeCID === cid ||
-      this._snapshotCovered?.has(cid) === true
-    );
+    return documentSyncRequestsHoldsChange(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -9080,83 +4228,14 @@ export class PeerborneDocument<
    * documents, unsigned swarms and nodes without a libp2p identity skip it.
    */
   private _startAntiEntropy(pubsub: GossipSub): void {
-    const config = resolveAntiEntropyConfig(this.swarm.config?.antiEntropy);
-    const libp2p = this.swarm.heliaNode.libp2p;
-    if (
-      !config.enabled ||
-      this._coordinated ||
-      !this._subscribed ||
-      !this._isSigningEnabled() ||
-      this._localPeerId() === undefined ||
-      typeof pubsub.addEventListener !== 'function' ||
-      typeof pubsub.removeEventListener !== 'function'
-    )
-      return;
-    const topic = this._topic;
-    const antiEntropy = new AntiEntropy(
-      config,
-      {
-        request: () =>
-          this._runStateMutation(() => this._publishSyncRequest(false)),
-        hasPendingChanges: () =>
-          this._crdtProvider.hasPendingChanges?.(this._document) === true,
-        isKnown: (cid) => this._holdsChange(cid),
-        canLoad: () => this.swarm.resolveLoadSecurityCommitments !== undefined,
-        isConnected: (peer) =>
-          libp2p
-            .getConnections()
-            .some(
-              (connection) =>
-                connection.status === 'open' &&
-                connection.remotePeer?.toString() === peer,
-            ),
-        canLoadFromSoleWriter: (writer) => this._canLoadFromSoleWriter(writer),
-        load: (peer, signal, soleWriter) =>
-          this._loadAuthenticated(peer, signal, soleWriter, true),
-      },
-      antiEntropyBudgetFor(this.swarm),
-      (event) => this._emitAntiEntropy(antiEntropy, event),
-    );
-    const onSubscriptionChange = (
-      event: CustomEvent<SubscriptionChangeData>,
-    ): void => {
-      const { peerId, subscriptions } = event.detail;
-      if (
-        subscriptions.some(
-          (subscription) =>
-            subscription.topic === topic && subscription.subscribe,
-        )
-      )
-        antiEntropy.peerSubscribed(
-          peerId.toString(),
-          libp2p
-            .getConnections(peerId)
-            .some((connection) => connection.direction === 'outbound'),
-        );
-    };
-    pubsub.addEventListener('subscription-change', onSubscriptionChange);
-    antiEntropy.onClose(() =>
-      pubsub.removeEventListener('subscription-change', onSubscriptionChange),
-    );
-    this._antiEntropy = antiEntropy;
-    antiEntropy.start();
+    documentSyncRequestsStartAntiEntropy(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, pubsub);
   }
 
   private _emitAntiEntropy(
     antiEntropy: AntiEntropy,
     event: AntiEntropyEvent,
   ): void {
-    if (this._antiEntropyHandlers.size === 0) return;
-    const status = antiEntropy.status();
-    queueMicrotask(() => {
-      for (const handler of this._antiEntropyHandlers.values()) {
-        try {
-          handler(event, status);
-        } catch {
-          console.warn('Anti-entropy handler failed');
-        }
-      }
-    });
+    documentSyncRequestsEmitAntiEntropy(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, antiEntropy, event);
   }
 
   /**
@@ -9165,128 +4244,35 @@ export class PeerborneDocument<
    * config) sends the same request without an application call.
    */
   public async requestSync(): Promise<void> {
-    if (this._coordinated)
-      throw new Error(
-        'Legacy document operations are unavailable in coordinated mode',
-      );
-    await this._runStateMutation(async () => {
-      if ((await this._publishSyncRequest(true)) === 'sent')
-        this._antiEntropy?.manualRequest();
-    });
+    return documentSyncRequestsRequestSync(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private async _publishSyncRequest(
     strict: boolean,
   ): Promise<AntiEntropyRequestOutcome> {
-    const requesterPeer = this._localPeerId();
-    if (
-      !this._subscribed ||
-      !this._lastSyncMessage?.changeId ||
-      !this._isSigningEnabled() ||
-      requesterPeer === undefined
-    ) {
-      if (!strict) return 'not-ready';
-      throw new Error('Sync requests require an open authenticated document');
-    }
-    if (
-      (await this._writers.check(this._userPublicKey)) !== true &&
-      (await this._readers.check(this._userPublicKey)) !== true
-    ) {
-      if (!strict) return 'not-ready';
-      throw new Error('Sync requests require current document membership');
-    }
-    const now = Date.now();
-    if (now - this._lastSyncRequestAt < 2000) return 'rate-limited';
-    const request = {
-      documentId: this.documentPath,
-      requester: await requireSerializePublicKey(
-        this._authProvider,
-        'Sync request',
-      )(this._userPublicKey),
-      requesterPeer,
-      requestId: randomHex(16),
-      issuedAtMs: now,
-      knownSnapshots: [...new Set([
-        ...(this._latestSnapshot ? [await syncSnapshotHint(this._latestSnapshot.signature)] : []),
-        ...[...this._knownSyncSnapshots].reverse(),
-      ])].slice(0, 32),
-      knownTips: [
-        ...new Set([
-          this._lastSyncMessage.changeId,
-          ...(this._latestSnapshot?.lastChangeNodeCID ? [this._latestSnapshot.lastChangeNodeCID] : []),
-          ...this._recentTips
-            .slice()
-            .reverse()
-            .map((tip) => tip.cid),
-        ]),
-      ].slice(0, 32),
-    };
-    const signature = this._serializeSignature(
-      await this._authProvider.sign(
-        syncRequestSigningPayload(request),
-        this._userKey,
-      ),
-    );
-    await this._publishSyncBytes(
-      encodeSyncRequest({ ...request, signature }),
-    );
-    this._lastSyncRequestAt = now;
-    this._sentSyncRequests.set(request.requestId, now);
-    if (this._sentSyncRequests.size > MAX_SENT_SYNC_REQUESTS)
-      this._sentSyncRequests.delete(
-        this._sentSyncRequests.keys().next().value!,
-      );
-    return 'sent';
+    return documentSyncRequestsPublishSyncRequest(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, strict);
   }
 
   private _observeSyncRequestClock(): number | undefined {
-    const now = Date.now();
-    if (!Number.isSafeInteger(now) || now < 0) return;
-    this._syncRequestClock = advanceSyncRequestClock(
-      this._syncRequestClock,
-      now,
-    );
-    return this._syncRequestClock;
+    return documentSyncRequestsObserveSyncRequestClock(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private _syncRequestCanBeAdmitted(
     request: SyncRequest,
     now: number,
   ): boolean {
-    if (!Number.isSafeInteger(request.issuedAtMs) || request.issuedAtMs < 0)
-      return false;
-    this._syncRequestsSeen = pruneSyncRequestReplays(
-      [...this._syncRequestsSeen.keys()],
-      this._syncRequestsSeen,
-      now,
-    );
-    const id = JSON.stringify([request.requester, request.requestId]);
-    return (
-      classifySyncRequestReplay(
-        request.issuedAtMs,
-        now,
-        this._syncRequestsSeen.has(id),
-        this._syncRequestsSeen.size,
-        128,
-      ) === 'fresh'
-    );
+    return documentSyncRequestsSyncRequestCanBeAdmitted(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, now);
   }
 
   private async _verifySyncRequest(
     request: SyncRequest,
     role = this._syncRequestRole(request),
   ): Promise<boolean> {
-    return (await role) !== undefined;
+    return documentSyncRequestsVerifySyncRequest(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, role);
   }
 
   private _canLoadFromSoleWriter(writer: SoleWriterAdvertisement): boolean {
-    const now = this._observeSyncRequestClock();
-    return (
-      this._writerMutationsInFlight === 0 &&
-      writer.writerVersion === this._writerKeysVersion &&
-      now !== undefined &&
-      isSyncRequestFresh(writer, now)
-    );
+    return documentSyncRequestsCanLoadFromSoleWriter(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, writer);
   }
 
   /**
@@ -9298,48 +4284,14 @@ export class PeerborneDocument<
     writers: readonly PublicKey[],
     index: number,
   ): Promise<boolean> {
-    if (writers.length === 1) return true;
-    if (writers.length !== 2) return false;
-    const serialize = requireSerializePublicKey(
-      this._authProvider,
-      'Sync request',
-    );
-    return (
-      (await serialize(writers[1 - index]!)) ===
-      (await serialize(this._userPublicKey))
-    );
+    return documentSyncRequestsIsSoleWriter(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, writers, index);
   }
 
   /** The verified requester's current role, or undefined if unauthenticated. */
   private async _syncRequestRole(
     request: SyncRequest,
   ): Promise<'sole-writer' | 'writer' | 'reader' | undefined> {
-    if (
-      request.documentId !== this.documentPath ||
-      !this._isSigningEnabled()
-    )
-      return;
-    const writers = await this._writers.users();
-    const keys = [...writers, ...(await this._readers.users())];
-    for (const [index, key] of keys.entries()) {
-      if (
-        (await requireSerializePublicKey(
-          this._authProvider,
-          'Sync request',
-        )(key)) !== request.requester
-      )
-        continue;
-      return (await this._authProvider.verify(
-        syncRequestSigningPayload(request),
-        key,
-        this._deserializeSignature(request.signature),
-      )) === true
-        ? index < writers.length
-          ? (await this._isSoleWriter(writers, index)) ? 'sole-writer' : 'writer'
-          : 'reader'
-        : undefined;
-    }
-    return;
+    return documentSyncRequestsSyncRequestRole(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request);
   }
 
   /**
@@ -9356,43 +4308,7 @@ export class PeerborneDocument<
     role: () => Promise<'sole-writer' | 'writer' | 'reader' | undefined>,
     isCurrent: () => boolean,
   ): Promise<void> {
-    const antiEntropy = this._antiEntropy;
-    if (
-      antiEntropy === undefined ||
-      now === undefined ||
-      !isSyncRequestFresh(request, now) ||
-      request.documentId !== this.documentPath ||
-      request.requesterPeer === this._localPeerId()
-    )
-      return;
-    const head = request.knownTips[0]!;
-    const held =
-      head === this._lastSyncMessage?.changeId || this._holdsChange(head);
-    if (head === this._lastSyncMessage?.changeId)
-      antiEntropy.equivalentRequest();
-    if (
-      held
-        ? !antiEntropy.admitRetraction(request.requester)
-        : !antiEntropy.admitAdvertisement(request.requester, head)
-    )
-      return;
-    const writerVersion = this._writerKeysVersion;
-    const verified = await role();
-    const own = request.requester === (await this._localSignerAuthority());
-    if (verified === undefined || !isCurrent()) return;
-    this._noteMemberPeer(request.requesterPeer);
-    if (held) antiEntropy.retractAdvertisement(request.requester);
-    else
-      antiEntropy.advertisement(
-        request.requester,
-        request.requesterPeer,
-        head,
-        verified !== 'reader',
-        verified === 'sole-writer' && writerVersion === this._writerKeysVersion
-          ? { writerVersion, issuedAtMs: request.issuedAtMs }
-          : undefined,
-        own,
-      );
+    return documentSyncRequestsObserveSyncRequest(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, now, role, isCurrent);
   }
 
   /**
@@ -9405,150 +4321,7 @@ export class PeerborneDocument<
     isCurrent: () => boolean = () => this._subscribed,
     sender?: string,
   ): Promise<void> {
-    if (sender === undefined || sender !== request.requesterPeer) return;
-    await this._runStateMutation(async () => {
-      if (!isCurrent()) return;
-      let now = this._observeSyncRequestClock();
-      let verification: ReturnType<typeof this._syncRequestRole> | undefined;
-      const role = () => (verification ??= this._syncRequestRole(request));
-      await this._observeSyncRequest(request, now, role, isCurrent);
-      if (!isCurrent()) return;
-      const pending = this._deliveryFailure;
-      if (
-        pending !== undefined &&
-        request.knownTips.includes(pending.changeId) &&
-        (await role()) !== undefined
-      ) {
-        this._noteMemberPeer(request.requesterPeer);
-        this._confirmDelivery(pending);
-      }
-      if (!isCurrent()) return;
-      const covered = this._deliveryFailure;
-      let previous = this._lastSyncMessage,
-        snapshot = this._latestSnapshot;
-      const hasChange = !!previous?.changeId && !!previous.changes;
-      const changeKnown =
-        previous?.changeId !== undefined &&
-        request.knownTips.includes(previous.changeId);
-      const headUnknown =
-        changeKnown &&
-        (this._unheldTip(request, previous!.changeId!) !== undefined ||
-          this._heldFrameFor(request) !== undefined);
-      if (
-        now === undefined ||
-        !syncResponseAllowed(
-          now,
-          this._lastSyncResponseAt,
-          hasChange,
-          changeKnown && !headUnknown,
-          snapshot !== undefined,
-          false,
-        ) ||
-        !this._syncRequestCanBeAdmitted(request, now)
-      )
-        return;
-      if (!(await this._verifySyncRequest(request, verification))) return;
-      this._noteMemberPeer(request.requesterPeer);
-      if ((await this._writers.check(this._userPublicKey)) !== true) {
-        await this._serveHeldFrame(request, await role(), isCurrent);
-        return;
-      }
-      let snapshotKnown =
-        !snapshot ||
-        request.knownSnapshots.includes(
-          await syncSnapshotHint(snapshot.signature),
-        );
-      if (!snapshotKnown && !(await this._isSnapshotServable(snapshot!))) {
-        snapshot = await this._servableLatestSnapshotUnlocked();
-        previous = this._lastSyncMessage;
-        snapshotKnown = snapshot === undefined;
-      }
-      const tip =
-        changeKnown && snapshotKnown
-          ? this._unheldTip(request, previous!.changeId!)
-          : undefined;
-      if (changeKnown && snapshotKnown && tip === undefined) {
-        await this._serveHeldFrame(request, await role(), isCurrent);
-        return;
-      }
-      const changes =
-        tip === undefined
-          ? previous!.changes
-          : await this._carriedTip(tip, previous!);
-      now = this._observeSyncRequestClock();
-      if (
-        !isCurrent() ||
-        now === undefined ||
-        !this._syncRequestCanBeAdmitted(request, now) ||
-        !syncResponseAllowed(
-          now,
-          this._lastSyncResponseAt,
-          hasChange,
-          changeKnown && tip === undefined,
-          snapshot !== undefined,
-          snapshotKnown,
-        )
-      )
-        return;
-      const message: CRDTSyncMessage<ChangesType> = {
-        documentId: this.documentPath,
-        signatureContext: 'ordinary-sync-v1',
-        changeId: tip ?? previous!.changeId,
-        changes,
-        ...(snapshot === undefined || snapshotKnown ? {} : { snapshot }),
-      };
-      // A reply GossipSub would drop is not sent, and does not use up the
-      // response rate limit. Its snapshot is not left out to make it fit:
-      // the tree's changes then depend on history the requester lacks, and
-      // applying such replies on every request delays the load it needs past
-      // the responder's deadline. A signed load notice answers the request
-      // instead, so a requester that lacks any of this writer's state loads.
-      const unsignedBytes =
-        this._syncMessageSerializer.serializeSyncMessage(message).byteLength +
-        FRAME_SIGNATURE_PLACEHOLDER.length;
-      if (unsignedBytes > MAX_GOSSIP_SYNC_MESSAGE_BYTES) {
-        console.warn(
-          `Sync response for ${this.documentPath} exceeds the GossipSub frame limit; the requester must load the document`,
-        );
-        if (message.snapshot !== undefined)
-          await this._publishLoadNotice(request, message.snapshot, isCurrent);
-        return;
-      }
-      const id = JSON.stringify([request.requester, request.requestId]);
-      this._syncRequestsSeen = rememberSyncRequest(
-        this._syncRequestsSeen,
-        id,
-        request.issuedAtMs,
-        128,
-      );
-      this._lastSyncResponseAt = now;
-      try {
-        message.signature = await this._signAsWriter(message);
-        const publication = await this._publishSyncBytes(
-          this._syncMessageSerializer.serializeSyncMessage(message),
-          () => {
-            const dispatch = this._observeSyncRequestClock();
-            return (
-              isCurrent() &&
-              dispatch !== undefined &&
-              isSyncRequestFresh(request, dispatch)
-            );
-          },
-        );
-        if (
-          publicationRecipients(publication, this._localPeerId())?.includes(
-            request.requesterPeer,
-          ) &&
-          (tip === undefined ||
-            (covered !== undefined &&
-              syncMessageReferences(message, covered.changeId)))
-        )
-          this._confirmDelivery(covered);
-      } finally {
-        const settled = this._observeSyncRequestClock();
-        if (settled !== undefined) this._lastSyncResponseAt = settled;
-      }
-    });
+    return documentSyncRequestsHandleSyncRequest(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, isCurrent, sender);
   }
 
   /**
@@ -9562,12 +4335,7 @@ export class PeerborneDocument<
   private async _servableLatestSnapshotUnlocked(): Promise<
     CRDTSnapshotNode<ChangesType> | undefined
   > {
-    if (Date.now() >= this._loadCoverageNotBefore)
-      await this._coverLoadResponsesUnlocked();
-    const snapshot = this._latestSnapshot;
-    return snapshot !== undefined && (await this._isSnapshotServable(snapshot))
-      ? snapshot
-      : undefined;
+    return documentSyncRequestsServableLatestSnapshotUnlocked(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -9582,90 +4350,7 @@ export class PeerborneDocument<
     snapshot: CRDTSnapshotNode<ChangesType>,
     isCurrent: () => boolean,
   ): Promise<void> {
-    const responderPeer = this._localPeerId();
-    let now = this._observeSyncRequestClock();
-    if (
-      responderPeer === undefined ||
-      responderPeer === request.requesterPeer ||
-      now === undefined ||
-      !this._loadNoticeAllowed(request.requesterPeer, now) ||
-      !this._syncRequestCanBeAdmitted(request, now)
-    )
-      return;
-    let version = '';
-    try {
-      const encoded = this._crdtProvider.encodeVersion?.(this._document);
-      if (
-        encoded !== undefined &&
-        encoded.byteLength > 0 &&
-        encoded.byteLength <= MAX_LOAD_NOTICE_VERSION_BYTES
-      )
-        version = Base64.fromUint8Array(encoded);
-    } catch {
-      version = '';
-    }
-    const unsigned: Omit<LoadNotice, 'signature' | 'version'> = {
-      documentId: this.documentPath,
-      responder: await requireSerializePublicKey(
-        this._authProvider,
-        'Load notice',
-      )(this._userPublicKey),
-      responderPeer,
-      requester: request.requester,
-      requesterPeer: request.requesterPeer,
-      requestId: request.requestId,
-      issuedAtMs: now,
-      snapshotHint: await syncSnapshotHint(snapshot.signature),
-      snapshotId: await this._snapshotId(snapshot),
-    };
-    // Keys and signatures share the notice's bytes with the version, so a
-    // notice that does not fit with it is sent without it.
-    const encode = async (described: string): Promise<Uint8Array> => {
-      const notice = { ...unsigned, version: described };
-      const signature = this._serializeSignature(
-        await this._authProvider.sign(
-          loadNoticeSigningPayload(notice),
-          this._userKey,
-        ),
-      );
-      return encodeLoadNotice({ ...notice, signature });
-    };
-    let bytes: Uint8Array | undefined;
-    for (const described of new Set([version, ''])) {
-      try {
-        bytes = await encode(described);
-        break;
-      } catch {
-        bytes = undefined;
-      }
-    }
-    now = this._observeSyncRequestClock();
-    if (
-      bytes === undefined ||
-      !isCurrent() ||
-      now === undefined ||
-      !this._loadNoticeAllowed(request.requesterPeer, now) ||
-      !this._syncRequestCanBeAdmitted(request, now)
-    )
-      return;
-    this._syncRequestsSeen = rememberSyncRequest(
-      this._syncRequestsSeen,
-      JSON.stringify([request.requester, request.requestId]),
-      request.issuedAtMs,
-      128,
-    );
-    this._loadNoticesSent.delete(request.requesterPeer);
-    this._loadNoticesSent.set(request.requesterPeer, now);
-    if (this._loadNoticesSent.size > MAX_LOAD_NOTICE_REQUESTERS)
-      this._loadNoticesSent.delete(this._loadNoticesSent.keys().next().value!);
-    await this._publishSyncBytes(bytes, () => {
-      const dispatch = this._observeSyncRequestClock();
-      return (
-        isCurrent() &&
-        dispatch !== undefined &&
-        isSyncRequestFresh(request, dispatch)
-      );
-    });
+    return documentSyncRequestsPublishLoadNotice(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, snapshot, isCurrent);
   }
 
   /**
@@ -9673,13 +4358,7 @@ export class PeerborneDocument<
    * requester every 2 s, and at most four to all requesters together.
    */
   private _loadNoticeAllowed(requesterPeer: string, now: number): boolean {
-    const last = this._loadNoticesSent.get(requesterPeer);
-    if (last !== undefined && now - last < LOAD_NOTICE_INTERVAL_MS)
-      return false;
-    let recent = 0;
-    for (const at of this._loadNoticesSent.values())
-      if (now - at < LOAD_NOTICE_INTERVAL_MS) recent++;
-    return recent < MAX_LOAD_NOTICES_PER_INTERVAL;
+    return documentSyncRequestsLoadNoticeAllowed(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, requesterPeer, now);
   }
 
   /**
@@ -9690,28 +4369,7 @@ export class PeerborneDocument<
   private async _loadNoticeRole(
     notice: LoadNotice,
   ): Promise<'own-key' | 'sole-writer' | 'writer' | undefined> {
-    const writers = await this._writers.users();
-    const serialize = requireSerializePublicKey(
-      this._authProvider,
-      'Load notice',
-    );
-    for (const [index, key] of writers.entries()) {
-      if ((await serialize(key)) !== notice.responder) continue;
-      if (
-        (await this._authProvider.verify(
-          loadNoticeSigningPayload(notice),
-          key,
-          this._deserializeSignature(notice.signature),
-        )) !== true
-      )
-        return;
-      if (notice.responder === (await serialize(this._userPublicKey)))
-        return 'own-key';
-      return (await this._isSoleWriter(writers, index))
-        ? 'sole-writer'
-        : 'writer';
-    }
-    return;
+    return documentSyncRequestsLoadNoticeRole(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, notice);
   }
 
   /**
@@ -9722,39 +4380,7 @@ export class PeerborneDocument<
     notice: LoadNotice,
     now: number,
   ): Promise<boolean> {
-    const sentAt = this._sentSyncRequests.get(notice.requestId);
-    if (
-      notice.documentId !== this.documentPath ||
-      notice.requesterPeer !== this._localPeerId() ||
-      sentAt === undefined ||
-      !isSyncRequestFresh({ issuedAtMs: sentAt }, now) ||
-      !isSyncRequestFresh(notice, now)
-    )
-      return false;
-    if (
-      notice.requester !==
-      (await requireSerializePublicKey(
-        this._authProvider,
-        'Load notice',
-      )(this._userPublicKey))
-    )
-      return false;
-    this._loadNoticesSeen = pruneSyncRequestReplays(
-      [...this._loadNoticesSeen.keys()],
-      this._loadNoticesSeen,
-      now,
-    );
-    return (
-      classifySyncRequestReplay(
-        notice.issuedAtMs,
-        now,
-        this._loadNoticesSeen.has(
-          JSON.stringify([notice.responder, notice.requestId]),
-        ),
-        this._loadNoticesSeen.size,
-        MAX_LOAD_NOTICES_SEEN,
-      ) === 'fresh'
-    );
+    return documentSyncRequestsLoadNoticeAnswersOwnRequest(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, notice, now);
   }
 
   /**
@@ -9771,102 +4397,12 @@ export class PeerborneDocument<
     isCurrent: () => boolean = () => this._subscribed,
     sender?: string,
   ): Promise<void> {
-    if (sender === undefined || sender !== notice.responderPeer) return;
-    await this._runStateMutation(async () => {
-      const antiEntropy = this._antiEntropy;
-      const now = this._observeSyncRequestClock();
-      if (
-        antiEntropy === undefined ||
-        !isCurrent() ||
-        now === undefined ||
-        !(await this._loadNoticeAnswersOwnRequest(notice, now))
-      )
-        return;
-      const covered = JSON.stringify([
-        notice.responder,
-        notice.snapshotHint,
-        notice.version === ''
-          ? notice.snapshotId
-          : bytesToHex(await sha256(Base64.toUint8Array(notice.version))),
-      ]);
-      if (
-        this._coveredLoadNotices.has(covered) ||
-        !antiEntropy.admitLoadNotice(
-          notice.responder,
-          notice.responder ===
-            (await requireSerializePublicKey(
-              this._authProvider,
-              'Load notice',
-            )(this._userPublicKey)),
-        )
-      )
-        return;
-      const writerVersion = this._writerKeysVersion;
-      const role = await this._loadNoticeRole(notice);
-      const verified = this._observeSyncRequestClock();
-      if (
-        role === undefined ||
-        !isCurrent() ||
-        verified === undefined ||
-        !(await this._loadNoticeAnswersOwnRequest(notice, verified))
-      )
-        return;
-      this._loadNoticesSeen = rememberSyncRequest(
-        this._loadNoticesSeen,
-        JSON.stringify([notice.responder, notice.requestId]),
-        notice.issuedAtMs,
-        MAX_LOAD_NOTICES_SEEN,
-      );
-      this._noteMemberPeer(notice.responderPeer);
-      await this._snapshotsHeld();
-      const version =
-        notice.version === '' || this._crdtProvider.coversVersion === undefined
-          ? undefined
-          : Base64.toUint8Array(notice.version);
-      const held =
-        version === undefined
-          ? () => this._holdsSnapshotState(notice.snapshotId)
-          : () => {
-              try {
-                return (
-                  this._crdtProvider.coversVersion?.(
-                    this._document,
-                    version,
-                  ) === true
-                );
-              } catch {
-                return false;
-              }
-            };
-      if (held()) {
-        this._coveredLoadNotices.delete(covered);
-        this._coveredLoadNotices.add(covered);
-        if (this._coveredLoadNotices.size > MAX_COVERED_LOAD_NOTICES)
-          this._coveredLoadNotices.delete(
-            this._coveredLoadNotices.values().next().value!,
-          );
-        return;
-      }
-      antiEntropy.loadNotice(
-        notice.responder,
-        notice.responderPeer,
-        held,
-        (role === 'sole-writer' || role === 'own-key') &&
-          writerVersion === this._writerKeysVersion
-          ? {
-              writerVersion,
-              issuedAtMs: notice.issuedAtMs,
-              ...(role === 'own-key' ? { ownKey: true } : {}),
-            }
-          : undefined,
-        role === 'own-key',
-      );
-    });
+    return documentSyncRequestsHandleLoadNotice(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, notice, isCurrent, sender);
   }
 
   /** Whether `cid` is a recorded change that no recorded change references. */
   private _isHead(cid: string): boolean {
-    return this._hashes.has(cid) && !this._referencedAncestors.has(cid);
+    return documentSyncRequestsIsHead(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -9876,18 +4412,7 @@ export class PeerborneDocument<
    * can be known to lack it.
    */
   private _unheldTip(request: SyncRequest, served: string): string | undefined {
-    if (!this._holdsChange(request.knownTips[0]!)) return;
-    for (let index = this._recentTips.length - 1; index >= 0; index--) {
-      const { cid } = this._recentTips[index]!;
-      if (
-        cid !== served &&
-        this._isHead(cid) &&
-        !request.knownTips.includes(cid) &&
-        this._tipNodes?.has(cid) === true
-      )
-        return cid;
-    }
-    return;
+    return documentSyncRequestsUnheldTip(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, served);
   }
 
   /**
@@ -9898,13 +4423,7 @@ export class PeerborneDocument<
     cid: string,
     served: CRDTSyncMessage<ChangesType>,
   ): Promise<CRDTChangeNode<ChangesType>> {
-    const node = this._tipNodes!.get(cid)!.node;
-    const carried = describedCids(served.changeId, served.changes);
-    const held = new Set<string>();
-    for (const cited of citedWithoutChanges(cid, node))
-      if (!carried.has(cited) && (await this._holdsBlock(cited)))
-        held.add(cited);
-    return carryRemoteSubtree(cid, node, carried, held);
+    return documentSyncRequestsCarriedTip(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, served);
   }
 
   /**
@@ -9917,29 +4436,7 @@ export class PeerborneDocument<
     frame: Uint8Array,
     signer: PublicKey,
   ): Promise<void> {
-    for (const cid of [...(this._heldFrames?.keys() ?? [])])
-      if (!this._isHead(cid)) this._heldFrames!.delete(cid);
-    const root = message.changeId;
-    if (
-      root === undefined ||
-      message.snapshot !== undefined ||
-      !this._isHead(root) ||
-      frame.byteLength > MAX_HELD_FRAME_BYTES
-    )
-      return;
-    const serialized = await this._serializeFrameSigner(signer);
-    if (serialized === undefined) return;
-    const frames = (this._heldFrames ??= new Map());
-    frames.delete(root);
-    frames.set(root, { frame: frame.slice(), signer: serialized });
-    let bytes = 0;
-    for (const entry of frames.values()) bytes += entry.frame.byteLength;
-    for (const [cid, entry] of frames) {
-      if (frames.size <= MAX_HELD_FRAMES && bytes <= MAX_HELD_FRAME_BYTES)
-        break;
-      frames.delete(cid);
-      bytes -= entry.frame.byteLength;
-    }
+    return documentSyncRequestsHoldFrame(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, frame, signer);
   }
 
   /**
@@ -9952,19 +4449,7 @@ export class PeerborneDocument<
     request: SyncRequest,
     keyId?: Uint8Array,
   ): Uint8Array | undefined {
-    const frames = this._heldFrames;
-    if (!frames?.size || !this._holdsChange(request.knownTips[0]!)) return;
-    let found: Uint8Array | undefined;
-    for (const [cid, { frame, signer }] of frames)
-      if (
-        signer === request.requester &&
-        this._isHead(cid) &&
-        !request.knownTips.includes(cid) &&
-        (keyId === undefined ||
-          equalBytes(frame.subarray(0, keyId.byteLength), keyId))
-      )
-        found = frame;
-    return found;
+    return documentSyncRequestsHeldFrameFor(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, keyId);
   }
 
   /**
@@ -9978,47 +4463,7 @@ export class PeerborneDocument<
     role: 'sole-writer' | 'writer' | 'reader' | undefined,
     isCurrent: () => boolean,
   ): Promise<void> {
-    if (role !== 'writer' && role !== 'sole-writer') return;
-    const [keyId] = await this._keychain.current();
-    if (keyId === undefined || !isCurrent()) return;
-    const frame = this._heldFrameFor(request, keyId);
-    const now = this._observeSyncRequestClock();
-    if (
-      frame === undefined ||
-      now === undefined ||
-      !this._syncRequestCanBeAdmitted(request, now) ||
-      !syncResponseAllowed(
-        now,
-        this._lastSyncResponseAt,
-        true,
-        false,
-        false,
-        false,
-      )
-    )
-      return;
-    this._syncRequestsSeen = rememberSyncRequest(
-      this._syncRequestsSeen,
-      JSON.stringify([request.requester, request.requestId]),
-      request.issuedAtMs,
-      128,
-    );
-    this._lastSyncResponseAt = now;
-    try {
-      const dispatch = this._observeSyncRequestClock();
-      if (
-        isCurrent() &&
-        dispatch !== undefined &&
-        isSyncRequestFresh(request, dispatch)
-      )
-        await this.swarm.heliaNode.libp2p.services.pubsub.publish(
-          this._topic,
-          frame,
-        );
-    } finally {
-      const settled = this._observeSyncRequestClock();
-      if (settled !== undefined) this._lastSyncResponseAt = settled;
-    }
+    return documentSyncRequestsServeHeldFrame(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, request, role, isCurrent);
   }
 
   /** Returns the GossipSub publication, or undefined when nothing was sent. */
@@ -10026,25 +4471,7 @@ export class PeerborneDocument<
     bytes: Uint8Array,
     isCurrent?: () => boolean,
   ): Promise<unknown> {
-    assertSharedProtocolRequestSize(
-      bytes.byteLength,
-      'Document sync message',
-    );
-    if (isCurrent && !isCurrent()) return undefined;
-    const [keyId, key] = await this._keychain.current();
-    if (!key) throw new Error('Document has no encryption key');
-    const { nonce, data } = await this._authProvider.encrypt(
-      bytes,
-      key,
-      this._payloadAAD(keyId, 'frame'),
-    );
-    if (!nonce) throw new Error('Encrypted sync requires a nonce');
-    const frame = concatBytes([keyId, nonce, data]);
-    if (isCurrent && !isCurrent()) return undefined;
-    return this.swarm.heliaNode.libp2p.services.pubsub.publish(
-      this._topic,
-      frame,
-    );
+    return documentSyncRequestsPublishSyncBytes(this as unknown as DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, bytes, isCurrent);
   }
   /**
    * Capture a bounded, self-signed local checkpoint, encrypted with AES-GCM
@@ -10888,20 +5315,7 @@ export class PeerborneDocument<
   public async sync(
     message: OrdinarySyncMessage<ChangesType>,
   ): Promise<boolean> {
-    let detached: CRDTSyncMessage<ChangesType>;
-    try {
-      detached = snapshotSyncMessageForContext<ChangesType>(
-        message,
-        'ordinary-sync-v1',
-      );
-    } catch {
-      return false;
-    }
-    return this._runStateMutation(async () => {
-      const applied = await this._syncUnlocked(detached, true, 'ordinary-sync-v1');
-      if (applied) this._confirmDeliveryByMessage(detached);
-      return applied;
-    });
+    return documentDagSyncSync(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -10917,39 +5331,7 @@ export class PeerborneDocument<
     frameBytes?: number,
     frame?: Uint8Array,
   ): Promise<boolean> {
-    let remoteFetches: RemoteBlockFetchScope | undefined;
-    let prefetchedBlocks: ReadonlyMap<string, Uint8Array> | undefined;
-    try {
-      if (this._unknownDeferredCids(message, false).length > 0) {
-        const cids = await this._runStateMutation(async () =>
-          isActive() && (await this._verifyOrdinarySyncSignature(message))
-            ? this._unknownDeferredCids(message, true)
-            : undefined,
-        );
-        if (cids === undefined) return false;
-        if (cids.length > 0) {
-          // The scope starts no fetch after the prefetch, so the frame then
-          // applies without the blocks it could not prefetch.
-          remoteFetches = this._blockFetches().begin();
-          prefetchedBlocks = await remoteFetches.prefetch(
-            cids,
-            (cid, signal, consumeBytes) =>
-              this._readBlock(CID.parse(cid), { signal, consumeBytes }),
-            LOAD_PREFETCH_MAX_CONCURRENCY,
-          );
-        }
-      }
-      return await this._queueGossipFrame({
-        message,
-        isActive,
-        frameBytes,
-        frame,
-        prefetchedBlocks,
-        remoteFetches,
-      });
-    } finally {
-      remoteFetches?.end();
-    }
+    return documentDagSyncSyncGossipMessage(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, isActive, frameBytes, frame);
   }
 
   /**
@@ -10960,60 +5342,14 @@ export class PeerborneDocument<
   private async _queueGossipFrame(
     queued: QueuedGossipFrame<ChangesType>,
   ): Promise<boolean> {
-    const before = this._mutationQueue.enqueued;
-    let failed = false;
-    const slot = this._runStateMutation(async () => {
-      if (queued.settled !== undefined) return;
-      if (queued.position !== undefined)
-        this._queuedGossipFrames.delete(queued.position);
-      try {
-        await this._applyGossipFrames(this._claimQueuedGossipFrames(queued));
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    });
-    if (
-      this._crdtProvider.remoteChangeBatch !== undefined &&
-      this._mutationQueue.enqueued === before + 1
-    ) {
-      queued.position = this._mutationQueue.enqueued;
-      this._queuedGossipFrames.set(queued.position, queued);
-    }
-    try {
-      await slot;
-    } catch (error) {
-      if (failed || queued.settled === undefined) {
-        if (queued.position !== undefined)
-          this._queuedGossipFrames.delete(queued.position);
-        throw error;
-      }
-    }
-    const settled = queued.settled!;
-    if ('error' in settled) throw settled.error;
-    return settled.applied;
+    return documentDagSyncQueueGossipFrame(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, queued);
   }
 
   /** `first` and the frames whose slots wait directly behind it. */
   private _claimQueuedGossipFrames(
     first: QueuedGossipFrame<ChangesType>,
   ): QueuedGossipFrame<ChangesType>[] {
-    const frames = [first];
-    if (first.position === undefined) return frames;
-    let bytes = first.frameBytes ?? first.frame?.byteLength ?? 0;
-    for (
-      let position = first.position + 1;
-      frames.length < MAX_BATCHED_GOSSIP_FRAMES;
-      position++
-    ) {
-      const queued = this._queuedGossipFrames.get(position);
-      if (queued === undefined) break;
-      bytes += queued.frameBytes ?? queued.frame?.byteLength ?? 0;
-      if (bytes > MAX_BATCHED_GOSSIP_FRAME_BYTES) break;
-      this._queuedGossipFrames.delete(position);
-      frames.push(queued);
-    }
-    return frames;
+    return documentDagSyncClaimQueuedGossipFrames(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, first);
   }
 
   /**
@@ -11024,82 +5360,23 @@ export class PeerborneDocument<
   private async _applyGossipFrames(
     frames: readonly QueuedGossipFrame<ChangesType>[],
   ): Promise<void> {
-    let applied = 0;
-    try {
-      if (frames.length > 1) {
-        const plan = await this._planRemoteBatch(frames).catch(() => []);
-        if (plan.length > 1) applied = await this._applyRemoteBatch(plan);
-      }
-      if (applied === 0) {
-        await this._settleGossipFrame(frames[0]!);
-        applied = 1;
-      }
-    } finally {
-      for (const queued of frames.slice(Math.max(applied, 1)))
-        if (queued.settled === undefined)
-          this._queuedGossipFrames.set(queued.position!, queued);
-    }
+    return documentDagSyncApplyGossipFrames(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, frames);
   }
 
   private _admitsQueuedGossipFrame(): boolean {
-    if (this._beekemForkGuard?.acceptsWork === false) return false;
-    try {
-      this._assertNoIncompleteBootstrapLoad();
-      return true;
-    } catch {
-      return false;
-    }
+    return documentDagSyncAdmitsQueuedGossipFrame(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private async _settleGossipFrame(
     queued: QueuedGossipFrame<ChangesType>,
   ): Promise<void> {
-    try {
-      queued.settled = { applied: await this._applyGossipFrame(queued) };
-    } catch (error) {
-      queued.settled = { error };
-    }
+    return documentDagSyncSettleGossipFrame(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, queued);
   }
 
   private async _applyGossipFrame(
     queued: QueuedGossipFrame<ChangesType>,
   ): Promise<boolean> {
-    const { message, isActive, frame } = queued;
-    if (!isActive()) return false;
-    const antiEntropy = this._antiEntropy;
-    const { changeId } = message;
-    const newlyHeld =
-      antiEntropy !== undefined &&
-      changeId !== undefined &&
-      !this._holdsChange(changeId);
-    const verified: { signer?: PublicKey } = {};
-    const applied = await this._syncUnlocked(
-      message,
-      true,
-      'ordinary-sync-v1',
-      undefined,
-      false,
-      {
-        assertStillActive: () => {
-          if (!isActive())
-            throw new Error('GossipSub receive subscription closed');
-        },
-        frameBytes: queued.frameBytes,
-        prefetchedBlocks: queued.prefetchedBlocks,
-        remoteFetches: queued.remoteFetches,
-      },
-      verified,
-    );
-    if (applied && newlyHeld && isActive() && this._holdsChange(changeId))
-      antiEntropy.acknowledge();
-    if (
-      applied &&
-      frame !== undefined &&
-      verified.signer !== undefined &&
-      isActive()
-    )
-      await this._holdFrame(message, frame, verified.signer);
-    return applied;
+    return documentDagSyncApplyGossipFrame(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, queued);
   }
 
   /**
@@ -11114,93 +5391,7 @@ export class PeerborneDocument<
   private async _planRemoteBatch(
     frames: readonly QueuedGossipFrame<ChangesType>[],
   ): Promise<PlannedGossipFrame<ChangesType>[]> {
-    const plan: PlannedGossipFrame<ChangesType>[] = [];
-    const known = new Set(this._hashes);
-    const bindings = new Map<string, CRDTSignedActorRegistration>();
-    const actorBinding = this._actorBinding();
-    for (const queued of frames) {
-      const { message } = queued;
-      const { changeId } = message;
-      if (
-        !queued.isActive() ||
-        changeId === undefined ||
-        message.changes === undefined ||
-        message.snapshot !== undefined ||
-        message.keychainChanges !== undefined ||
-        queued.prefetchedBlocks !== undefined ||
-        queued.remoteFetches !== undefined
-      )
-        break;
-      let entries: [string, CRDTChangeNodeKind, ChangesType | undefined][];
-      try {
-        const tree = this._collectACLFromTree(message.changes, changeId);
-        if (
-          tree.aclEntries.some(
-            ({ nodeId }) => nodeId === undefined || !this._hashes.has(nodeId),
-          )
-        )
-          break;
-        entries = mergeRemoteSyncTree(
-          changeId,
-          tree.changes,
-          this._lastSyncMessage?.changeId,
-          known,
-        );
-      } catch {
-        break;
-      }
-      if (
-        entries.some(
-          ([cid, kind, sent]) =>
-            kind !== crdtDocumentChangeNode ||
-            sent === undefined ||
-            this._isWaiting(cid) ||
-            this._refusedChanges?.has(cid) === true ||
-            this._missingChanges?.has(cid) === true,
-        )
-      )
-        break;
-      queued.verdict ??= { authored: new Map() };
-      const { verdict } = queued;
-      if (verdict.writers !== this._writerKeysVersion) {
-        verdict.signed = await this._verifyOrdinarySyncSignature(message);
-        verdict.writers = this._writerKeysVersion;
-      }
-      if (!verdict.signed) break;
-      const changes = new Map<string, ChangesType>();
-      for (const [cid, , sent] of entries) {
-        if (actorBinding === undefined) {
-          changes.set(cid, sent!);
-          continue;
-        }
-        let authored = verdict.authored.get(cid);
-        try {
-          if (authored === undefined) {
-            authored = await this._verifyAuthoredChange(sent!);
-            verdict.authored.set(cid, authored);
-          } else if (authored.binding !== undefined) {
-            this._actorBindings.check([authored.binding]);
-          }
-        } catch {
-          break;
-        }
-        if (authored.binding !== undefined) {
-          const [actor, registration] = authored.binding;
-          const bound = bindings.get(actor);
-          if (
-            bound !== undefined &&
-            !sameCRDTActorRegistration(bound, registration)
-          )
-            break;
-          bindings.set(actor, registration);
-        }
-        changes.set(cid, authored.changes);
-      }
-      if (changes.size !== entries.length) break;
-      for (const cid of changes.keys()) known.add(cid);
-      plan.push({ queued, changes });
-    }
-    return plan;
+    return documentDagSyncPlanRemoteBatch(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, frames);
   }
 
   /**
@@ -11212,80 +5403,13 @@ export class PeerborneDocument<
   private async _applyRemoteBatch(
     plan: readonly PlannedGossipFrame<ChangesType>[],
   ): Promise<number> {
-    const base = this._document;
-    let prepared: readonly [DocType, number] | undefined;
-    try {
-      prepared = this._crdtProvider.remoteChangeBatch!(
-        base,
-        plan.map(({ changes }) => [...changes.values()]),
-      );
-    } catch {
-      return 0;
-    }
-    if (prepared === undefined) return 0;
-    const [document, count] = prepared;
-    const batch: RemoteChangeBatch<DocType, ChangesType> = {
-      base,
-      document,
-      frames: plan.slice(0, count).map(({ changes }) => changes),
-      applied: [],
-      trailing: [],
-      current: 0,
-      active: true,
-    };
-    this._document = document;
-    this._remoteBatch = batch;
-    const deferred: string[][] = [];
-    this._deferredRemoteUpdates = deferred;
-    let index = 0;
-    try {
-      for (; index < count; index++) {
-        if (!batch.active || (index > 0 && !this._admitsQueuedGossipFrame()))
-          break;
-        batch.current = index;
-        batch.applied[index] = new Map();
-        batch.trailing = [];
-        this._remoteBatchFrame = batch;
-        try {
-          await this._settleGossipFrame(plan[index]!.queued);
-        } finally {
-          this._remoteBatchFrame = undefined;
-        }
-        const planned = [...batch.frames[index]!.keys()];
-        if (
-          batch.active &&
-          planned.some((cid) => !batch.applied[index]!.has(cid))
-        )
-          this._endRemoteBatch(batch);
-      }
-    } finally {
-      try {
-        this._endRemoteBatch(batch);
-      } finally {
-        this._deferredRemoteUpdates = undefined;
-        for (const hashes of deferred)
-          await this._fireRemoteUpdateHandlers(hashes);
-      }
-    }
-    return index;
+    return documentDagSyncApplyRemoteBatch(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, plan);
   }
 
   private async _verifyOrdinarySyncSignature(
     message: CRDTSyncMessage<ChangesType>,
   ): Promise<boolean> {
-    if (!this._isSigningEnabled()) return true;
-    const signature = message.signature;
-    if (!signature) return false;
-    const unsigned = this._serializeUnsignedForVerification(
-      message,
-      'ordinary-sync-v1',
-      MAX_SHARED_PROTOCOL_REQUEST_BYTES,
-    );
-    return (
-      unsigned !== undefined &&
-      (await this._verifyWriterSignature(unsigned.raw, signature)) === true &&
-      unsigned.unchanged()
-    );
+    return documentDagSyncVerifyOrdinarySyncSignature(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -11298,24 +5422,7 @@ export class PeerborneDocument<
     message: CRDTSyncMessage<ChangesType>,
     validate: boolean,
   ): string[] {
-    const { changeId, changes } = message;
-    if (changeId === undefined || changes === undefined) return [];
-    const boundary = validate
-      ? message.snapshot?.lastChangeNodeCID
-      : undefined;
-    const known = boundary ? new Set(this._hashes).add(boundary) : this._hashes;
-    try {
-      return mergeRemoteSyncTree(
-        changeId,
-        validate ? this._collectACLFromTree(changes, changeId).changes : changes,
-        this._lastSyncMessage?.changeId,
-        known,
-      )
-        .filter(([, , change]) => change === undefined)
-        .map(([cid]) => cid);
-    } catch {
-      return [];
-    }
+    return documentDagSyncUnknownDeferredCids(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, validate);
   }
 
   /**
@@ -11325,13 +5432,7 @@ export class PeerborneDocument<
   private _ordersAfterLatestSnapshot(
     incoming: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
   ): boolean {
-    return (
-      !this._latestSnapshot ||
-      incoming.compactedCount > this._latestSnapshot.compactedCount ||
-      (incoming.compactedCount === this._latestSnapshot.compactedCount &&
-        String(incoming.lastChangeNodeCID ?? '') >
-          String(this._latestSnapshot.lastChangeNodeCID ?? ''))
-    );
+    return documentDagSyncOrdersAfterLatestSnapshot(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, incoming);
   }
 
   private async _syncValidatedProtocolMessage(
@@ -11342,16 +5443,7 @@ export class PeerborneDocument<
     >,
     expectedWriterKeysVersion?: number,
   ): Promise<boolean> {
-    return this._runStateMutation(async () => {
-      if (
-        expectedWriterKeysVersion !== undefined &&
-        (this._writerKeysVersion !== expectedWriterKeysVersion ||
-          this._writerMutationsInFlight !== 0)
-      ) {
-        throw new _LoadWriterVersionConflictError();
-      }
-      return await this._syncUnlocked(message, false, context);
-    });
+    return documentDagSyncSyncValidatedProtocolMessage(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, context, expectedWriterKeysVersion);
   }
 
   /**
@@ -11364,62 +5456,13 @@ export class PeerborneDocument<
     beekem: BeeKEM,
     changeFetchOptions: DocumentChangeFetchOptions<DocumentKey> = {},
   ): Promise<boolean> {
-    if (
-      !this.swarm.isPendingInvitationDocument(this.documentPath, this) ||
-      this._hashes.size > 0 ||
-      this._subscribed
-    ) {
-      return false;
-    }
-    const previousKeychain = this._keychain;
-    this._keychain = invitationKeychain;
-    try {
-      const snapshotBoundaryBeforeSync =
-        this._latestSnapshot?.lastChangeNodeCID;
-      const synced = await syncInvitationMessageCompletely(
-        message,
-        { has: (cid) => this._isDelivered(cid) },
-        () =>
-          awaitLoadWork(
-            this._syncUnlocked(
-              message,
-              false,
-              'invitation-bootstrap-v1',
-              undefined,
-              true,
-              changeFetchOptions,
-            ),
-            changeFetchOptions.signal,
-          ),
-        'bootstrap',
-        {
-          provenSnapshotBoundariesBeforeSync:
-            snapshotBoundaryBeforeSync === undefined
-              ? undefined
-              : new Set([snapshotBoundaryBeforeSync]),
-          isSnapshotApplied: () => this._holdsSnapshotFrom(message),
-        },
-      );
-      if (!synced) {
-        this._keychain = previousKeychain;
-        return false;
-      }
-      this._beekem = beekem;
-      this._beekemInitialized = true;
-      return true;
-    } catch (error) {
-      this._keychain = previousKeychain;
-      throw error;
-    }
+    return documentDagSyncSyncInvitationBootstrapWithKeychain(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, invitationKeychain, beekem, changeFetchOptions);
   }
 
   private _holdsSnapshotFrom(
     message: CRDTSyncMessage<ChangesType>,
   ): boolean {
-    return (
-      message.snapshot !== undefined &&
-      this._appliedSnapshotSource === message.snapshot
-    );
+    return documentDagSyncHoldsSnapshotFrom(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -11432,49 +5475,7 @@ export class PeerborneDocument<
     context: SyncMessageContext,
     maxBytes: number,
   ): { raw: Uint8Array; unchanged: () => boolean } | undefined {
-    let unsigned: CRDTSyncMessage<ChangesType>;
-    let expected: CRDTSyncMessage<ChangesType>;
-    try {
-      const { signature: _signature, ...detached } =
-        snapshotSyncMessageForContext<ChangesType>(message, context);
-      unsigned = detached;
-      expected = snapshotSyncMessageForContext<ChangesType>(
-        unsigned,
-        context,
-        { retainCryptoKeys: true },
-      );
-    } catch {
-      return undefined;
-    }
-    const serialize = (): Uint8Array =>
-      copyUnsharedUint8Array(
-        this._syncMessageSerializer.serializeSyncMessage(unsigned),
-        1,
-        maxBytes,
-        'Unsigned sync message',
-      );
-    let raw: Uint8Array;
-    try {
-      raw = serialize();
-    } catch {
-      return undefined;
-    }
-    if (!syncMessageMatchesSnapshot(expected, unsigned, context)) {
-      return undefined;
-    }
-    return {
-      raw,
-      unchanged: () => {
-        try {
-          return (
-            equalBytes(raw, serialize()) &&
-            syncMessageMatchesSnapshot(expected, unsigned, context)
-          );
-        } catch {
-          return false;
-        }
-      },
-    };
+    return documentDagSyncSerializeUnsignedForVerification(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, context, maxBytes);
   }
 
   /** Apply a sync message after any required membership-queue admission. */
@@ -11482,25 +5483,7 @@ export class PeerborneDocument<
     message: CRDTSyncMessage<ChangesType>,
     hashesBefore: ReadonlySet<string>,
   ): number {
-    if (message.changes === undefined) return 0;
-    const boundary = message.snapshot?.lastChangeNodeCID;
-    const counted = new Set<string>();
-    for (const { nodeId, kind } of collectBoundedChangeTree(
-      message.changeId,
-      message.changes,
-      { stopBelowNodeIds: new Set(boundary === undefined ? [] : [boundary]) },
-    )) {
-      if (
-        nodeId !== undefined &&
-        nodeId !== boundary &&
-        kind === crdtDocumentChangeNode &&
-        this._hashes.has(nodeId) &&
-        !hashesBefore.has(nodeId)
-      ) {
-        counted.add(nodeId);
-      }
-    }
-    return counted.size;
+    return documentDagSyncCountChangesAppliedAboveSnapshot(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, hashesBefore);
   }
 
   private async _syncUnlocked(
@@ -11512,459 +5495,7 @@ export class PeerborneDocument<
     changeFetchOptions: DocumentChangeFetchOptions<DocumentKey> = {},
     verified: { signer?: PublicKey } = {},
   ): Promise<boolean> {
-    const assertStillActive = (): void => {
-      throwIfLoadAborted(changeFetchOptions.signal);
-      changeFetchOptions.assertStillActive?.();
-    };
-    assertStillActive();
-    if (continuePendingBootstrapApplication) {
-      if (this._bootstrapLoadApplicationState !== 'pending') {
-        throw new Error(
-          `Bootstrap sync for ${this.documentPath} requires pending state`,
-        );
-      }
-    } else {
-      this._assertNoIncompleteBootstrapLoad();
-    }
-    let sourceSnapshot: object | undefined;
-    if (context !== 'ordinary-sync-v1') {
-      try {
-        const descriptor = Object.getOwnPropertyDescriptor(message, 'snapshot');
-        if (
-          descriptor !== undefined &&
-          'value' in descriptor &&
-          typeof descriptor.value === 'object' &&
-          descriptor.value !== null
-        ) {
-          sourceSnapshot = descriptor.value as object;
-        }
-        message = snapshotSyncMessageForContext<ChangesType>(
-          message,
-          context,
-        );
-      } catch {
-        return false;
-      }
-    }
-    if (message.documentId !== this.documentPath) {
-      return false;
-    }
-    const signature = message.signature;
-    const signingEnabled = this._isSigningEnabled();
-    if (signingEnabled && !signature) {
-      return false;
-    }
-
-    // Only serialize for signature verification -- skip when signing is disabled
-    // to avoid expensive serialization of large messages.
-    if (signingEnabled && verifySignature) {
-      const unsigned = this._serializeUnsignedForVerification(
-        message,
-        context,
-        MAX_SHARED_PROTOCOL_REQUEST_BYTES,
-      );
-      if (unsigned === undefined) {
-        return false;
-      }
-      if (
-        (await awaitLoadWork(
-          this._verifyWriterSignature(unsigned.raw, signature!, verified),
-          changeFetchOptions.signal,
-        )) !== true
-      ) {
-        console.warn(
-          `Received a sync message with an invalid signature for ${message.documentId}`,
-        );
-        return false;
-      }
-      if (!unsigned.unchanged()) {
-        return false;
-      }
-    }
-    assertStillActive();
-
-    // Validate and collect the complete ACL pre-pass before any keychain, ACL,
-    // snapshot, or document mutation. This makes malformed/over-budget change
-    // trees all-or-nothing at the sync boundary.
-    let changeTreePreflight:
-      | ReturnType<typeof this._collectACLFromTree>
-      | undefined;
-    const incomingChanges = message.changes;
-    const incomingChangeId = message.changeId;
-    if (incomingChanges !== undefined) {
-      if (incomingChangeId === undefined) {
-        throw new TypeError('Change tree is missing its root CID');
-      }
-      changeTreePreflight = this._collectACLFromTree(
-        incomingChanges,
-        incomingChangeId,
-      );
-    }
-    assertStillActive();
-    // Serialize the frame signer once, before any ACL merge, so holding an
-    // ACL change never waits for it.
-    const signer =
-      verified.signer === undefined || changeTreePreflight?.hasACLNodes !== true
-        ? undefined
-        : await awaitLoadWork(
-            this._serializeFrameSigner(verified.signer),
-            changeFetchOptions.signal,
-          );
-    assertStillActive();
-
-    // Any writer can sign a response, and an honest one is encrypted under a
-    // key the receiver holds, so it may only re-deliver known keys. New keys
-    // come from BeeKEM rotations, the invitation, or a checkpoint. A no-op is
-    // still committed below so providers retain causal metadata.
-    const keychainChanges = message.keychainChanges;
-    const preparedKeychainMerge =
-      keychainChanges === undefined
-        ? undefined
-        : this._keychain.prepareMerge(keychainChanges);
-    if (preparedKeychainMerge !== undefined) {
-      const [liveCommitment, preparedCommitment] = await awaitLoadWork(
-        Promise.all([
-          this._keychain.stateCommitment(),
-          preparedKeychainMerge.stateCommitment(),
-        ]),
-        changeFetchOptions.signal,
-      );
-      if (!equalBytes(liveCommitment, preparedCommitment)) {
-        console.warn(
-          `Rejected keychain changes that would add keys to ${this.documentPath}`,
-        );
-        return false;
-      }
-    }
-    assertStillActive();
-
-    let stateApplicationStarted = false;
-    const beginStateApplication = (): void => {
-      assertStillActive();
-      if (stateApplicationStarted) return;
-      stateApplicationStarted = true;
-      onStateApplicationStart?.();
-    };
-
-    // Pre-pass: apply only ACL nodes from the change tree to populate
-    // _writers/_readers. This is needed before snapshot verification since
-    // _verifySnapshotSignature() requires writer keys. ACL merges are
-    // idempotent, so re-applying them in _syncDocumentChanges() is safe.
-    // It runs before the keychain commit so a rejected ACL merge leaves the
-    // keychain unchanged.
-    if (changeTreePreflight && changeTreePreflight.aclEntries.length > 0) {
-      await this._admitACLEntries(
-        incomingChangeId,
-        changeTreePreflight.aclEntries,
-        changeFetchOptions.signal,
-      );
-      assertStillActive();
-      beginStateApplication();
-      await this._applyCollectedACL(
-        changeTreePreflight.aclEntries,
-        assertStillActive,
-        changeFetchOptions.signal,
-        signer,
-      );
-      assertStillActive();
-    }
-
-    if (preparedKeychainMerge !== undefined) {
-      assertStillActive();
-      try {
-        preparedKeychainMerge.commit();
-      } catch (error) {
-        // A provider-reported no-op can still partially mutate before throwing.
-        if (onStateApplicationStart !== undefined) {
-          this._markBootstrapStateApplicationPending();
-        }
-        console.error(
-          `Failed to merge keychain changes in ${this.documentPath}`,
-        );
-        throw error;
-      }
-    }
-
-    let appliedSnapshot = false;
-    let receivedSnapshotHint: string | undefined;
-    const applyIncomingSnapshot = async (
-      incoming: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>,
-    ): Promise<void> => {
-      let incomingId: string;
-      try {
-        if (!isSnapshotBoundary(incoming.lastChangeNodeCID))
-          throw new TypeError('Invalid snapshot boundary');
-        incomingId = await this._snapshotId(incoming);
-      } catch {
-        console.warn(
-          `Rejected snapshot for ${this.documentPath}: malformed snapshot fields`,
-        );
-        return;
-      }
-      if (context === 'ordinary-sync-v1' && signingEnabled) {
-        try {
-          const stateBytes = this._changesSerializer.serializeChanges(incoming.state);
-          const payload = this._buildSnapshotSignPayload(stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount, incoming.includes);
-          if (await this._verifySnapshotSignature(payload, incoming.signature)) {
-            receivedSnapshotHint = await syncSnapshotHint(incoming.signature);
-          }
-        } catch {}
-      }
-      const held = await this._snapshotsHeld();
-      if (held.includes(incomingId)) {
-        this._appliedSnapshotSource = sourceSnapshot;
-        return;
-      }
-      // The latest snapshot may be the only cover of history this replica
-      // pruned, so only a snapshot that includes it replaces it. Any other
-      // state is applied as well, and a writer then snapshots the merged state.
-      const supersedes =
-        this._latestSnapshot === undefined ||
-        incoming.includes?.includes(held[0]!) === true;
-      // Verify the snapshot signature against the deterministic payload
-      // by trying all authorized writers.
-      // When signing is disabled, skip serialization and signature
-      // verification -- accept the snapshot unconditionally.
-      // WARNING: This means any peer can inject arbitrary snapshot state when
-      // signing is disabled. Only disable signing in trusted or development
-      // environments where all peers are known and authenticated by other means.
-      let snapshotSignatureValid = !signingEnabled || receivedSnapshotHint !== undefined;
-      if (signingEnabled && context !== 'ordinary-sync-v1') {
-        try {
-          const stateBytes = this._changesSerializer.serializeChanges(incoming.state);
-          const signPayload = this._buildSnapshotSignPayload(
-            stateBytes, incoming.lastChangeNodeCID, incoming.timestamp, incoming.compactedCount, incoming.includes,
-          );
-          snapshotSignatureValid = await awaitLoadWork(
-            this._verifySnapshotSignature(signPayload, incoming.signature),
-            changeFetchOptions.signal,
-          );
-        } catch {
-          console.warn(
-            `Rejected snapshot for ${this.documentPath}: malformed snapshot fields`,
-          );
-        }
-      }
-      let snapshotActors:
-        | Awaited<ReturnType<typeof this._verifySnapshotActors>>
-        | undefined;
-      if (!snapshotSignatureValid) {
-        console.warn(
-          `Rejected snapshot for ${this.documentPath}: no authorized writer produced a valid signature`,
-        );
-      } else if (this._actorBinding() !== undefined) {
-        try {
-          snapshotActors = await awaitLoadWork(
-            this._verifySnapshotActors(incoming.state),
-            changeFetchOptions.signal,
-          );
-        } catch (error) {
-          throwIfLoadAborted(changeFetchOptions.signal);
-          snapshotSignatureValid = false;
-          console.warn(
-            `Rejected snapshot for ${this.documentPath}: its actor manifest does not bind its state`,
-          );
-        }
-        assertStillActive();
-      }
-      const merge =
-        snapshotSignatureValid &&
-        !supersedes &&
-        !this._snapshotUnsupported &&
-        this._crdtProvider.getSnapshot !== undefined &&
-        (await retryLoadACLConflict(
-          () => this._writers.check(this._userPublicKey),
-          changeFetchOptions.signal,
-        )) === true;
-      assertStillActive();
-      if (snapshotSignatureValid) {
-        // Apply the snapshot state. Use applySnapshot when available (e.g.
-        // Automerge save format differs from incremental changes), otherwise
-        // fall back to remoteChange (works for Yjs where snapshots are valid updates).
-        beginStateApplication();
-        const state = snapshotActors?.state ?? incoming.state;
-        this._document = this._crdtProvider.applySnapshot
-          ? this._crdtProvider.applySnapshot(this._document, state)
-          : this._crdtProvider.remoteChange(this._document, state);
-        if (snapshotActors !== undefined)
-          this._actorBindings.record(
-            snapshotActors.bindings,
-            await this._currentWriterAuthorities(),
-          );
-        const replace =
-          supersedes || (!merge && this._ordersAfterLatestSnapshot(incoming));
-        const included = replace
-          ? [...(incoming.includes ?? []), ...held]
-          : [incomingId, ...(incoming.includes ?? []), ...held.slice(1)];
-        this._includedSnapshots = [...new Set(included)].slice(
-          0,
-          MAX_SNAPSHOT_INCLUDES,
-        );
-        if (replace) this._latestSnapshot = incoming;
-        if (merge) this._snapshotMergePending = true;
-        this._appliedSnapshotSource = sourceSnapshot;
-        appliedSnapshot = true;
-        // Ensure our local document change count is at least as high as
-        // the snapshot's compactedCount. This prevents re-triggering
-        // compaction below the threshold after applying a remote snapshot.
-        this._documentChangeCount = Math.max(
-          this._documentChangeCount,
-          incoming.compactedCount,
-        );
-        this._changesSinceSnapshot = 0;
-        // Mark the snapshot boundary CID as seen so _mergeSyncTree skips
-        // it and all ancestor nodes. This prevents re-applying pre-snapshot
-        // changes (which the snapshot already covers) and avoids inflating
-        // _documentChangeCount / _changesSinceSnapshot.
-        const previouslyCovered =
-          replace && !supersedes ? undefined : this._snapshotCovered;
-        this._snapshotCovered = previouslyCovered;
-        if (incoming.lastChangeNodeCID) {
-          this._hashes.add(incoming.lastChangeNodeCID);
-          const boundaryWaiting = this._waiting?.entries.get(
-            incoming.lastChangeNodeCID,
-          );
-          if (
-            boundaryWaiting?.kind === crdtDocumentChangeNode &&
-            boundaryWaiting.unmerged === undefined &&
-            this._refusedChanges?.has(incoming.lastChangeNodeCID) !== true
-          )
-            this._waiting!.entries.delete(incoming.lastChangeNodeCID);
-          const covered = collectCoveredBySnapshot(
-            message.changeId,
-            changeTreePreflight?.changes,
-            incoming.lastChangeNodeCID,
-          );
-          this._snapshotCovered =
-            previouslyCovered === undefined
-              ? covered
-              : new Set([
-                  ...[...previouslyCovered].filter((cid) =>
-                    this._hashes.has(cid),
-                  ),
-                  ...covered,
-                ]);
-          this._stopWaitingFor(covered);
-        }
-        console.log(
-          `Applied remote snapshot for ${this.documentPath}: ${incoming.compactedCount} nodes compacted`,
-        );
-      }
-    };
-    // Apply snapshot if present and more recent than ours.
-    // Happens before full change sync so document changes that are already
-    // covered by the snapshot don't need to be applied first (CRDTs handle
-    // duplicate application correctly, but this avoids unnecessary work).
-    // A first load whose ACL arrives only in CID-addressed blocks verifies the
-    // snapshot after those blocks establish the writer set.
-    const snapshotAfterChanges =
-      changeFetchOptions.applySnapshotAfterChanges === true;
-    if (message.snapshot && !snapshotAfterChanges) {
-      await applyIncomingSnapshot(message.snapshot);
-    }
-    const hashesBeforeChanges = snapshotAfterChanges
-      ? new Set(this._hashes)
-      : undefined;
-    const documentChangeCountBeforeChanges = this._documentChangeCount;
-
-    // Full change sync: process all nodes (document + ACL) from the DAG.
-    // ACL nodes applied in the pre-pass above will be re-merged idempotently.
-    if (changeTreePreflight) {
-      beginStateApplication();
-      // An ordinary sync bounds the block fetches it starts. Loads and
-      // invitations need every block and bound them with their own deadlines.
-      const remoteFetches =
-        context === 'ordinary-sync-v1' &&
-        changeFetchOptions.remoteFetches === undefined
-          ? this._blockFetches().begin()
-          : undefined;
-      try {
-        await this._syncDocumentChanges(
-          message.changeId,
-          changeTreePreflight.changes,
-          {
-            ...changeFetchOptions,
-            signer,
-            ...(remoteFetches === undefined ? {} : { remoteFetches }),
-          },
-        );
-      } finally {
-        remoteFetches?.end();
-      }
-      assertStillActive();
-    }
-    this._antiEntropy?.remoteStateApplied();
-
-    if (message.snapshot && snapshotAfterChanges) {
-      await applyIncomingSnapshot(message.snapshot);
-      assertStillActive();
-    }
-    // Waiting changes, whichever message delivered them, can depend on the
-    // snapshot's history.
-    const integratedBySnapshot: string[] = [];
-    if (appliedSnapshot) {
-      integratedBySnapshot.push(...this._recordIntegratedWaitingChanges());
-      if (changeTreePreflight) {
-        integratedBySnapshot.push(
-          ...this._settleDeliveredTree(
-            message.changeId,
-            changeTreePreflight.changes,
-            new Map(),
-          ),
-        );
-        if (integratedBySnapshot.length > 0) {
-          const recorded = new Set(integratedBySnapshot);
-          collectReferencedAncestors(
-            message.changeId,
-            changeTreePreflight.changes,
-            this._referencedAncestors,
-            (parentId) => parentId !== undefined && recorded.has(parentId),
-          );
-          this._refreshServedTree(
-            message.changeId,
-            changeTreePreflight.changes,
-          );
-        }
-      }
-    }
-    if (message.snapshot && snapshotAfterChanges && appliedSnapshot) {
-      // Count only changes the snapshot does not cover, as if it had been
-      // applied before the change sync.
-      const newerChanges = this._countChangesAppliedAboveSnapshot(
-        message,
-        hashesBeforeChanges!,
-      );
-      this._documentChangeCount =
-        Math.max(
-          documentChangeCountBeforeChanges,
-          message.snapshot.compactedCount,
-        ) + newerChanges;
-      this._changesSinceSnapshot = newerChanges;
-    }
-
-    assertStillActive();
-    if (appliedSnapshot) {
-      await this._fireOrDeferRemoteUpdateHandlers([
-        ...integratedBySnapshot,
-        ...(message.snapshot!.lastChangeNodeCID
-          ? [message.snapshot!.lastChangeNodeCID]
-          : []),
-      ]);
-    }
-    if (receivedSnapshotHint) {
-      assertStillActive();
-      this._knownSyncSnapshots.add(receivedSnapshotHint);
-      if (this._knownSyncSnapshots.size > 32) this._knownSyncSnapshots.delete(this._knownSyncSnapshots.values().next().value!);
-    }
-    if (this._snapshotMergePending) {
-      assertStillActive();
-      if (this._isStateApplicationBlocked()) {
-        this._bootstrapCompactionDeferred = true;
-      } else {
-        await this._maybeCompact(changeFetchOptions.signal);
-      }
-    }
-    return true;
+    return documentDagSyncSyncUnlocked(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, verifySignature, context, onStateApplicationStart, continuePendingBootstrapApplication, changeFetchOptions, verified);
   }
 
   /**
@@ -12101,12 +5632,7 @@ export class PeerborneDocument<
    * and applied atomically when `endChange()` is called.
    */
   public startChange() {
-    this._assertNoIncompleteBootstrapLoad();
-    if (this._inTransaction) {
-      throw new Error('Transaction already in progress');
-    }
-    this._inTransaction = true;
-    this._pendingChangeFns = [];
+    return documentLocalChangesStartChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -12114,14 +5640,7 @@ export class PeerborneDocument<
    * Must be called between `startChange()` and `endChange()`.
    */
   public addChange(changeFn: ChangeFnType) {
-    this._assertNoIncompleteBootstrapLoad();
-    if (!this._inTransaction) {
-      throw new Error('No transaction in progress. Call startChange() first.');
-    }
-    if (this._committing) {
-      throw new Error('Cannot add changes while endChange() is committing.');
-    }
-    this._pendingChangeFns.push(changeFn);
+    return documentLocalChangesAddChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeFn);
   }
 
   /**
@@ -12145,65 +5664,11 @@ export class PeerborneDocument<
    * @throws {Error} If any step in the commit pipeline fails.
    */
   public async endChange(message?: string) {
-    if (this._coordinated) {
-      if (!this._inTransaction || this._committing)
-        throw new Error('No available document transaction');
-      const pending = [...this._pendingChangeFns];
-      this._inTransaction = false;
-      this._pendingChangeFns = [];
-      this._committing = true;
-      try {
-        if (pending.length)
-          await this._changeCoordinated(
-            ((doc: unknown) => {
-              for (const change of pending)
-                (change as (doc: unknown) => void)(doc);
-            }) as ChangeFnType,
-            message,
-          );
-      } finally {
-        this._committing = false;
-      }
-      return;
-    }
-    return this._runStateMutation(() => this._endChangeUnlocked(message));
+    return documentLocalChangesEndChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   private async _endChangeUnlocked(message?: string) {
-    if (!this._inTransaction) {
-      throw new Error('No transaction in progress. Call startChange() first.');
-    }
-    if (this._committing) {
-      throw new Error('endChange() is already in progress. Await the previous call.');
-    }
-
-    // Snapshot pending fns so late addChange() calls during await don't
-    // unpredictably modify the batch being committed.
-    const pendingFns = [...this._pendingChangeFns];
-    if (pendingFns.length === 0) {
-      this._inTransaction = false;
-      this._pendingChangeFns = [];
-      return;
-    }
-
-    this._committing = true;
-    try {
-      await this._ensureCurrentUserCanWrite();
-
-      // Compose all queued change functions into a single localChange call
-      // to produce one atomic delta. This ensures providers like Automerge
-      // (which return incremental deltas) don't drop earlier changes.
-      const composedFn = ((doc: any) => {
-        for (const fn of pendingFns) {
-          (fn as any)(doc);
-        }
-      }) as ChangeFnType;
-      await this._commitLocalChange(composedFn, message);
-    } finally {
-      this._inTransaction = false;
-      this._pendingChangeFns = [];
-      this._committing = false;
-    }
+    return documentLocalChangesEndChangeUnlocked(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message);
   }
 
   /**
@@ -12249,22 +5714,11 @@ export class PeerborneDocument<
    * @param message An optional change message/description to include.
    */
   public async change(changeFn: ChangeFnType, message?: string) {
-    if (this._coordinated) {
-      if (this._inTransaction)
-        throw new Error('Cannot change during an active transaction');
-      return this._changeCoordinated(changeFn, message);
-    }
-    return this._runStateMutation(() =>
-      this._changeUnlocked(changeFn, message),
-    );
+    return documentLocalChangesChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeFn, message);
   }
 
   private async _changeUnlocked(changeFn: ChangeFnType, message?: string) {
-    if (this._inTransaction) {
-      throw new Error('Cannot call change() during an active transaction. Use addChange() instead.');
-    }
-    await this._ensureCurrentUserCanWrite();
-    await this._commitLocalChange(changeFn, message);
+    return documentLocalChangesChangeUnlocked(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeFn, message);
   }
 
   /**
@@ -12274,39 +5728,7 @@ export class PeerborneDocument<
    * earlier size are the attempt's own.
    */
   private async _commitLocalChange(changeFn: ChangeFnType, message?: string) {
-    await this._prepareLocalActor();
-    const originalDocument = this._document;
-    const hashSizeBefore = this._hashes.size;
-    const referencedAncestorsSizeBefore = this._referencedAncestors.size;
-    const lastSyncSnapshot = this._lastSyncMessage;
-    const changeCountSnapshot = this._documentChangeCount;
-    const compactionCountSnapshot = this._changesSinceSnapshot;
-    const recentTipsSnapshot = [...this._recentTips];
-
-    const { changes, failure } = this._applyLocalChange(changeFn, message);
-    try {
-      await this._makeChange(await this._authorLocalChange(changes));
-    } catch (error) {
-      const commitError =
-        error instanceof GossipFrameLimitError
-          ? this._retireAfterOversizedLocalChange(error)
-          : error;
-      const thrown = failure
-        ? partialChangeCommitFailure(failure.error, commitError)
-        : commitError;
-      if (this._lastSyncMessage !== lastSyncSnapshot) throw thrown;
-      deleteEntriesAfter(this._hashes, hashSizeBefore);
-      deleteEntriesAfter(
-        this._referencedAncestors,
-        referencedAncestorsSizeBefore,
-      );
-      this._lastSyncMessage = lastSyncSnapshot;
-      this._documentChangeCount = changeCountSnapshot;
-      this._changesSinceSnapshot = compactionCountSnapshot;
-      this._recentTips = recentTipsSnapshot;
-      throw this._restoreDocumentBeforeChange(originalDocument, thrown);
-    }
-    if (failure) throw failure.error;
+    return documentLocalChangesCommitLocalChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeFn, message);
   }
 
   /**
@@ -12317,20 +5739,7 @@ export class PeerborneDocument<
     original: DocType,
     thrown: unknown,
   ): unknown {
-    // A retired instance is closed and keeps its document.
-    if (this._oversizedEditClose) return thrown;
-    const copies = this._crdtProvider.cloneDocument !== undefined;
-    // A provider that copies returns its input only for an empty change. One
-    // that does not copy returned the document it edited in place.
-    if (this._document === original)
-      return copies ? thrown : this._retireAfterUnrecoverableRollback(thrown);
-    const restored = this._crdtProvider.cloneDocument
-      ? this._crdtProvider.cloneDocument(original)
-      : original;
-    if (restored === undefined)
-      return this._retireAfterUnrecoverableRollback(thrown);
-    this._document = restored;
-    return thrown;
+    return documentLocalChangesRestoreDocumentBeforeChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, original, thrown);
   }
 
   /**
@@ -12341,16 +5750,7 @@ export class PeerborneDocument<
    * reopened from accepted state.
    */
   private _retireAfterUnrecoverableRollback(cause: unknown): Error {
-    this._retirementReason =
-      `Document ${this.documentPath} was retired because a failed change ` +
-      'could not be rolled back; open a fresh instance from accepted state ' +
-      'before continuing';
-    this._bootstrapLoadApplicationRevision++;
-    this._oversizedEditClose ??= Promise.resolve().then(() =>
-      this._closeDocument(),
-    );
-    void this._oversizedEditClose.catch(() => {});
-    return new Error(this._retirementReason, { cause });
+    return documentLocalChangesRetireAfterUnrecoverableRollback(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cause);
   }
 
   /**
@@ -12363,12 +5763,7 @@ export class PeerborneDocument<
   private _retireAfterOversizedLocalChange(
     error: GossipFrameLimitError,
   ): GossipFrameLimitError {
-    this._bootstrapLoadApplicationRevision++;
-    this._oversizedEditClose ??= Promise.resolve().then(() =>
-      this._closeDocument(),
-    );
-    void this._oversizedEditClose.catch(() => {});
-    return new GossipFrameLimitError(error.byteLength, error.limit, true);
+    return documentLocalChangesRetireAfterOversizedLocalChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, error);
   }
 
   private _actorBinding(): CRDTActorBinding<DocType, ChangesType> | undefined {
@@ -12844,30 +6239,7 @@ export class PeerborneDocument<
     changeFn: ChangeFnType,
     message?: string,
   ): { changes: ChangesType; failure?: { error: unknown } } {
-    const binding = this._actorBinding();
-    if (
-      binding !== undefined &&
-      this._localActor !== undefined &&
-      binding.localActor(this._document) !== this._localActor.actor
-    )
-      this._document = binding.setLocalActor(
-        this._document,
-        this._localActor.actor,
-      );
-    try {
-      const [document, changes] = this._crdtProvider.localChange(
-        this._document,
-        message || '',
-        changeFn,
-      );
-      this._document = document;
-      return { changes };
-    } catch (error) {
-      if (!(error instanceof PartialLocalChangeError)) throw error;
-      const partial = error as PartialLocalChangeError<DocType, ChangesType>;
-      this._document = partial.document;
-      return { changes: partial.changes, failure: { error: partial.cause } };
-    }
+    return documentLocalChangesApplyLocalChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, changeFn, message);
   }
 
   /**
@@ -12876,8 +6248,7 @@ export class PeerborneDocument<
    * not the depth of the longest path in the DAG.
    */
   public historySize(): number {
-    this._assertNoIncompleteBootstrapLoad();
-    return this._hashes.size;
+    return documentLocalChangesHistorySize(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
@@ -12916,18 +6287,7 @@ export class PeerborneDocument<
    * @returns The deserialized change payload, or `undefined` if unavailable.
    */
   public async loadChangeBlock(cid: string): Promise<ChangesType | undefined> {
-    this._assertNoIncompleteBootstrapLoad();
-    const changes = await lazyLoadChangeBlock<CID, ChangesType>(
-      cid,
-      this._hashes,
-      (c) => CID.parse(c),
-      (parsedCID) => this._getBlock(parsedCID),
-      // Intentionally no-op onMissing: missing-after-GC is an expected outcome
-      // for the lazy-load path (audit UIs, diff viewers) and should not spam
-      // logs. Callers that want visibility can detect `undefined` themselves.
-    );
-    this._assertNoIncompleteBootstrapLoad();
-    return changes;
+    return documentLocalChangesLoadChangeBlock(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -12947,8 +6307,7 @@ export class PeerborneDocument<
    * after which this returns `false`.
    */
   public hasChange(cid: string): boolean {
-    this._assertNoIncompleteBootstrapLoad();
-    return this._hashes.has(cid);
+    return documentLocalChangesHasChange(this as unknown as DocumentLocalChangesHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
   }
 
   /**
@@ -12962,18 +6321,12 @@ export class PeerborneDocument<
    *   Only writers are authorized to create snapshots.
    */
   public async snapshot(): Promise<CRDTSnapshotNode<ChangesType> | undefined> {
-    return this._runStateMutation(() => this._snapshotUnlocked());
+    return documentCompactionSnapshot(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /** Retry bounded local GC work without creating a new snapshot. */
   public async collectGarbage(): Promise<Readonly<{ pending: number }>> {
-    if (this._gcClosed)
-      throw new Error('Document garbage collection is closed');
-    if (this._coordinated || !this._compactionConfig.gcAfterPrune)
-      throw new Error('Document block garbage collection is not enabled');
-    this._assertNoIncompleteBootstrapLoad();
-    await this._gcPrunedBlocks(new Set());
-    return Object.freeze({ pending: this._gcCandidates.size });
+    return documentCompactionCollectGarbage(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   private async _snapshotUnlocked(
@@ -12981,119 +6334,7 @@ export class PeerborneDocument<
     depthBound = false,
     boundedKeepCount = CHANGE_TREE_COMPACTION_KEEP,
   ): Promise<CRDTSnapshotNode<ChangesType> | undefined> {
-    const started = Date.now();
-    const gcLifecycle = this._gcLifecycle;
-    await this._ensureCurrentUserCanWrite();
-    throwIfLoadAborted(signal);
-
-    if (!this._crdtProvider.getSnapshot) {
-      console.warn('CRDTProvider does not implement getSnapshot(); compaction disabled.');
-      this._snapshotUnsupported = true;
-      return undefined;
-    }
-
-    const state = this._attachSnapshotActors(
-      this._crdtProvider.getSnapshot(this._document),
-    );
-    const lastChangeNodeCID = this._lastSyncMessage?.changeId ?? '';
-    const timestamp = Date.now();
-
-    // Create a deterministic, unambiguous binary payload to sign.
-    // Use _documentChangeCount (document-kind changes only) rather than
-    // _hashes.size (which includes ACL nodes) to keep the semantic consistent.
-    // Binary layout with length prefixes avoids ambiguity and is efficient
-    // for large state blobs (no JSON/Array.from overhead). The count is
-    // advisory metadata, and an adopted remote snapshot can raise it to the
-    // uint32 limit, so clamp it rather than let a later snapshot fail.
-    const compactedCount = Math.min(
-      this._documentChangeCount,
-      MAX_SNAPSHOT_COMPACTED_COUNT,
-    );
-    const stateBytes = this._changesSerializer.serializeChanges(state);
-    const includes = await this._snapshotsHeld();
-    const signPayload = this._buildSnapshotSignPayload(
-      stateBytes, lastChangeNodeCID, timestamp, compactedCount, includes,
-    );
-    const id = snapshotIdentity(signPayload);
-    let signature: Uint8Array;
-    if (this._isSigningEnabled()) {
-      signature = await this._authProvider.sign(signPayload, this._userKey);
-      throwIfLoadAborted(signal);
-    } else {
-      signature = new Uint8Array(0);
-    }
-
-    const snapshotNode: CRDTSnapshotNode<ChangesType> = {
-      state,
-      lastChangeNodeCID,
-      compactedCount,
-      ...(includes.length > 0 ? { includes } : {}),
-      signature,
-      timestamp,
-    };
-    snapshotIds.set(snapshotNode, id);
-    await id;
-
-    this._latestSnapshot = snapshotNode;
-    this._includedSnapshots = includes;
-    this._snapshotMergePending = false;
-    this._snapshotCovered = new Set(this._hashes);
-    this._changesSinceSnapshot = 0;
-
-    // Prune old change nodes from the in-memory sync tree if configured.
-    // The snapshot is NOT stored on _lastSyncMessage -- it is only included
-    // in load/snapshot-load responses via _latestSnapshot, to avoid bloating
-    // every incremental pubsub sync message with the full snapshot state.
-    if (
-      this._lastSyncMessage &&
-      (this._compactionConfig.pruneAfterSnapshot || depthBound)
-    ) {
-      // A depth-bound prune keeps a fixed window of inline changes: enough
-      // for lagging peers to heal from live traffic, and room to grow again.
-      const prunedCIDs = this._pruneChanges(
-        depthBound ? boundedKeepCount : this._compactionConfig.keepRecentNodes,
-        depthBound,
-      );
-      // Every later frame carries the retained tree beside a change that may
-      // use half a frame, so a tree still larger than that keeps only the
-      // newest change.
-      if (
-        depthBound &&
-        this._lastSyncMessage.changes !== undefined &&
-        this._nodeFrameBytes(this._lastSyncMessage.changes) >
-          RETAINED_TREE_HIGH_BYTES
-      )
-        for (const cid of this._pruneChanges(1, true)) prunedCIDs.add(cid);
-      // The snapshot covers a pruned remote tip, so no later change carries
-      // its history back into the tree.
-      for (const cid of prunedCIDs) this._tipNodes?.delete(cid);
-
-      // Delete pruned blocks from the Helia blockstore asynchronously, but only
-      // when explicitly opted-in via `gcAfterPrune`. Filter out any CIDs that
-      // remain reachable from the post-prune sync tree (e.g. ACL nodes that
-      // were re-attached as leaves) and the snapshot boundary CID itself.
-      // Fire-and-forget: GC errors are logged but don't block snapshot creation.
-      if (
-        this._compactionConfig.gcAfterPrune &&
-        this._compactionConfig.pruneAfterSnapshot &&
-        this._lastSyncMessage?.changes &&
-        this._lastSyncMessage.changeId
-      ) {
-        this._gcPrunedBlocks(prunedCIDs, gcLifecycle).catch((error) => {
-          console.error(
-            `Document block garbage collection failed: ${describeGcFailure(error)}`,
-          );
-        });
-      }
-    }
-
-    console.log(
-      `Created snapshot for ${this.documentPath}: ${snapshotNode.compactedCount} nodes compacted`,
-    );
-    this._lastSnapshotMs = Date.now() - started;
-
-    this._trimKnownChanges();
-    return snapshotNode;
+    return documentCompactionSnapshotUnlocked(this as unknown as DocumentCompactionHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, signal, depthBound, boundedKeepCount);
   }
 
   /**
