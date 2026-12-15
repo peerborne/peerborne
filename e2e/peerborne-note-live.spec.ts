@@ -8,16 +8,11 @@ import {
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { failOnRuntimeErrors, savedNoteButton } from './helpers/note-helpers.js';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 let lastTestFinishedAt: number | undefined;
-
-function savedNoteButton(page: Page) {
-  return page.getByRole('button', {
-    name: /^Open (?:saved note(?: \d+)?$|note added )/u,
-  });
-}
 
 
 test.beforeEach(async () => {
@@ -49,16 +44,6 @@ test.afterEach(async () => {
   const cooldownFile = process.env.PEERBORNE_NOTE_LIVE_COOLDOWN_FILE;
   if (cooldownFile) await writeFile(cooldownFile, String(lastTestFinishedAt));
 });
-
-function failOnRuntimeErrors(page: Page, errors: string[] = []): string[] {
-  page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      errors.push(`console: ${message.text()}`);
-    }
-  });
-  return errors;
-}
 
 async function recoveryDiagnostics(page: Page) {
   const transport = { sockets: 0, sent: 0, received: 0, closed: 0 };

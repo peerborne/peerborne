@@ -28,9 +28,15 @@ import {
   assertTrustedRendezvous,
   invitationUrl,
   isConfiguredRelayAddress,
-  rendezvousForCircuitReservation,
 } from './invitation-link.js';
-import { identityFingerprint } from './identity-store.js';
+import {
+  readNoteMembers,
+  readNoteMembership,
+  revokeNoteCollaborators,
+  sameMembership,
+  type NoteCollaborator,
+  type NoteMembership,
+} from './note-membership.js';
 import {
   getNoteIdentity,
   NoteStore,
@@ -48,24 +54,18 @@ import {
   type RebasedText,
   type TextSelection,
 } from './note-text.js';
+import {
+  NoteRelayConnector,
+  RESERVATION_TIMEOUT_MS,
+  waitForCircuitAddress,
+} from './relay-connection.js';
 import { SaveQueue } from './save-queue.js';
 import { NoteSharingError } from './sharing-error.js';
 
+export type { NoteCollaborator, NoteMembership } from './note-membership.js';
 export type { NoteVersion, TextSelection } from './note-text.js';
 
 export const MAX_NOTE_CHARACTERS = 20_000;
-
-export interface NoteCollaborator {
-  readonly fingerprint: string;
-  readonly role: InvitationRole;
-}
-
-export interface NoteMembership {
-  readonly founder: boolean;
-  readonly canShare: boolean;
-  readonly collaborator?: NoteCollaborator;
-  readonly removalPending?: true;
-}
 
 export interface NoteSyncStatus {
   readonly sharing: boolean;
@@ -101,7 +101,6 @@ type NoteDocument = PeerborneDocument<
 
 const NOTE_SUBSCRIBER_ID = 'peerborne-note-ui';
 const PEER_SUBSCRIBER_ID = 'peerborne-note-network-ui';
-const RESERVATION_TIMEOUT_MS = 45_000;
 
 class StaleNoteBase extends Error {}
 
@@ -110,47 +109,9 @@ function lastLocalChange(document: Doc<NoteData>) {
   return change && decodeChange(change);
 }
 
-function sameMembership(a: NoteMembership, b: NoteMembership): boolean {
-  return (
-    a.founder === b.founder &&
-    a.canShare === b.canShare &&
-    a.removalPending === b.removalPending &&
-    a.collaborator?.fingerprint === b.collaborator?.fingerprint &&
-    a.collaborator?.role === b.collaborator?.role
-  );
-}
-
-async function waitForCircuitAddress(
-  peerborne: NotePeerborne,
-  relayMultiaddr: string,
-  signal: AbortSignal,
-): Promise<string> {
-  const peerId = peerborne.peerId.toString();
-  while (true) {
-    signal.throwIfAborted();
-    const rendezvous = rendezvousForCircuitReservation(
-      peerborne.libp2p.getMultiaddrs().map((address) => address.toString()),
-      relayMultiaddr,
-      peerId,
-    );
-    if (rendezvous) return rendezvous;
-    await new Promise<void>((resolve, reject) => {
-      const abort = () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      };
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', abort);
-        resolve();
-      }, 250);
-      signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
-    });
-  }
-}
-
 export class PeerborneNoteSession {
   private readonly peerborne: NotePeerborne;
+  private readonly relay: NoteRelayConnector;
   private document?: NoteDocument;
   private documentRole?: InvitationRole;
   private membership: NoteMembership = { founder: false, canShare: false };
@@ -167,7 +128,6 @@ export class PeerborneNoteSession {
   >();
   private readonly storageListeners = new Set<(state: StorageStatus) => void>();
   private readonly store: NoteStore;
-  private readonly relayPeerId?: string;
   private revision = 0;
   private removalPending = false;
   private removing?: Promise<void>;
@@ -179,17 +139,6 @@ export class PeerborneNoteSession {
   private storageFailed = false;
   private storageEvicted = false;
   private undelivered = false;
-  private sharingActive = false;
-  private sharingTimer?: ReturnType<typeof setTimeout>;
-  private sharingTask?: Promise<void>;
-  private sharingController?: AbortController;
-  private sharingFailed = false;
-  private relayConnectTask?: Promise<void>;
-  private relayConnectController?: AbortController;
-  private readonly relayConnectWaiters = new Set<object>();
-  private readonly relayProgressListeners = new Set<
-    (event: ConnectionProgress) => void | Promise<void>
-  >();
 
   private constructor(
     private readonly identity: BrowserIdentity,
@@ -209,9 +158,18 @@ export class PeerborneNoteSession {
       new AutomergeKeychainProvider(),
     );
     this.store = new NoteStore(identity, owner);
-    this.relayPeerId = relayMultiaddr?.slice(
-      relayMultiaddr.lastIndexOf('/p2p/') + 5,
-    );
+    this.relay = new NoteRelayConnector(this.peerborne, relayMultiaddr, {
+      onNetworkChanged: () => this.emitNetwork(),
+      onRefreshMembership: () => this.refreshMembership(),
+    });
+  }
+
+  private get sharingActive(): boolean {
+    return this.relay.sharingActive;
+  }
+
+  private get sharingTimer(): ReturnType<typeof setTimeout> | undefined {
+    return this.relay.sharingTimer;
   }
 
   static async initialize(
@@ -313,9 +271,7 @@ export class PeerborneNoteSession {
         : 'reader';
       let revision = saved.revision;
       if (saved.removalPending) {
-        // The restored copy can finish a removal without registering or
-        // subscribing the old membership on the network.
-        await this.revokeCollaborators(document);
+        await revokeNoteCollaborators(document, this.owner);
         revision = await this.saveCheckpoint(document, revision, false);
       }
       await document.open();
@@ -381,7 +337,7 @@ export class PeerborneNoteSession {
     let rendezvous: string;
     try {
       try {
-        await this.ensureRelayConnected(controller.signal, (event) => {
+        await this.relay.ensureRelayConnected(controller.signal, (event) => {
           lastProgress = event;
           return onProgress?.(event);
         });
@@ -461,7 +417,7 @@ export class PeerborneNoteSession {
         RESERVATION_TIMEOUT_MS,
       );
       try {
-        await this.ensureRelayConnected(controller.signal);
+        await this.relay.ensureRelayConnected(controller.signal);
       } finally {
         clearTimeout(timeout);
       }
@@ -498,36 +454,20 @@ export class PeerborneNoteSession {
   }
 
   private async finishRemoval(document: NoteDocument): Promise<void> {
-    // Persist intent first. A routine save must preserve this marker until
-    // the new checkpoint is durable, even if a change observer saves first.
     if (!this.removalPending) {
-      const { founder, collaborators } = await this.readMembers(document);
+      const { founder, collaborators } = await readNoteMembers(
+        document,
+        this.owner,
+      );
       if (!founder)
         throw new Error('Only the founding browser can remove a collaborator');
       if (collaborators.length === 0) return;
       await this.persistDocument(true);
     }
-    await this.revokeCollaborators(document);
+    await revokeNoteCollaborators(document, this.owner);
     await this.persistDocument(false);
-    if ((await this.readMembers(document)).collaborators.length === 0) {
-      this.sharingActive = false;
-      clearTimeout(this.sharingTimer);
-      this.sharingTimer = undefined;
-      this.emitNetwork();
-    }
-  }
-
-  private async revokeCollaborators(document: NoteDocument): Promise<void> {
-    const { founder, collaborators } = await this.readMembers(document);
-    if (!founder) {
-      throw new Error('Only the founding browser can remove a collaborator');
-    }
-    for (const collaborator of collaborators) {
-      if (collaborator.writer)
-        await document.removeWriter(collaborator.key, {
-          requireRemainingWriter: true,
-        });
-      await document.removeReader(collaborator.key);
+    if ((await readNoteMembers(document, this.owner)).collaborators.length === 0) {
+      this.relay.stopSharing();
     }
   }
 
@@ -539,7 +479,12 @@ export class PeerborneNoteSession {
     const refresh = (async () => {
       do {
         this.membershipOutdated = false;
-        const next = await this.readMembership();
+        const next = await readNoteMembership(
+          this.document,
+          this.owner,
+          this.removalPending,
+          this.removing !== undefined,
+        );
         if (!sameMembership(next, this.membership)) {
           this.membership = next;
           for (const listener of this.membershipListeners) listener(next);
@@ -619,10 +564,6 @@ export class PeerborneNoteSession {
           : 'saved';
   }
 
-  /**
-   * A saved note whose record is gone was removed by the browser, as when it
-   * evicts or clears site data, which also removes the browser identity.
-   */
   private async detectEviction(): Promise<void> {
     const document = this.document;
     if (!document || this.revision < 1 || this.storageEvicted) return;
@@ -661,11 +602,6 @@ export class PeerborneNoteSession {
     }
   }
 
-  /**
-   * Save a checkpoint after the save in progress. Requests made while one is
-   * waiting share it, so at most one export runs and one waits however often
-   * the note changes.
-   */
   private persistDocument(removalPending?: boolean): Promise<void> {
     this.requireDocument();
     this.pendingSaves++;
@@ -693,12 +629,7 @@ export class PeerborneNoteSession {
   }
 
   async close(): Promise<void> {
-    this.sharingActive = false;
-    clearTimeout(this.sharingTimer);
-    this.sharingController?.abort();
-    this.relayConnectController?.abort();
-    await this.sharingTask?.catch(() => undefined);
-    await this.relayConnectTask?.catch(() => undefined);
+    await this.relay.close();
     this.peerborne.unsubscribeFromPeerConnect(PEER_SUBSCRIBER_ID);
     this.peerborne.unsubscribeFromPeerDisconnect(PEER_SUBSCRIBER_ID);
     if (this.document) {
@@ -716,192 +647,12 @@ export class PeerborneNoteSession {
   }
 
   private startSharing(): void {
-    if (this.sharingActive || !this.relayMultiaddr) return;
-    this.sharingActive = true;
-    this.emitNetwork();
-    const maintain = (): void => {
-      if (!this.sharingActive) return;
-      this.sharingTask = this.reconnectSharing().finally(() => {
-        if (!this.sharingActive) return;
-        void this.refreshMembership().catch(() => undefined);
-        this.sharingTimer = setTimeout(
-          maintain,
-          this.sharingFailed ? 30_000 : 5000,
-        );
-      });
-    };
-    maintain();
-  }
-
-  private isRelayConnected(): boolean {
-    if (!this.relayPeerId) return false;
-    return this.peerborne.libp2p
-      .getConnections()
-      .some(
-        (connection) =>
-          connection.remotePeer.toString() === this.relayPeerId &&
-          connection.status === 'open',
-      );
-  }
-
-  private async ensureRelayConnected(
-    signal: AbortSignal,
-    onProgress?: (event: ConnectionProgress) => void | Promise<void>,
-  ): Promise<void> {
-    if (this.isRelayConnected()) return;
-    if (!this.relayMultiaddr) {
-      throw new Error('No relay is configured');
-    }
-    if (signal.aborted) {
-      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-    }
-    const waiter = {};
-    this.relayConnectWaiters.add(waiter);
-    if (onProgress) this.relayProgressListeners.add(onProgress);
-    try {
-      if (!this.relayConnectTask) {
-        const controller = new AbortController();
-        this.relayConnectController = controller;
-        const task = this.peerborne
-          .connect([this.relayMultiaddr], {
-            signal: controller.signal,
-            maxAttempts: 3,
-            retryDelayMs: 10_000,
-            onProgress: async (event) => {
-              for (const listener of [...this.relayProgressListeners]) {
-                await listener(event);
-              }
-            },
-          })
-          .finally(() => {
-            if (this.relayConnectTask === task) {
-              this.relayConnectTask = undefined;
-            }
-            if (this.relayConnectController === controller) {
-              this.relayConnectController = undefined;
-            }
-          });
-        task.catch(() => undefined);
-        this.relayConnectTask = task;
-      }
-      const currentTask = this.relayConnectTask;
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = () => {
-          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-        };
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        currentTask.then(
-          () => {
-            signal.removeEventListener('abort', onAbort);
-            resolve();
-          },
-          (error) => {
-            signal.removeEventListener('abort', onAbort);
-            reject(error);
-          },
-        );
-      });
-    } finally {
-      this.relayConnectWaiters.delete(waiter);
-      if (onProgress) this.relayProgressListeners.delete(onProgress);
-      if (this.relayConnectWaiters.size === 0) {
-        this.relayConnectController?.abort();
-      }
-    }
-  }
-
-  private async reconnectSharing(): Promise<void> {
-    const controller = new AbortController();
-    this.sharingController = controller;
-    const timeout = setTimeout(
-      () => controller.abort(),
-      RESERVATION_TIMEOUT_MS,
-    );
-    let errorType: ConnectionProgress['errorType'];
-    try {
-      await this.ensureRelayConnected(controller.signal, (event) => {
-        errorType = event.errorType;
-      });
-      if (!this.sharingActive) return;
-      // Reconnecting is enough: Peerborne's automatic catch-up asks for
-      // missed updates when the relay re-announces the note's topic.
-      this.sharingFailed = false;
-    } catch {
-      if (this.sharingActive && !this.sharingFailed) {
-        console.warn('Peerborne Note sharing reconnect failed', {
-          errorType: errorType ?? 'OtherError',
-        });
-        this.sharingFailed = true;
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (this.sharingController === controller)
-        this.sharingController = undefined;
-    }
+    this.relay.startSharing();
   }
 
   private requireDocument(): NoteDocument {
     if (!this.document) throw new Error('No note is open');
     return this.document;
-  }
-
-  private async readMembers(document: NoteDocument): Promise<{
-    founder: boolean;
-    collaborators: { key: CryptoKey; writer: boolean }[];
-  }> {
-    const auth = new SubtleCrypto();
-    const [writers, readers] = await Promise.all([
-      document.getWriters(),
-      document.getReaders(),
-    ]);
-    const writerIds = new Set(
-      await Promise.all(writers.map((key) => auth.serializePublicKey(key))),
-    );
-    const others = new Map<string, CryptoKey>();
-    for (const key of [...readers, ...writers]) {
-      const id = await auth.serializePublicKey(key);
-      if (id !== this.owner && !others.has(id)) others.set(id, key);
-    }
-    return {
-      founder:
-        writerIds.has(this.owner) && document.invitationEpoch === undefined,
-      collaborators: [...others].map(([id, key]) => ({
-        key,
-        writer: writerIds.has(id),
-      })),
-    };
-  }
-
-  private async readMembership(): Promise<NoteMembership> {
-    const document = this.document;
-    if (!document) return { founder: false, canShare: false };
-    const { founder, collaborators } = await this.readMembers(document);
-    let canShare = false;
-    if (
-      founder &&
-      collaborators.length === 0 &&
-      !this.removalPending &&
-      !this.removing
-    ) {
-      try {
-        await document.assertCanCreateInitialInvitation();
-        canShare = true;
-      } catch {}
-    }
-    const [collaborator] = collaborators;
-    return {
-      founder,
-      canShare,
-      ...(this.removalPending ? { removalPending: true } : {}),
-      collaborator: collaborator && {
-        fingerprint: await identityFingerprint(collaborator.key),
-        role: collaborator.writer ? 'editor' : 'reader',
-      },
-    };
   }
 
   private activateDocument(document: NoteDocument, role: InvitationRole): void {
@@ -931,9 +682,9 @@ export class PeerborneNoteSession {
   private syncStatus(): NoteSyncStatus {
     const peers = new Set(this.peerborne.peerIds);
     const relayConnected =
-      this.relayPeerId !== undefined && peers.has(this.relayPeerId);
+      this.relay.relayPeerId !== undefined && peers.has(this.relay.relayPeerId);
     return {
-      sharing: this.sharingActive,
+      sharing: this.relay.sharingActive,
       relayConnected,
       peers: peers.size - (relayConnected ? 1 : 0),
       undelivered: this.undelivered,

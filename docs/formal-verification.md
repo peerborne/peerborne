@@ -103,7 +103,7 @@ The [provider property](../packages/core/src/beekem/local-state.test.ts) varies
 tree size, removed leaf and writer restart timing. It checks that a restarted
 survivor derives the accepted key, a removed leaf stays blank after another rotation,
 and the removed instance cannot accept the removal update. The
-[document fixture](../examples/password-manager/src/document-checkpoint.test.ts)
+[document fixture](../packages/yjs/src/document-checkpoint.fixture.mjs)
 covers four restart placements across invitation and removal for a reader and a
 former editor. It checks that the
 current pin refuses earlier signed checkpoints and that the pre-removal key

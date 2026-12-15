@@ -101,7 +101,7 @@ export const claims = [
     ],
     source: 'packages/core/src/document-checkpoint.ts',
     tests: [
-      'examples/password-manager/src/document-checkpoint.test.ts',
+      'packages/yjs/src/document-checkpoint.fixture.mjs',
       'packages/core/src/beekem/local-state.test.ts',
       'packages/core/src/peerborne-document-beekem-current.test.ts',
     ],
@@ -122,7 +122,7 @@ export const claims = [
     source: 'packages/core/src/peerborne-document.ts',
     tests: [
       'packages/core/src/beekem/local-state.test.ts',
-      'examples/password-manager/src/document-checkpoint.test.ts',
+      'packages/yjs/src/document-checkpoint.fixture.mjs',
     ],
   },
   {
@@ -144,7 +144,7 @@ export const claims = [
     tests: [
       'packages/core/src/beekem-fork-quarantine-properties.test.ts',
       'packages/core/src/beekem-fork-quarantine-process.test.ts',
-      'examples/password-manager/src/document-checkpoint.test.ts',
+      'packages/yjs/src/document-checkpoint.fixture.mjs',
     ],
   },
   {
@@ -164,7 +164,7 @@ export const claims = [
     ],
     tests: [
       'packages/core/src/document-recovery-properties.test.ts',
-      'examples/password-manager/src/document-checkpoint.test.ts',
+      'packages/yjs/src/document-checkpoint.fixture.mjs',
     ],
   },
   {
@@ -178,7 +178,7 @@ export const claims = [
     tests: [
       'packages/core/src/peerborne-document-role-transitions.test.ts',
       'packages/core/src/beekem/local-state.test.ts',
-      'examples/password-manager/src/document-checkpoint.test.ts',
+      'packages/yjs/src/document-checkpoint.fixture.mjs',
     ],
     state: 'open',
   },
