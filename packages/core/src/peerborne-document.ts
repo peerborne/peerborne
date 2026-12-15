@@ -1320,7 +1320,8 @@ export class PeerborneDocument<
   >;
   // Delivered history of document changes waiting for a dependency, so one
   // recorded only once a later message supplies it is still cross-linked
-  // inline. At most one change frame's worth is kept, newest first.
+  // inline. At most one change frame's worth is kept, preferring the newest
+  // of the histories no other history describes.
   private _waitingNodes?: Map<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
@@ -3082,9 +3083,7 @@ export class PeerborneDocument<
   /**
    * Keep the delivered history of the document changes in `waiting`, which
    * this tree delivered and which wait for a dependency, within one change
-   * frame in all. A change that other kept history already describes is not
-   * kept again, so a later delivery of part of that history, such as from an
-   * author that reopened from an earlier checkpoint, does not displace it.
+   * frame in all.
    */
   private _rememberWaitingNodes(
     rootId: string | undefined,
@@ -3094,24 +3093,16 @@ export class PeerborneDocument<
     if (waiting.size === 0) return;
     const nodes = (this._waitingNodes ??= new Map());
     for (const cid of nodes.keys()) if (!this._isWaiting(cid)) nodes.delete(cid);
-    const kept = [...nodes].map(
-      ([cid, { node }]) => [cid, describedCids(cid, node)] as const,
-    );
     const described = describedCids(
       this._lastSyncMessage?.changeId,
       this._lastSyncMessage?.changes,
     );
+    const describing = new WeakMap<object, ReadonlySet<string>>();
     let bytes = 0;
     for (const entry of nodes.values()) bytes += entry.bytes;
     for (const [cid, node] of [
       ...findInlineNodes(rootId, root, waiting),
     ].reverse()) {
-      if (
-        kept.some(
-          ([other, cids]) => other !== cid && nodes.has(other) && cids.has(cid),
-        )
-      )
-        continue;
       const copy = carryRemoteSubtree(
         cid,
         node,
@@ -3124,12 +3115,49 @@ export class PeerborneDocument<
       nodes.delete(cid);
       nodes.set(cid, { node: copy, bytes: copyBytes });
       bytes += copyBytes;
-      for (const [oldest, entry] of nodes) {
-        if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
-        nodes.delete(oldest);
-        bytes -= entry.bytes;
-      }
+      if (bytes > MAX_CHANGE_FRAME_BYTES)
+        bytes = this._fitWaitingNodes(describing);
     }
+  }
+
+  /**
+   * Drop waiting histories until they fit one change frame, keeping, newest
+   * first and while each fits, those no other history describes, then those
+   * no kept history describes, then the rest. A later delivery of part of a
+   * kept history so never displaces it, and a history whose describing one
+   * is dropped stays when it fits. Returns the bytes kept.
+   */
+  private _fitWaitingNodes(
+    describing: WeakMap<object, ReadonlySet<string>>,
+  ): number {
+    const nodes = this._waitingNodes!;
+    const entries = [...nodes].reverse();
+    const describes = ([cid, entry]: (typeof entries)[number]) => {
+      let cids = describing.get(entry);
+      if (cids === undefined) {
+        cids = describedCids(cid, entry.node);
+        describing.set(entry, cids);
+      }
+      return cids;
+    };
+    const cited = new Set<string>();
+    for (const entry of entries)
+      for (const cid of describes(entry)) if (cid !== entry[0]) cited.add(cid);
+    const kept = new Set<string>();
+    const covered = new Set<string>();
+    let bytes = 0;
+    const keep = (entry: (typeof entries)[number]) => {
+      if (kept.has(entry[0]) || bytes + entry[1].bytes > MAX_CHANGE_FRAME_BYTES)
+        return;
+      kept.add(entry[0]);
+      bytes += entry[1].bytes;
+      for (const cid of describes(entry)) covered.add(cid);
+    };
+    for (const entry of entries) if (!cited.has(entry[0])) keep(entry);
+    for (const entry of entries) if (!covered.has(entry[0])) keep(entry);
+    for (const entry of entries) keep(entry);
+    for (const cid of [...nodes.keys()]) if (!kept.has(cid)) nodes.delete(cid);
+    return bytes;
   }
 
   /** Make the delivered history of a waiting change recorded now its tip's. */

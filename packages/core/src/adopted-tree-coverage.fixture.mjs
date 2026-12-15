@@ -195,9 +195,14 @@ const noise = (seed, length) => {
  * changes of the frames at the `waiting` indexes wait until the frame at
  * index `supplier` supplies it, and the author reopened from a checkpoint
  * taken before the last two. Each change sets a value of `size` characters,
- * or a number without one.
+ * or a number without one, and `waited` sees the second device before the
+ * supplying frame arrives.
  */
-async function waitedInSeveralFrames(t, adapter, waiting, supplier, size) {
+async function waitedInSeveralFrames(
+  t,
+  adapter,
+  { waiting, supplier, size, waited = () => {} },
+) {
   const fixtures = [];
   t.after(() =>
     Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
@@ -228,6 +233,7 @@ async function waitedInSeveralFrames(t, adapter, waiting, supplier, size) {
       true,
     );
   assert.equal(contents(b).k7, undefined);
+  waited(b, frames);
   assert.equal(await b.document.sync(frames[supplier]), true);
   assert.equal(contents(b).k7, newest);
 
@@ -302,43 +308,108 @@ for (const adapter of ['yjs', 'automerge']) {
   test(`${adapter}: a device whose waiting changes arrived in several frames answers their restored author's sync request with the newest`, async (t) => {
     // Five changes wait in one frame and the last in another, until the frame
     // of the author's last change before its checkpoint supplies them.
-    const { b, restored, frames } = await waitedInSeveralFrames(
-      t,
-      adapter,
-      [5, 6],
-      4,
-    );
+    const { b, restored, frames } = await waitedInSeveralFrames(t, adapter, {
+      waiting: [5, 6],
+      supplier: 4,
+    });
     await answersSyncRequest(b, restored, frames);
   });
 
   test(`${adapter}: a device keeps the newest waiting history when an earlier part of it arrives again`, async (t) => {
-    // Six changes wait in the newest frame, whose history and the earlier
-    // frame's together exceed a change frame, and an earlier frame then
+    // Six changes wait in the newest frame, and an earlier frame then
     // delivers three of them again, as an author that reopened from an
-    // earlier checkpoint replies.
-    const { b, restored, frames } = await waitedInSeveralFrames(
-      t,
-      adapter,
-      [6, 3],
-      4,
-      170_000,
-    );
+    // earlier checkpoint replies. Their two histories exceed a change frame.
+    const { b, restored, frames } = await waitedInSeveralFrames(t, adapter, {
+      waiting: [6, 3],
+      supplier: 4,
+      size: 170_000,
+      waited: (b, frames) => {
+        const kept = b.document._waitingNodes;
+        assert.equal(kept.has(frames[6].changeId), true);
+        assert.equal(kept.has(frames[3].changeId), false);
+      },
+    });
     await answersSyncRequest(b, restored, frames);
   });
 
   test(`${adapter}: a device whose waiting changes arrived in several frames carries the newest to their restored author`, async (t) => {
     // Four changes wait in one frame, then one in each of two later frames.
-    const { b, restored } = await waitedInSeveralFrames(
-      t,
-      adapter,
-      [4, 5, 6],
-      0,
-    );
+    const { b, restored } = await waitedInSeveralFrames(t, adapter, {
+      waiting: [4, 5, 6],
+      supplier: 0,
+    });
     await set(b, adapter, 'next', 8);
     assert.equal(await restored.document.sync(await publishedMessage(b)), true);
     assert.deepEqual(contents(restored), contents(b));
   });
 }
+
+// Yjs integrates a change that sets a new key without its device's other
+// changes, so a frame can deliver separate waiting branches under a root that
+// does not wait.
+test("yjs: a device keeps a waiting change's own history once the history describing it is displaced", async (t) => {
+  const adapter = 'yjs';
+  const fixtures = [];
+  t.after(() =>
+    Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+  );
+  const a = await documentFixture({ adapter, index: 1 });
+  fixtures.push(a);
+  await set(a, adapter, 'base', 0);
+  const [b, c, d] = await Promise.all(
+    [2, 3, 4].map((index) => replicaOf(a, index, { adapter })),
+  );
+  fixtures.push(b, c, d);
+  const frames = [];
+  for (let i = 1; i <= 7; i++) {
+    await set(a, adapter, `k${i}`, i <= 5 ? i : noise(i, 450_000));
+    frames.push(await publishedMessage(a));
+  }
+  const missing = frames[0].changeId;
+  const [k5, k7] = [frames[4].changeId, frames[6].changeId];
+
+  // The second device keeps the newest history, which describes k2 to k7,
+  // while they wait for k1.
+  assert.equal(
+    await b.document.sync(
+      await signedMessage(a, {
+        changeId: k7,
+        changes: withoutChange(frames[6].changes, missing),
+      }),
+    ),
+    true,
+  );
+  assert.equal(b.document._waitingNodes.has(k7), true);
+
+  // A third device overwrites k1 with a large value, and a fourth that holds
+  // k1 to k5 and that change sets a new key. Its frame delivers k2 to k5
+  // again beside the large change, which also waits for k1 and whose
+  // history leaves no room for the one that describes k2 to k5.
+  assert.equal(await c.document.sync(frames[0]), true);
+  await set(c, adapter, 'k1', noise(8, 600_000));
+  const large = await publishedMessage(c);
+  for (const frame of [...frames.slice(0, 5), large])
+    assert.equal(await d.document.sync(frame), true);
+  await set(d, adapter, 'other', 0);
+  const other = await publishedMessage(d);
+  assert.equal(
+    await b.document.sync(
+      await signedMessage(d, {
+        changeId: other.changeId,
+        changes: withoutChange(other.changes, missing),
+      }),
+    ),
+    true,
+  );
+  const kept = b.document._waitingNodes;
+  assert.equal(kept.has(k7), false);
+  assert.equal(kept.has(large.changeId), true);
+  assert.equal(kept.has(k5), true);
+
+  assert.equal(await b.document.sync(frames[0]), true);
+  assert.equal(contents(b).k5, 5);
+  assert.equal(b.document._tipNodes.has(k5), true);
+});
 
 test('yjs: an out-of-order update waiting in pendingStructs stays unrecorded and out of snapshots', async (t) => {
   const a = await documentFixture({ adapter: 'yjs', index: 1, compaction });
