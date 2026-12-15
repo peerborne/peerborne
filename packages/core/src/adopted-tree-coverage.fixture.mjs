@@ -163,6 +163,79 @@ for (const adapter of ['yjs', 'automerge']) {
   });
 }
 
+const withoutChange = (node, cid) => {
+  const copy = { kind: node.kind };
+  if (node.change !== undefined) copy.change = node.change;
+  if (node.children === undefined || node.children === false) {
+    if (node.children === false) copy.children = false;
+    return copy;
+  }
+  const children = Object.entries(node.children)
+    .filter(([child]) => child !== cid)
+    .map(([child, sub]) => [child, withoutChange(sub, cid)]);
+  if (children.length > 0) copy.children = Object.fromEntries(children);
+  return copy;
+};
+
+for (const adapter of ['yjs', 'automerge']) {
+  test(`${adapter}: a device whose waiting changes arrived in several frames returns the newest to their restored author`, async (t) => {
+    const fixtures = [];
+    t.after(() =>
+      Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+    );
+    const a = await documentFixture({ adapter, index: 1 });
+    fixtures.push(a);
+    await set(a, adapter, 'base', 0);
+    const b = await replicaOf(a, 2, { adapter });
+    fixtures.push(b);
+    const frames = [];
+    for (let i = 1; i <= 5; i++) {
+      await set(a, adapter, `k${i}`, i);
+      frames.push(await publishedMessage(a));
+    }
+    const checkpoint = await a.document.exportPlaintextCheckpoint();
+    for (let i = 6; i <= 7; i++) {
+      await set(a, adapter, `k${i}`, i);
+      frames.push(await publishedMessage(a));
+    }
+
+    // The second device misses the first change, so the later ones wait:
+    // four in one frame, then one in each of two later frames.
+    const missing = frames[0].changeId;
+    for (const frame of frames.slice(4))
+      assert.equal(
+        await b.document.sync(
+          await signedMessage(a, {
+            changeId: frame.changeId,
+            changes: withoutChange(frame.changes, missing),
+          }),
+        ),
+        true,
+      );
+    assert.equal(contents(b).k7, undefined);
+    assert.equal(await b.document.sync(frames[0]), true);
+    assert.equal(contents(b).k7, 7);
+
+    // The author reopens without its last two changes, and the second
+    // device's next change carries them.
+    await a.close();
+    fixtures.splice(fixtures.indexOf(a), 1);
+    const restored = await documentFixture({
+      adapter,
+      index: 3,
+      identity: a.identity,
+      path: a.document.documentPath,
+      open: false,
+    });
+    fixtures.push(restored);
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    await set(b, adapter, 'next', 8);
+    assert.equal(await restored.document.sync(await publishedMessage(b)), true);
+    assert.deepEqual(contents(restored), contents(b));
+  });
+}
+
 test('yjs: an out-of-order update waiting in pendingStructs stays unrecorded and out of snapshots', async (t) => {
   const a = await documentFixture({ adapter: 'yjs', index: 1, compaction });
   t.after(() => a.close());

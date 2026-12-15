@@ -3041,7 +3041,10 @@ export class PeerborneDocument<
   /**
    * Record the waiting document changes the CRDT has integrated since they
    * were applied, whichever message supplied the dependency, and stop waiting
-   * for those it discarded. Each waiting change is checked once.
+   * for those it discarded. Each waiting change is checked once. Changes
+   * wait newest first only within the message that delivered them, so the
+   * changes whose delivered history is kept and that no other kept history
+   * cites become tips last, and stay recent tips that carry that history.
    */
   private _recordIntegratedWaitingChanges(): string[] {
     const entries = this._waiting?.entries;
@@ -3056,11 +3059,19 @@ export class PeerborneDocument<
         entries.delete(cid);
       }
     }
-    for (let i = recorded.length - 1; i >= 0; i--) {
-      this._trackTip(recorded[i]!, crdtDocumentChangeNode);
+    const kept = this._waitingNodes;
+    const cited = new Set<string>();
+    for (const [cid, { node }] of kept ?? [])
+      collectReferencedAncestors(cid, node, cited);
+    const newest = new Set(
+      recorded.filter((cid) => kept?.has(cid) === true && !cited.has(cid)),
+    );
+    const tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
+    for (let i = tips.length - 1; i >= 0; i--) {
+      this._trackTip(tips[i]!, crdtDocumentChangeNode);
     }
-    for (let i = recorded.length - 1; i >= 0; i--) {
-      this._adoptWaitingNode(recorded[i]!);
+    for (let i = tips.length - 1; i >= 0; i--) {
+      this._adoptWaitingNode(tips[i]!);
     }
     return recorded;
   }
