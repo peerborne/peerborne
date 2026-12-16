@@ -70,6 +70,29 @@ export class BeeKEMCompetingEpochError extends Error {
  * - Internal nodes (odd indices) hold derived key pairs
  * - The root node's key material is the shared group secret
  */
+function clonePublicTreeNodes(
+  nodes: ReadonlyMap<number, TreeNode>,
+): Map<number, TreeNode> {
+  const publicNodes = new Map<number, TreeNode>();
+  for (const [index, node] of nodes) {
+    publicNodes.set(
+      index,
+      node.type === 'internal'
+        ? {
+            type: 'internal',
+            index: node.index,
+            publicKey: node.publicKey,
+          }
+        : {
+            type: 'leaf',
+            index: node.index,
+            publicKey: node.publicKey,
+          },
+    );
+  }
+  return publicNodes;
+}
+
 export class BeeKEM {
   private _nodes: Map<number, TreeNode> = new Map();
   private _numLeaves: number = 0;
@@ -77,6 +100,8 @@ export class BeeKEM {
   private _generation: number | null = null;
   private _lastAppliedV2UpdateDigest: Uint8Array | null = null;
   private _lastAppliedParentTreeHash: Uint8Array | null = null;
+  private _lastAppliedParentNumLeaves: number | null = null;
+  private _lastAppliedParentPublicNodes: Map<number, TreeNode> | null = null;
   private _transitionTail: Promise<void> = Promise.resolve();
   private _pendingTransitionCount = 0;
 
@@ -213,6 +238,8 @@ export class BeeKEM {
         }
         staged._lastAppliedV2UpdateDigest = digest;
         staged._lastAppliedParentTreeHash = parentTreeHash;
+        staged._lastAppliedParentNumLeaves = null;
+        staged._lastAppliedParentPublicNodes = null;
       },
       () => {
         stable = snapshotBeeKEMRuntimeInput(state, 'BeeKEM local recovery');
@@ -237,6 +264,8 @@ export class BeeKEM {
     copy._generation = state.generation;
     copy._lastAppliedV2UpdateDigest = state.lastAppliedV2UpdateDigest;
     copy._lastAppliedParentTreeHash = state.lastAppliedParentTreeHash;
+    copy._lastAppliedParentNumLeaves = state.lastAppliedParentNumLeaves;
+    copy._lastAppliedParentPublicNodes = state.lastAppliedParentPublicNodes;
     return copy;
   }
 
@@ -255,6 +284,8 @@ export class BeeKEM {
       staged._generation = 0;
       staged._lastAppliedV2UpdateDigest = null;
       staged._lastAppliedParentTreeHash = null;
+      staged._lastAppliedParentNumLeaves = null;
+      staged._lastAppliedParentPublicNodes = null;
 
       const leaf: LeafNode = {
         type: 'leaf',
@@ -312,6 +343,8 @@ export class BeeKEM {
         staged._nodes,
         staged._numLeaves,
       );
+      const parentNumLeaves = staged._numLeaves;
+      const parentPublicNodes = clonePublicTreeNodes(staged._nodes);
       // Add new leaf at next position
       const newLeafPos = staged._numLeaves;
       const newLeafIndex = TreeMath.leafToNodeIndex(newLeafPos);
@@ -351,8 +384,11 @@ export class BeeKEM {
       }
 
       // Generate fresh key material along our path to root
-      const { pathUpdate, rootSecret } =
-        await staged._updatePath(parentTreeHash);
+      const { pathUpdate, rootSecret } = await staged._updatePath(
+        parentTreeHash,
+        parentNumLeaves,
+        parentPublicNodes,
+      );
 
       // Build welcome message for the new member
       const welcome = await staged._buildWelcome(newLeafIndex, memberPublicKey);
@@ -413,6 +449,8 @@ export class BeeKEM {
         staged._nodes,
         staged._numLeaves,
       );
+      const parentNumLeaves = staged._numLeaves;
+      const parentPublicNodes = clonePublicTreeNodes(staged._nodes);
       // Blank the removed member's leaf
       const blankedLeaf: LeafNode = {
         type: 'leaf',
@@ -448,7 +486,13 @@ export class BeeKEM {
       staged._nodes.set(staged._myLeafIndex, myLeaf);
 
       // Re-derive path keys from our leaf to root
-      return commit(await staged._updatePath(parentTreeHash));
+      return commit(
+        await staged._updatePath(
+          parentTreeHash,
+          parentNumLeaves,
+          parentPublicNodes,
+        ),
+      );
     });
   }
 
@@ -463,8 +507,12 @@ export class BeeKEM {
   }> {
     return this._runTransition(async (staged) => {
       staged._assertInitializedForMutation('update the path');
+      const parentNumLeaves = staged._numLeaves;
+      const parentPublicNodes = clonePublicTreeNodes(staged._nodes);
       return staged._updatePath(
         await staged._computeTreeHashV2(staged._nodes, staged._numLeaves),
+        parentNumLeaves,
+        parentPublicNodes,
       );
     });
   }
@@ -484,6 +532,8 @@ export class BeeKEM {
         staged._nodes,
         staged._numLeaves,
       );
+      const parentNumLeaves = staged._numLeaves;
+      const parentPublicNodes = clonePublicTreeNodes(staged._nodes);
       // Generate new ECDH key pair for our leaf
       const newKeyPair = await crypto.subtle.generateKey(ECDH_ALGO, true, [
         'deriveBits',
@@ -497,7 +547,11 @@ export class BeeKEM {
       staged._nodes.set(staged._myLeafIndex, myLeaf);
 
       // Re-derive all internal node keys on our path to root
-      return staged._updatePath(parentTreeHash);
+      return staged._updatePath(
+        parentTreeHash,
+        parentNumLeaves,
+        parentPublicNodes,
+      );
     });
   }
 
@@ -575,7 +629,7 @@ export class BeeKEM {
     // sibling claim but still disallow applying any update from our own leaf.
     if (
       disposition === 'fork' &&
-      await this._hasCompetingEpoch(this._generation, update)
+      await this._hasCompetingEpoch(this._generation, update, fixedLeaves)
     ) {
       throw new BeeKEMCompetingEpochError(update.generation);
     }
@@ -750,17 +804,22 @@ export class BeeKEM {
     }
 
     const rootSecret = await this._getRootSecret(update.numLeaves, nextNodes);
+    const parentNumLeaves = this._numLeaves;
+    const parentPublicNodes = clonePublicTreeNodes(this._nodes);
     this._nodes = nextNodes;
     this._numLeaves = update.numLeaves;
     this._generation = update.generation;
     this._lastAppliedV2UpdateDigest = updateDigest;
     this._lastAppliedParentTreeHash = new Uint8Array(update.parentTreeHash);
+    this._lastAppliedParentNumLeaves = parentNumLeaves;
+    this._lastAppliedParentPublicNodes = parentPublicNodes;
     return { rootSecret, disposition: 'applied' };
   }
 
   private async _hasCompetingEpoch(
     currentGeneration: number,
     update: PathUpdateV2,
+    fixedLeaves: boolean,
   ): Promise<boolean> {
     const sameAcceptedParent =
       this._lastAppliedParentTreeHash !== null &&
@@ -775,6 +834,31 @@ export class BeeKEM {
     // This checks only the public successor. Authenticating the document
     // writer is the caller's job, and no predecessor private keys are kept.
     try {
+      if (
+        this._lastAppliedParentNumLeaves !== null &&
+        this._lastAppliedParentPublicNodes !== null
+      ) {
+        if (
+          !isAppendOnlyLeafCount(
+            this._lastAppliedParentNumLeaves,
+            update.numLeaves,
+            MAX_BEEKEM_TREE_LEAVES,
+          )
+        ) {
+          return false;
+        }
+        await validatePathUpdateLeafTransition(
+          this._lastAppliedParentPublicNodes,
+          this._lastAppliedParentNumLeaves,
+          update,
+          false,
+        );
+        await validatePathUpdateInternalTransition(
+          this._lastAppliedParentPublicNodes,
+          this._lastAppliedParentNumLeaves,
+          update,
+        );
+      }
       const { snapshotHash } =
         await this._importValidatedPathUpdateSnapshot(update);
       return isCompetingBeeKEMEpoch(
@@ -1318,6 +1402,8 @@ export class BeeKEM {
       this._generation = staged._generation;
       this._lastAppliedV2UpdateDigest = staged._lastAppliedV2UpdateDigest;
       this._lastAppliedParentTreeHash = staged._lastAppliedParentTreeHash;
+      this._lastAppliedParentNumLeaves = staged._lastAppliedParentNumLeaves;
+      this._lastAppliedParentPublicNodes = staged._lastAppliedParentPublicNodes;
       return result;
     } finally {
       this._pendingTransitionCount--;
@@ -1332,6 +1418,8 @@ export class BeeKEM {
     generation: number | null;
     lastAppliedV2UpdateDigest: Uint8Array | null;
     lastAppliedParentTreeHash: Uint8Array | null;
+    lastAppliedParentNumLeaves: number | null;
+    lastAppliedParentPublicNodes: Map<number, TreeNode> | null;
   } {
     const nodes = new Map<number, TreeNode>();
     for (const [index, node] of this._nodes) {
@@ -1360,6 +1448,11 @@ export class BeeKEM {
         this._lastAppliedParentTreeHash === null
           ? null
           : new Uint8Array(this._lastAppliedParentTreeHash),
+      lastAppliedParentNumLeaves: this._lastAppliedParentNumLeaves ?? null,
+      lastAppliedParentPublicNodes:
+        this._lastAppliedParentPublicNodes == null
+          ? null
+          : clonePublicTreeNodes(this._lastAppliedParentPublicNodes),
     };
   }
 
@@ -1367,7 +1460,11 @@ export class BeeKEM {
    * Generate fresh key pairs along our direct path and encrypt each
    * to the corresponding sibling subtree's resolution key.
    */
-  private async _updatePath(parentTreeHash: Uint8Array): Promise<{
+  private async _updatePath(
+    parentTreeHash: Uint8Array,
+    parentNumLeaves: number,
+    parentPublicNodes: Map<number, TreeNode>,
+  ): Promise<{
     pathUpdate: PathUpdateV2;
     rootSecret: Uint8Array;
   }> {
@@ -1476,6 +1573,8 @@ export class BeeKEM {
     this._generation = nextGeneration;
     this._lastAppliedV2UpdateDigest = null;
     this._lastAppliedParentTreeHash = new Uint8Array(parentTreeHash);
+    this._lastAppliedParentNumLeaves = parentNumLeaves;
+    this._lastAppliedParentPublicNodes = parentPublicNodes;
     return { pathUpdate, rootSecret };
   }
 

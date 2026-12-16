@@ -77,6 +77,20 @@ export function createDocumentStore<Doc, Change, PublicKey>(
   let connected = 0;
   let generation = 0;
   let activeGeneration: number | undefined;
+  let openingHandle: DocumentHandle<Doc, Change, PublicKey> | undefined;
+  const closingHandles = new WeakMap<object, Promise<void>>();
+  const closeHandleOnce = (
+    handle: DocumentHandle<Doc, Change, PublicKey>,
+  ): Promise<void> => {
+    const existing = closingHandles.get(handle);
+    if (existing) return existing;
+    const closing = Promise.resolve(handle.close()).then(
+      () => undefined,
+      () => undefined,
+    );
+    closingHandles.set(handle, closing);
+    return closing;
+  };
   const closeScheduler = new CloseDelayScheduler();
   let tail = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -195,20 +209,25 @@ export function createDocumentStore<Doc, Change, PublicKey>(
       }
       opening();
       let latest: { readers: PublicKey[]; writers: PublicKey[] } | undefined;
+      let currentHandle: DocumentHandle<Doc, Change, PublicKey> | undefined;
       try {
         if (!document) {
           const created = createHandle();
           document = 'then' in created ? await created : created;
         }
         const current = document;
+        currentHandle = current;
         if (gen !== generation) {
           if (manageLifecycle) {
             document = undefined;
-            await current.close().catch(() => {});
+            await closeHandleOnce(current);
           }
           return;
         }
-        if (current.retired === true) {
+        const isRetired = (
+          handle: DocumentHandle<Doc, Change, PublicKey> | undefined,
+        ): boolean => handle?.retired === true;
+        if (isRetired(current)) {
           opened = true;
           retire(new Error('Document handle was retired'));
           return;
@@ -240,14 +259,26 @@ export function createDocumentStore<Doc, Change, PublicKey>(
             scheduleClose();
           }
         });
-        if (manageLifecycle) await current.open();
+        if (manageLifecycle) {
+          openingHandle = current;
+          try {
+            await current.open();
+          } finally {
+            if (openingHandle === current) openingHandle = undefined;
+          }
+        }
         if (gen !== generation) {
           current.unsubscribe(id);
           current.unsubscribeDeliveryState(id);
           if (manageLifecycle) {
             document = undefined;
-            await current.close().catch(() => {});
+            await closeHandleOnce(current);
           }
+          return;
+        }
+        if (isRetired(current)) {
+          opened = true;
+          retire(new Error('Document handle was retired'));
           return;
         }
         const [readers, writers] = await Promise.all([
@@ -259,8 +290,13 @@ export function createDocumentStore<Doc, Change, PublicKey>(
           current.unsubscribeDeliveryState(id);
           if (manageLifecycle) {
             document = undefined;
-            await current.close().catch(() => {});
+            await closeHandleOnce(current);
           }
+          return;
+        }
+        if (isRetired(current)) {
+          opened = true;
+          retire(new Error('Document handle was retired'));
           return;
         }
         opened = true;
@@ -273,6 +309,24 @@ export function createDocumentStore<Doc, Change, PublicKey>(
       } catch (cause) {
         opened = false;
         if (activeGeneration === gen) activeGeneration = undefined;
+        if (gen !== generation) {
+          currentHandle?.unsubscribe(id);
+          currentHandle?.unsubscribeDeliveryState(id);
+          if (manageLifecycle && currentHandle) {
+            if (document === currentHandle) document = undefined;
+            await closeHandleOnce(currentHandle);
+          }
+          return;
+        }
+        if (currentHandle?.retired === true) {
+          opened = true;
+          retire(
+            cause instanceof Error
+              ? cause
+              : new Error('Document handle was retired'),
+          );
+          return;
+        }
         return finishCleanup(
           manageLifecycle,
           [cause],
@@ -307,6 +361,11 @@ export function createDocumentStore<Doc, Change, PublicKey>(
       activeGeneration = undefined;
       started = false;
       closeScheduler.cancel();
+      if (manageLifecycle && openingHandle !== undefined) {
+        const toAbort = openingHandle;
+        openingHandle = undefined;
+        void closeHandleOnce(toAbort);
+      }
       return enqueue(deactivate);
     },
     connect() {

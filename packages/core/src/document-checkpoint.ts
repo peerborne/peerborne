@@ -202,12 +202,21 @@ export async function digestDocumentCheckpointPayload(
 export async function documentCheckpointCommitment(
   checkpoint: Uint8Array | DocumentCheckpoint,
 ): Promise<Uint8Array> {
-  if (ArrayBuffer.isView(checkpoint))
-    return digestDocumentCheckpointPayload(
-      captureEncryptedDocumentCheckpoint(checkpoint),
-    );
-  const { payload } = captureDocumentCheckpoint(checkpoint);
-  return digestDocumentCheckpointPayload(payload);
+  if (ArrayBuffer.isView(checkpoint)) {
+    const payload = captureEncryptedDocumentCheckpoint(checkpoint);
+    try {
+      return await digestDocumentCheckpointPayload(payload);
+    } finally {
+      payload.fill(0);
+    }
+  }
+  const { payload, signature } = captureDocumentCheckpoint(checkpoint);
+  try {
+    return await digestDocumentCheckpointPayload(payload);
+  } finally {
+    payload.fill(0);
+    signature.fill(0);
+  }
 }
 
 /**

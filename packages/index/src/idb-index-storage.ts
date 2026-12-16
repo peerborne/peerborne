@@ -256,14 +256,14 @@ export class IDBIndexStorage implements IndexStorage {
     }
     if (!this._db) throw new Error('IDBIndexStorage: failed to open database');
 
+    await this._initializeRows(indexName, fields, requestedPhysical, identity);
+
     this._fields.set(indexName, [...fields]);
     this._physicalIndexes.set(indexName, requestedPhysical.map((index) => ({
       name: index.name,
       fields: [...index.fields],
     })));
     this._initializedStores.add(indexName);
-
-    await this._initializeRows(indexName, fields, requestedPhysical, identity);
   }
 
   put(indexName: string, documentPath: string, fields: Record<string, unknown>): Promise<void> {

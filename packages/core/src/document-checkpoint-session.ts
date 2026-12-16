@@ -465,16 +465,17 @@ export async function restorePlaintextDocumentCheckpoint<
       'Legacy document operations are unavailable in coordinated mode',
     );
   const { payload, signature } = captureDocumentCheckpoint(checkpoint);
-  const commitment =
-    expectedCommitment === undefined
-      ? undefined
-      : copyUnsharedUint8Array(
-          expectedCommitment,
-          32,
-          32,
-          'Checkpoint commitment',
-        );
-  return doc._runStateMutation(async () => {
+  try {
+    const commitment =
+      expectedCommitment === undefined
+        ? undefined
+        : copyUnsharedUint8Array(
+            expectedCommitment,
+            32,
+            32,
+            'Checkpoint commitment',
+          );
+    return await doc._runStateMutation(async () => {
     if (doc._gcClosed) {
       throw new Error('Document is closed');
     }
@@ -713,5 +714,9 @@ export async function restorePlaintextDocumentCheckpoint<
     doc._createdLocally = restoredFounder;
     doc._invalidateWriterKeyCache();
     doc._localCheckpointReady = true;
-  });
+    });
+  } finally {
+    payload.fill(0);
+    signature.fill(0);
+  }
 }

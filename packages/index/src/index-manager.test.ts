@@ -987,5 +987,30 @@ describe('IndexManager', () => {
         }),
       ).rejects.toThrow('query does not resolve to a defined index');
     });
+
+    test('defineIndex notifies existing subscribers when initialization completes', async () => {
+      const observed: Array<unknown> = [];
+      const unsubscribe = manager.subscribe(
+        { version: 2, indexName: 'late-index', allowScan: true },
+        (result) => {
+          if (result !== undefined) observed.push(result);
+        },
+      );
+      try {
+        await manager.defineIndex({
+          version: 2,
+          name: 'late-index',
+          collectionPrefix: '/late/',
+          fields: [{ path: 'title', type: 'string' }],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(observed.length).toBeGreaterThanOrEqual(1);
+        expect(observed[observed.length - 1]).toEqual(
+          expect.objectContaining({ documents: [] }),
+        );
+      } finally {
+        unsubscribe();
+      }
+    });
   });
 });

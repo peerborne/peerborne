@@ -622,4 +622,52 @@ describe('UCANACL', () => {
     expect(listedIds).not.toContain(aliceB64);
     expect(listedIds).not.toContain(bobB64);
   });
+
+  test('grant rejects privilege escalation by a read-only delegate and deserializeUCAN rejects oversized input', async () => {
+    const root = await generateKeyPair();
+    const alice = await generateKeyPair();
+    const bob = await generateKeyPair();
+    const rootB64 = await publicKeyToBase64(root.publicKey);
+    const aliceB64 = await publicKeyToBase64(alice.publicKey);
+
+    const deserializePublicKey = async (base64Key: string): Promise<CryptoKey> => {
+      const bytes = Uint8Array.from(atob(base64Key), (c) => c.charCodeAt(0));
+      return crypto.subtle.importKey(
+        'raw',
+        bytes,
+        { name: 'ECDSA', namedCurve: 'P-384' },
+        true,
+        ['verify'],
+      );
+    };
+
+    const backingProvider = makeInMemoryBacking();
+    const provider = new UCANACLProvider(
+      backingProvider,
+      publicKeyToBase64,
+      deserializePublicKey,
+    );
+    const acl: UCANACL<string, CryptoKey> = provider.initialize();
+    await acl.add(root.publicKey);
+    await acl.grant(
+      alice.publicKey,
+      '/doc/read',
+      'doc-1',
+      root.privateKey,
+      rootB64,
+    );
+    const aliceEntry = await acl.getEntry(alice.publicKey);
+    await expect(
+      acl.grant(
+        bob.publicKey,
+        '/doc/admin',
+        'doc-1',
+        alice.privateKey,
+        aliceB64,
+        [serializeUCAN(aliceEntry!.ucan)],
+      ),
+    ).rejects.toThrow(/not authorized/);
+    expect(await acl.check(bob.publicKey, '/doc/admin')).toBe(false);
+    expect(() => deserializeUCAN('A'.repeat(65 * 1024))).toThrow(RangeError);
+  });
 });

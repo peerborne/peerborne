@@ -7,6 +7,7 @@ import { identify } from '@libp2p/identify'
 import { gossipsub } from '@libp2p/gossipsub'
 import { PUBSUB_PEER_DISCOVERY_TOPIC, loadConfig } from './config.js'
 import { relayPubsubOptions } from './libp2p-options.js'
+import { guardRelayPubsubMemory } from './server.js'
 
 const topic = '/peerborne/document/v3/proxy-reconnect-regression'
 
@@ -156,3 +157,24 @@ it('records every subscription within the Render per-peer auto-topic allowance',
     await relay.stop()
   }
 }, 15_000)
+
+it('returns a resolved promise when guardRelayPubsubMemory drops a disallowed topic', async () => {
+  const handled: string[] = []
+  const pubsub = {
+    async handleReceivedMessage(_from: unknown, msg: { topic?: string }) {
+      if (msg.topic) handled.push(msg.topic)
+    },
+  }
+  guardRelayPubsubMemory(pubsub, candidate => candidate === topic)
+  let controlHandled = false
+  const rpcMessages = [
+    { topic: '/peerborne/disallowed/topic' },
+    { topic },
+  ]
+  for (const message of rpcMessages) {
+    await pubsub.handleReceivedMessage('peer-1', message).catch(() => {})
+  }
+  controlHandled = true
+  expect(handled).toEqual([topic])
+  expect(controlHandled).toBe(true)
+})

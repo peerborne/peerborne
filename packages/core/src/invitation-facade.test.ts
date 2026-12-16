@@ -530,6 +530,35 @@ describe('unsent invitation acceptance rollback', () => {
       }
     },
   );
+
+  test('preserves unsent-acceptance rollback timer when offer is superseded by unrelated reader revocation', async () => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { peerborne, document, schedule } = scheduled(0);
+      const offerKey = 'superseded-offer';
+      const registration = {
+        offer: { expiresAtMs: Date.now() + 60_000 },
+        document,
+        readerRevocationCount: 0,
+      };
+      (peerborne as any)._invitationRegistry.set(offerKey, registration);
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'claimant-id',
+        'claimant',
+      );
+      document.readerRevocationCount = 1;
+      (peerborne as any)._invitations.pruneExpired(Date.now());
+      expect((peerborne as any)._invitationRegistry.has(offerKey)).toBe(false);
+      await jest.advanceTimersByTimeAsync(61_000);
+      expect(document.revokeUnacceptedInvitationMember).toHaveBeenCalledTimes(1);
+      expect(document.revokeUnacceptedInvitationMember).toHaveBeenCalledWith(
+        'claimant',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('invitation join retries', () => {

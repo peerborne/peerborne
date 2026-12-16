@@ -87,14 +87,14 @@ function boundedWebSockets(
   }) as ReturnType<typeof webSockets>
 }
 
-function guardRelayPubsubMemory(
+export function guardRelayPubsubMemory(
   pubsub: unknown,
   isAllowedTopic: (topic: string) => boolean,
   maxCacheBytes = MAX_GOSSIPSUB_MCACHE_BYTES,
 ): void {
   if (typeof pubsub !== 'object' || pubsub === null) return
   const target = pubsub as {
-    handleReceivedMessage?: (from: unknown, msg: { topic?: string }) => unknown
+    handleReceivedMessage?: (from: unknown, msg: { topic?: string }) => Promise<unknown>
     mcache?: {
       msgs: Map<string, { validated?: boolean; message?: { data?: Uint8Array } }>
       notValidatedCount: number
@@ -111,7 +111,7 @@ function guardRelayPubsubMemory(
     const originalHandle = target.handleReceivedMessage.bind(target)
     target.handleReceivedMessage = (from, msg) => {
       if (typeof msg?.topic !== 'string' || !isAllowedTopic(msg.topic)) {
-        return
+        return Promise.resolve()
       }
       return originalHandle(from, msg)
     }
