@@ -507,7 +507,14 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
         const readResponse = readUint8Iterable(
           (async function* () {
             for await (const chunk of source) {
-              if (chunk) responseDeadline.read(chunk.byteLength);
+              if (chunk) {
+                const chunkBytes =
+                  typeof (chunk as { byteLength?: number }).byteLength ===
+                  'number'
+                    ? (chunk as { byteLength: number }).byteLength
+                    : chunk.length;
+                responseDeadline.read(chunkBytes);
+              }
               yield chunk;
             }
           })(),

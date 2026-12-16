@@ -632,4 +632,64 @@ describe('invitation join retries', () => {
       assertInvitationAcceptanceMatches(fromRequest, offer, request),
     ).resolves.toBeUndefined();
   });
+
+  test('cancels scheduled rollback timers on document close and tracks timers per recipient', () => {
+    jest.useFakeTimers();
+    try {
+      const peerborne = createFacade();
+      const doc = {
+        documentPath: '/rollback-doc',
+        readerRevocationCount: 0,
+        revokeUnacceptedInvitationMember: jest.fn(async () => {}),
+      };
+      (peerborne as any)._documentRegistry.set(doc.documentPath, doc);
+      const offer = invitationOffer(9, doc.documentPath);
+      const registration = {
+        offer,
+        document: doc,
+        readerRevocationCount: 0,
+        beforeAcceptance: jest.fn(async () => {}),
+        rollbackTimers: new Map<string, ReturnType<typeof setTimeout>>(),
+        replayGuard: {},
+        acceptanceCoordinator: {},
+      };
+      (peerborne as any)._invitationRegistry.set('offer-9', registration);
+
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'recipient-a',
+        { id: 'a' },
+      );
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'recipient-b',
+        { id: 'b' },
+      );
+      expect(registration.rollbackTimers.size).toBe(2);
+
+      // Closing/unregistering the document clears every pending rollback timer.
+      peerborne.unregisterDocument(doc.documentPath, doc as never);
+      expect(registration.rollbackTimers.size).toBe(0);
+
+      jest.advanceTimersByTime(120_000);
+      expect(doc.revokeUnacceptedInvitationMember).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('rejects registering two active documents whose paths map to the same pubsub topic', () => {
+    const peerborne = createFacade();
+    const firstDoc = { documentPath: '/my-doc' } as never;
+    const secondDoc = { documentPath: 'my-doc' } as never;
+
+    peerborne.registerDocument('/my-doc', firstDoc);
+    expect(peerborne.hasLocalDocument('my-doc')).toBe(true);
+    expect(() => peerborne.registerDocument('my-doc', secondDoc)).toThrow(
+      /collides on pubsub topic/,
+    );
+
+    peerborne.unregisterDocument('/my-doc', firstDoc);
+    expect(() => peerborne.registerDocument('my-doc', secondDoc)).not.toThrow();
+  });
 });
