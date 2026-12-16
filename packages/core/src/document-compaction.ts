@@ -142,7 +142,7 @@ export async function documentCompactionUnservableChanges<DocType, ChangesType, 
     const boundary = snapshot?.lastChangeNodeCID;
     const inline = new Set<string>();
     const cited = new Set<string>();
-    if (message?.changes !== undefined)
+    if (message?.changes !== undefined) {
       for (const { nodeId, change } of collectBoundedChangeTree(
         message.changeId,
         message.changes,
@@ -150,6 +150,18 @@ export async function documentCompactionUnservableChanges<DocType, ChangesType, 
       ))
         if (nodeId !== undefined)
           (change === undefined ? cited : inline).add(nodeId);
+      if (boundary !== undefined) {
+        for (const { nodeId, kind, change } of collectBoundedChangeTree(
+          message.changeId,
+          message.changes,
+        ))
+          if (
+            nodeId !== undefined &&
+            (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode)
+          )
+            (change === undefined ? cited : inline).add(nodeId);
+      }
+    }
     for (const cid of inline) cited.delete(cid);
     const servable = async (cid: string): Promise<boolean> =>
       cid === boundary ||

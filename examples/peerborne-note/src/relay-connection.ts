@@ -74,9 +74,13 @@ export class NoteRelayConnector {
       onRefreshMembership: () => Promise<void>;
     },
   ) {
-    this.relayPeerId = relayMultiaddr?.slice(
-      relayMultiaddr.lastIndexOf('/p2p/') + 5,
-    );
+    const trimmed = relayMultiaddr?.trim();
+    const p2pMarkerIndex = trimmed ? trimmed.lastIndexOf('/p2p/') : -1;
+    const candidatePeerId =
+      trimmed && p2pMarkerIndex >= 0
+        ? trimmed.slice(p2pMarkerIndex + 5).split('/')[0]
+        : undefined;
+    this.relayPeerId = candidatePeerId || undefined;
   }
 
   get sharingActive(): boolean {

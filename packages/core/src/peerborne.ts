@@ -497,33 +497,38 @@ export class Peerborne<
     this._heliaNode = heliaNode;
     this._openedStores = openedStores;
 
-    this.libp2p.addEventListener('peer:connect', (event) => {
-      const peerId = event.detail.toString();
-      if (!this._peerIds.includes(peerId)) {
-        this._peerIds.push(peerId);
-      }
-      for (const [, handler] of this._peerConnectHandlers) {
-        handler(peerId, event);
-      }
-    });
-    this.libp2p.addEventListener('peer:disconnect', (event) => {
-      const peerId = event.detail.toString();
-      const peerIndex = this._peerIds.indexOf(peerId);
-      if (peerIndex >= 0) {
-        this._peerIds.splice(peerIndex, 1);
-      }
-      for (const [, handler] of this._peerDisconnectHandlers) {
-        handler(peerId, event);
-      }
-    });
-    const existingPeers =
-      typeof this.libp2p.getPeers === 'function' ? this.libp2p.getPeers() : [];
-    this._peerIds = [
-      ...new Set(existingPeers.map((peer) => peer.toString())),
-    ];
-    this._peerId = this._heliaNode?.libp2p?.peerId;
+    try {
+      this.libp2p.addEventListener('peer:connect', (event) => {
+        const peerId = event.detail.toString();
+        if (!this._peerIds.includes(peerId)) {
+          this._peerIds.push(peerId);
+        }
+        for (const [, handler] of this._peerConnectHandlers) {
+          handler(peerId, event);
+        }
+      });
+      this.libp2p.addEventListener('peer:disconnect', (event) => {
+        const peerId = event.detail.toString();
+        const peerIndex = this._peerIds.indexOf(peerId);
+        if (peerIndex >= 0) {
+          this._peerIds.splice(peerIndex, 1);
+        }
+        for (const [, handler] of this._peerDisconnectHandlers) {
+          handler(peerId, event);
+        }
+      });
+      const existingPeers =
+        typeof this.libp2p.getPeers === 'function' ? this.libp2p.getPeers() : [];
+      this._peerIds = [
+        ...new Set(existingPeers.map((peer) => peer.toString())),
+      ];
+      this._peerId = this._heliaNode?.libp2p?.peerId;
 
-    await this._registerSharedProtocolHandlers();
+      await this._registerSharedProtocolHandlers();
+    } catch (error) {
+      await this._stopNode().catch(() => {});
+      throw error;
+    }
 
     console.log('Helia node initialized:', this._peerId);
   }

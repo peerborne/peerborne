@@ -25,7 +25,11 @@ export class BlindIndexQuery {
     entries: BlindIndexEntry[],
   ): Promise<BlindIndexEntry[]> {
     const queryToken = await this._provider.computeToken(fieldKey, value);
-    return entries.filter(entry => entry.blindIndexTokens[fieldPath] === queryToken);
+    return entries.filter(
+      (entry) =>
+        Object.hasOwn(entry.blindIndexTokens, fieldPath) &&
+        entry.blindIndexTokens[fieldPath] === queryToken,
+    );
   }
 
   /**
@@ -38,6 +42,10 @@ export class BlindIndexQuery {
     entries: BlindIndexEntry[],
   ): Promise<BlindIndexEntry[]> {
     const queryToken = await this._provider.computeCompoundToken(fieldKey, values);
-    return entries.filter(entry => entry.blindIndexTokens[tokenKey] === queryToken);
+    return entries.filter(
+      (entry) =>
+        Object.hasOwn(entry.blindIndexTokens, tokenKey) &&
+        entry.blindIndexTokens[tokenKey] === queryToken,
+    );
   }
 }

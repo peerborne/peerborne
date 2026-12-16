@@ -97,6 +97,11 @@ export async function createUCAN(
   };
 }
 
+const MAX_SERIALIZED_UCAN_LENGTH = 64 * 1024;
+const MAX_UCAN_CAPABILITIES = 64;
+const MAX_UCAN_PROOFS = 16;
+const MAX_UCAN_CHAIN_VALIDATIONS = 64;
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -139,6 +144,9 @@ function assertValidUCANShape(value: unknown): UCAN {
   if (!Array.isArray(value.capabilities)) {
     throw new TypeError('UCAN capabilities must be an array');
   }
+  if (value.capabilities.length > MAX_UCAN_CAPABILITIES) {
+    throw new RangeError(`UCAN capabilities exceed limit of ${MAX_UCAN_CAPABILITIES}`);
+  }
   for (const cap of value.capabilities) {
     if (
       !isPlainRecord(cap) ||
@@ -152,6 +160,9 @@ function assertValidUCANShape(value: unknown): UCAN {
   }
   if (!Array.isArray(value.proofs)) {
     throw new TypeError('UCAN proofs must be an array');
+  }
+  if (value.proofs.length > MAX_UCAN_PROOFS) {
+    throw new RangeError(`UCAN proofs exceed limit of ${MAX_UCAN_PROOFS}`);
   }
   for (const proof of value.proofs) {
     if (typeof proof !== 'string' || proof.length === 0) {
@@ -203,6 +214,10 @@ export async function validateUCANChain(
   resolvePublicKey: (base64Key: string) => Promise<CryptoKey>,
   maxDepth: number = 10,
   visited: Set<string> = new Set(),
+  state: {
+    remaining: number;
+    memo: Map<string, { valid: boolean; error?: string }>;
+  } = { remaining: MAX_UCAN_CHAIN_VALIDATIONS, memo: new Map() },
 ): Promise<{ valid: boolean; error?: string }> {
   if (!Number.isSafeInteger(maxDepth) || maxDepth <= 0) {
     return { valid: false, error: 'UCAN chain exceeds maximum depth' };
@@ -223,6 +238,14 @@ export async function validateUCANChain(
   if (visited.has(fingerprint)) {
     return { valid: false, error: 'Circular delegation detected in UCAN chain' };
   }
+  const cached = state.memo.get(fingerprint);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (state.remaining <= 0) {
+    return { valid: false, error: 'UCAN chain exceeds maximum validation budget' };
+  }
+  state.remaining--;
   visited.add(fingerprint);
 
   try {
@@ -262,7 +285,9 @@ export async function validateUCANChain(
       if (!arraysEqual(rootKeyBytes, issuerKeyBytes)) {
         return { valid: false, error: 'Root UCAN must be issued by document creator' };
       }
-      return { valid: true };
+      const ok = { valid: true };
+      state.memo.set(fingerprint, ok);
+      return ok;
     }
 
     // Validate proof chain and collect union of parent capabilities across valid proofs
@@ -288,6 +313,7 @@ export async function validateUCANChain(
         resolvePublicKey,
         maxDepth - 1,
         visited,
+        state,
       );
       if (proofResult.valid !== true) {
         return proofResult;
@@ -307,7 +333,9 @@ export async function validateUCANChain(
       };
     }
 
-    return { valid: true };
+    const ok = { valid: true };
+    state.memo.set(fingerprint, ok);
+    return ok;
   } finally {
     visited.delete(fingerprint);
   }
@@ -372,6 +400,14 @@ function deterministicStringify(ucan: UCAN): string {
  * Deserialize a UCAN from a Base64 string.
  */
 export function deserializeUCAN(encoded: string): UCAN {
+  if (typeof encoded !== 'string' || encoded.length === 0) {
+    throw new TypeError('Serialized UCAN must be a non-empty string');
+  }
+  if (encoded.length > MAX_SERIALIZED_UCAN_LENGTH) {
+    throw new RangeError(
+      `Serialized UCAN exceeds limit of ${MAX_SERIALIZED_UCAN_LENGTH} characters`,
+    );
+  }
   const parsed = JSON.parse(new TextDecoder().decode(base64ToUint8Array(encoded)));
   return assertValidUCANShape(parsed);
 }

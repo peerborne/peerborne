@@ -43,13 +43,32 @@ import { recordYjsOperationTargets } from './operation-targets.js';
 const MAX_YJS_DELETE_RANGE_CLOCKS = 64 * 1024 * 1024;
 const EMPTY_YJS_UPDATE_V2 = encodeStateAsUpdateV2(new Doc());
 
-function assertValidYjsUpdateDeleteSet(update: Uint8Array): void {
-  const { ds } = decodeUpdateV2(update);
-  for (const [, ranges] of ds.clients) {
+function assertValidYjsUpdate(update: Uint8Array): void {
+  const { structs, ds } = decodeUpdateV2(update);
+  for (const struct of structs) {
+    const { client, clock } = struct.id;
+    const len = struct.length;
+    if (
+      !Number.isSafeInteger(client) ||
+      client < 0 ||
+      !Number.isSafeInteger(clock) ||
+      clock < 0 ||
+      !Number.isSafeInteger(len) ||
+      len < 1 ||
+      !Number.isSafeInteger(clock + len) ||
+      len > MAX_YJS_DELETE_RANGE_CLOCKS
+    ) {
+      throw new RangeError('Yjs update struct range exceeds safe bounds');
+    }
+  }
+  for (const [client, ranges] of ds.clients) {
+    if (!Number.isSafeInteger(client) || client < 0) {
+      throw new RangeError('Yjs update delete-set client exceeds safe bounds');
+    }
     for (const { clock, len } of ranges) {
       if (
-        !Number.isInteger(clock) ||
-        !Number.isInteger(len) ||
+        !Number.isSafeInteger(clock) ||
+        !Number.isSafeInteger(len) ||
         clock < 0 ||
         len < 0 ||
         !Number.isSafeInteger(clock + len) ||
@@ -504,7 +523,7 @@ export class YjsProvider
     const prepareSnapshot = (changes: Uint8Array) => {
       const owned = new Uint8Array(changes);
       return stage((value) => {
-        assertValidYjsUpdateDeleteSet(owned);
+        assertValidYjsUpdate(owned);
         applyUpdateV2(value, owned);
         return owned;
       });
@@ -528,7 +547,7 @@ export class YjsProvider
       prepareRemote: (changes, options) => {
         const owned = new Uint8Array(changes);
         return stage((value) => {
-          assertValidYjsUpdateDeleteSet(owned);
+          assertValidYjsUpdate(owned);
           applyUpdateV2(value, owned);
           return owned;
         }, options);
@@ -601,7 +620,7 @@ export class YjsProvider
   }
 
   remoteChange(document: Doc, changes: Uint8Array): Doc {
-    assertValidYjsUpdateDeleteSet(changes);
+    assertValidYjsUpdate(changes);
     applyUpdateV2(document, changes);
     return document;
   }

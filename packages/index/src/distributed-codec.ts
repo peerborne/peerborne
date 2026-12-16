@@ -16,6 +16,9 @@ export function encodeJson(value: unknown): Uint8Array {
 export function parseBoundedJson(input: unknown, maxBytes: number): unknown {
   let bytes: Uint8Array;
   if (typeof input === 'string') {
+    if (input.length === 0 || input.length > maxBytes) {
+      throw new TypeError('message size is invalid');
+    }
     bytes = new TextEncoder().encode(input);
   } else if (input instanceof Uint8Array) {
     bytes = input;

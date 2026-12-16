@@ -14,6 +14,7 @@ import {
   awaitDocumentActivation,
   joinDocumentActivation,
   releaseDocumentOnLastUnsubscribe,
+  retireDocumentActivation,
 } from './document-activation.js';
 import {
   getPeerborneDocumentCacheKey,
@@ -258,8 +259,7 @@ export function usePeerborneDocumentState<
       Promise.resolve(docRef.change(fn, message))
         .then(() => {
           if (docRef.retired) {
-            hookCaches.openTasks.delete(documentPath);
-            hookCaches.openTaskResults.delete(documentPath);
+            retireDocumentActivation(hookCaches, documentPath, docRef);
             deleteCacheEntry(setDocCache, documentCacheKey);
             deleteCacheEntry(setDocDataCache, documentCacheKey);
             deleteCacheEntry(setDocReadersCache, documentCacheKey);
@@ -268,8 +268,7 @@ export function usePeerborneDocumentState<
         })
         .catch((error: unknown) => {
           if (docRef.retired) {
-            hookCaches.openTasks.delete(documentPath);
-            hookCaches.openTaskResults.delete(documentPath);
+            retireDocumentActivation(hookCaches, documentPath, docRef);
             deleteCacheEntry(setDocCache, documentCacheKey);
             deleteCacheEntry(setDocDataCache, documentCacheKey);
             deleteCacheEntry(setDocReadersCache, documentCacheKey);

@@ -4556,4 +4556,31 @@ describe('YjsProvider pending isolation, delete-set bounds, and ACL clientID pre
       new Set([boundActor]),
     );
   });
+
+  test('remoteChange and session reject updates whose struct clock+length overflows MAX_SAFE_INTEGER', () => {
+    const encoder = new UpdateEncoderV2();
+    // 1 struct client with 1 GC struct at clock MAX_SAFE_INTEGER - 2, length 10
+    encoding.writeVarUint(encoder.restEncoder, 1);
+    encoding.writeVarUint(encoder.restEncoder, 1);
+    encoder.writeClient(7);
+    encoding.writeVarUint(encoder.restEncoder, Number.MAX_SAFE_INTEGER - 2);
+    encoder.writeInfo(0); // GC struct
+    encoder.writeLen(10);
+    // 0 delete-set clients
+    encoding.writeVarUint(encoder.restEncoder, 0);
+    const overflowing = encoder.toUint8Array();
+
+    const provider = new YjsProvider();
+    const doc = provider.newDocument();
+    expect(() => provider.remoteChange(doc, overflowing)).toThrow(RangeError);
+    expect(() => provider.getSnapshot(doc)).not.toThrow();
+
+    const session = provider.createDocumentSession(doc);
+    try {
+      expect(() => session.prepareRemote(overflowing)).toThrow(RangeError);
+      expect(() => session.prepareSnapshot!(overflowing)).toThrow(RangeError);
+    } finally {
+      session.close();
+    }
+  });
 });

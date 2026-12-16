@@ -95,6 +95,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: npm-release-artifacts-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/peerborne-release/*.tgz
             ${{ runner.temp }}/peerborne-release/release-manifest.json

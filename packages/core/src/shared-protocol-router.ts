@@ -644,7 +644,15 @@ export function registerSharedProtocolHandlers<
       });
   };
 
+  const MAX_CONCURRENT_INVITATION_JOINS = 32;
+  let activeInvitationJoins = 0;
+
   const invitationJoinHandler = async (rawStream: Stream) => {
+    if (activeInvitationJoins >= MAX_CONCURRENT_INVITATION_JOINS) {
+      await abortRejectedSharedProtocolStream(rawStream, requestTimeoutMs);
+      return;
+    }
+    activeInvitationJoins++;
     try {
       await withInvitationProtocolStream(
         async () => rawStream,
@@ -668,6 +676,8 @@ export function registerSharedProtocolHandlers<
     } catch {
       // Unknown, expired, malformed, unauthorized, replayed, failed, and
       // timed-out requests all receive the same connection-level decline.
+    } finally {
+      activeInvitationJoins--;
     }
   };
 

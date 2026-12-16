@@ -372,8 +372,13 @@ function snapshotBoundedYjsACLState(doc: Doc, operation: string) {
   let structureCount = 0;
   for (const struct of decoded.structs) {
     if (
+      !Number.isSafeInteger(struct.id.client) ||
+      struct.id.client < 0 ||
+      !Number.isSafeInteger(struct.id.clock) ||
+      struct.id.clock < 0 ||
       !Number.isSafeInteger(struct.length) ||
       struct.length < 1 ||
+      !Number.isSafeInteger(struct.id.clock + struct.length) ||
       struct.length > MAX_YJS_ACL_STRUCTURES - structureCount
     ) {
       throw new RangeError(
@@ -382,11 +387,19 @@ function snapshotBoundedYjsACLState(doc: Doc, operation: string) {
     }
     structureCount += struct.length;
   }
-  for (const ranges of decoded.ds.clients.values()) {
+  for (const [client, ranges] of decoded.ds.clients) {
+    if (!Number.isSafeInteger(client) || client < 0) {
+      throw new RangeError(
+        `Cannot ${operation}: Yjs ACL retained state exceeds safe client bounds`,
+      );
+    }
     for (const range of ranges) {
       if (
+        !Number.isSafeInteger(range.clock) ||
+        range.clock < 0 ||
         !Number.isSafeInteger(range.len) ||
         range.len < 1 ||
+        !Number.isSafeInteger(range.clock + range.len) ||
         range.len > MAX_YJS_ACL_STRUCTURES - structureCount
       ) {
         throw new RangeError(

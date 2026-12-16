@@ -50,7 +50,7 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
   _adoptWaitingNode(cid: string): void;
   _antiEntropy?: AntiEntropy;
   _appliedSnapshotSource?: object;
-  _applyCollectedACL(entries: readonly BoundedChangeTreeEntry<ChangesType>[], assertStillActive?: () => void, signal?: AbortSignal, signer?: string): Promise<void>;
+  _applyCollectedACL(entries: readonly BoundedChangeTreeEntry<ChangesType>[], assertStillActive?: () => void, signal?: AbortSignal, signer?: string, mergedCids?: string[]): Promise<void>;
   _applyGossipFrame(queued: QueuedGossipFrame<ChangesType>): Promise<boolean>;
   _applyGossipFrames(frames: readonly QueuedGossipFrame<ChangesType>[]): Promise<void>;
   _applyRemoteBatch(plan: readonly PlannedGossipFrame<ChangesType>[]): Promise<number>;
@@ -72,7 +72,7 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
   readonly _changesSerializer: ChangesSerializer<ChangesType>;
   _changesSinceSnapshot: number;
   _claimQueuedGossipFrames(first: QueuedGossipFrame<ChangesType>): QueuedGossipFrame<ChangesType>[];
-  _collectACLFromTree(node: CRDTChangeNode<ChangesType>, rootId?: string): {
+  _collectACLFromTree(node: CRDTChangeNode<ChangesType>, rootId?: string, prefetchedACLChanges?: ReadonlyMap<string, ChangesType>): {
     readonly aclEntries: BoundedChangeTreeEntry<ChangesType>[];
     readonly hasACLNodes: boolean;
     readonly changes: CRDTChangeNode<ChangesType>;
@@ -229,6 +229,7 @@ export interface DocumentChangeFetchOptions<DocumentKey> {
   readonly maxAggregateBlockBytes?: number;
   readonly aggregateBudget?: DocumentChangeFetchBudget;
   readonly prefetchedBlocks?: ReadonlyMap<string, Uint8Array>;
+  readonly prefetchedACLChanges?: ReadonlyMap<string, unknown>;
   /** Bounds for blocks not prefetched; a sync without one starts its own. */
   readonly remoteFetches?: RemoteBlockFetchScope;
   readonly getKey?: (keyID: Uint8Array) => DocumentKey | undefined;
@@ -246,6 +247,7 @@ export interface QueuedGossipFrame<ChangesType> {
   readonly frameBytes?: number;
   readonly frame?: Uint8Array;
   readonly prefetchedBlocks?: ReadonlyMap<string, Uint8Array>;
+  readonly prefetchedACLChanges?: ReadonlyMap<string, unknown>;
   readonly remoteFetches?: RemoteBlockFetchScope;
   position?: number;
   settled?: { readonly applied: boolean } | { readonly error: unknown };
@@ -1482,6 +1484,7 @@ export function documentDagSyncCollectACLFromTree<DocType, ChangesType, ChangeFn
   doc: DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
   node: CRDTChangeNode<ChangesType>,
   rootId?: string,
+  prefetchedACLChanges?: ReadonlyMap<string, ChangesType>,
 ): {
     readonly aclEntries: BoundedChangeTreeEntry<ChangesType>[];
     readonly hasACLNodes: boolean;
@@ -1493,9 +1496,26 @@ export function documentDagSyncCollectACLFromTree<DocType, ChangesType, ChangeFn
     // Reject conflicting descriptions of one content-addressed node before
     // the ACL pre-pass can apply any of them.
     validateRemoteSyncTreeAliases(rootId, changes);
+    const resolvedEntries =
+      prefetchedACLChanges === undefined || prefetchedACLChanges.size === 0
+        ? entries
+        : entries.map((entry) => {
+            if (
+              entry.change !== undefined ||
+              entry.nodeId === undefined ||
+              (entry.kind !== crdtWriterChangeNode &&
+                entry.kind !== crdtReaderChangeNode)
+            ) {
+              return entry;
+            }
+            const prefetched = prefetchedACLChanges.get(entry.nodeId);
+            return prefetched === undefined
+              ? entry
+              : { ...entry, change: prefetched };
+          });
     return {
       aclEntries: doc._orderACLAncestorsFirst(
-        entries.filter(
+        resolvedEntries.filter(
           ({ kind, change }) =>
             change !== undefined &&
             (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode),
@@ -1518,6 +1538,7 @@ export async function documentDagSyncApplyCollectedACL<DocType, ChangesType, Cha
   assertStillActive?: () => void,
   signal?: AbortSignal,
   signer?: string,
+  mergedCids?: string[],
 ): Promise<void> {
     for (const { nodeId, kind, change } of entries) {
       assertStillActive?.();
@@ -1528,7 +1549,7 @@ export async function documentDagSyncApplyCollectedACL<DocType, ChangesType, Cha
       )
         continue;
       if (kind === crdtWriterChangeNode || kind === crdtReaderChangeNode) {
-        await doc._mergeRemoteACL(
+        const merged = await doc._mergeRemoteACL(
           kind,
           nodeId,
           change,
@@ -1536,6 +1557,9 @@ export async function documentDagSyncApplyCollectedACL<DocType, ChangesType, Cha
           assertStillActive,
           signal,
         );
+        if (merged && nodeId !== undefined) {
+          mergedCids?.push(nodeId);
+        }
       }
       assertStillActive?.();
     }
@@ -2388,6 +2412,9 @@ export async function documentDagSyncSyncUnlocked<DocType, ChangesType, ChangeFn
       changeTreePreflight = doc._collectACLFromTree(
         incomingChanges,
         incomingChangeId,
+        changeFetchOptions.prefetchedACLChanges as
+          | ReadonlyMap<string, ChangesType>
+          | undefined,
       );
     }
     assertStillActive();
@@ -2442,6 +2469,7 @@ export async function documentDagSyncSyncUnlocked<DocType, ChangesType, ChangeFn
     // idempotent, so re-applying them in _syncDocumentChanges() is safe.
     // It runs before the keychain commit so a rejected ACL merge leaves the
     // keychain unchanged.
+    const mergedPrePassACLCids: string[] = [];
     if (changeTreePreflight && changeTreePreflight.aclEntries.length > 0) {
       await doc._admitACLEntries(
         incomingChangeId,
@@ -2455,6 +2483,7 @@ export async function documentDagSyncSyncUnlocked<DocType, ChangesType, ChangeFn
         assertStillActive,
         changeFetchOptions.signal,
         signer,
+        mergedPrePassACLCids,
       );
       assertStillActive();
     }
@@ -2680,6 +2709,9 @@ export async function documentDagSyncSyncUnlocked<DocType, ChangesType, ChangeFn
         );
       } finally {
         remoteFetches?.end();
+      }
+      for (const cid of mergedPrePassACLCids) {
+        doc._hashes.add(cid);
       }
       assertStillActive();
     }

@@ -308,11 +308,21 @@ export class InvitationSessionManager<
   pruneExpired(now = Date.now()): void {
     const documentRegistry = this.host.getDocumentRegistry();
     for (const [offerKey, registration] of this.invitationRegistry) {
+      const unregistered =
+        documentRegistry.get(registration.document.documentPath) !==
+        registration.document;
+      const superseded =
+        registration.readerRevocationCount !== undefined &&
+        registration.document.readerRevocationCount !==
+          registration.readerRevocationCount;
       if (
         registration.offer.expiresAtMs <= now ||
-        documentRegistry.get(registration.document.documentPath) !==
-          registration.document
+        unregistered ||
+        superseded
       ) {
+        if (unregistered || superseded) {
+          this.clearRegistrationRollbackTimers(registration);
+        }
         this.invitationRegistry.delete(offerKey);
       }
     }
@@ -548,6 +558,7 @@ export class InvitationSessionManager<
         registration.readerRevocationCount
     ) {
       if (registration !== undefined && registration === expected) {
+        this.clearRegistrationRollbackTimers(registration);
         this.invitationRegistry.delete(offerKey);
       }
       throw new Error('Invitation offer is unavailable');

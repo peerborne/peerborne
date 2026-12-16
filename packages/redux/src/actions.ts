@@ -320,6 +320,11 @@ export function openDocumentAsync<
         );
         try {
           await documentRef[initialization]();
+          if (documentRef.retired) {
+            throw new Error(
+              `Document ${documentId} was retired during initialization`,
+            );
+          }
         } catch (error) {
           documentRef.unsubscribe(documentId);
           await documentRef.close().catch(() => undefined);
@@ -497,28 +502,34 @@ export function changeDocumentAsync<
   ChangeDocumentAction<DocType> | CloseDocumentAction
 > {
   return async (dispatch, getState) => {
-    const { documents } = requirePeerborneState(selectPeerborneState, getState());
+    const { node, documents } = requirePeerborneState(
+      selectPeerborneState,
+      getState(),
+    );
     if (documents[documentId] && documents[documentId].documentRef) {
       const documentRef = documents[documentId].documentRef;
-      const cleanupIfRetired = () => {
+      const cleanupIfRetired = async () => {
         if (!documentRef.retired) return false;
-        const latest = requirePeerborneState(
-          selectPeerborneState,
-          getState(),
-        ).documents[documentId];
-        if (latest?.documentRef === documentRef) {
-          releaseDocument(documentRef, documentId);
-          dispatch(closeDocument(documentId, captureTrace()));
-        }
+        await enqueueDocumentOperation(node, documentId, async () => {
+          const latest = requirePeerborneState(
+            selectPeerborneState,
+            getState(),
+          ).documents[documentId];
+          if (latest?.documentRef === documentRef) {
+            releaseDocument(documentRef, documentId);
+            dispatch(closeDocument(documentId, captureTrace()));
+          }
+          await Promise.resolve(documentRef.close?.()).catch(() => undefined);
+        });
         return true;
       };
       try {
         await documentRef.change(changeFn, message);
       } catch (error) {
-        cleanupIfRetired();
+        await cleanupIfRetired();
         throw error;
       }
-      if (cleanupIfRetired()) {
+      if (await cleanupIfRetired()) {
         throw new Error(`Document ${documentId} was retired during change`);
       }
       const latest = requirePeerborneState(

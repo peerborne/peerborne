@@ -1417,6 +1417,7 @@ export class PeerborneDocument<
   // Handler for listening for sync messages on the document topic. Is `undefined` until
   // the document is `.open()`-ed.
   private _pubsubHandler: EventHandler<CustomEvent<Message>> | undefined;
+  private _subscribedPubsub: GossipSub | undefined;
   private readonly _coordinatedTransport?: CoordinatedTransportSession<
     DocType,
     ChangesType,
@@ -1719,8 +1720,8 @@ export class PeerborneDocument<
       : documentTopic(this.documentPath);
   }
 
-  private async _shuffledPeers(onlyPeer?: string) {
-    return documentLoadClientShuffledPeers(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, onlyPeer);
+  private async _shuffledPeers(onlyPeer?: string, signal?: AbortSignal) {
+    return documentLoadClientShuffledPeers(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, onlyPeer, signal);
   }
 
   /**
@@ -1733,8 +1734,9 @@ export class PeerborneDocument<
    */
   private async _mayServeDocumentLoad(
     connection: Pick<Connection, 'remotePeer'>,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    return documentLoadResponderMayServeDocumentLoad(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, connection);
+    return documentLoadResponderMayServeDocumentLoad(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, connection, signal);
   }
 
   private _assertDocumentStateNotPoisoned(): void {
@@ -2742,12 +2744,13 @@ export class PeerborneDocument<
   private _collectACLFromTree(
     node: CRDTChangeNode<ChangesType>,
     rootId?: string,
+    prefetchedACLChanges?: ReadonlyMap<string, ChangesType>,
   ): {
     readonly aclEntries: BoundedChangeTreeEntry<ChangesType>[];
     readonly hasACLNodes: boolean;
     readonly changes: CRDTChangeNode<ChangesType>;
   } {
-    return documentDagSyncCollectACLFromTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, node, rootId);
+    return documentDagSyncCollectACLFromTree(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, node, rootId, prefetchedACLChanges);
   }
 
   /** Reorder the ACL entries `select` names into causal-ancestors-first order. */
@@ -2771,8 +2774,9 @@ export class PeerborneDocument<
     assertStillActive?: () => void,
     signal?: AbortSignal,
     signer?: string,
+    mergedCids?: string[],
   ): Promise<void> {
-    return documentDagSyncApplyCollectedACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, entries, assertStillActive, signal, signer);
+    return documentDagSyncApplyCollectedACL(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, entries, assertStillActive, signal, signer, mergedCids);
   }
 
   /**
@@ -3417,8 +3421,9 @@ export class PeerborneDocument<
     message: CRDTSyncMessage<ChangesType>,
     prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
     signal?: AbortSignal,
+    options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> },
   ): Promise<boolean> {
-    return documentLoadResponderIsServedSnapshotSignedByServedWriter(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, message, prefetchedBlocks, signal);
+    return documentLoadResponderIsServedSnapshotSignedByServedWriter(this as unknown as DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, message, prefetchedBlocks, signal, options);
   }
 
   /**
@@ -3430,8 +3435,9 @@ export class PeerborneDocument<
     message: CRDTSyncMessage<ChangesType>,
     prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
     signal?: AbortSignal,
+    options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> },
   ): Promise<PublicKey[]> {
-    return documentLoadClientWritersEstablishedByLoadResponse(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, prefetchedBlocks, signal);
+    return documentLoadClientWritersEstablishedByLoadResponse(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, message, prefetchedBlocks, signal, options);
   }
 
   /** The ACL nodes the tree at `rootId` cites and nowhere carries inline. */
@@ -4063,8 +4069,9 @@ export class PeerborneDocument<
     peer: import('@multiformats/multiaddr').Multiaddr,
     serializedRequest: Uint8Array,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<SignerAttributedLoadQuorumVote | null> {
-    return documentLoadClientRaceSecurityAdvertiseProbe(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, peer, serializedRequest, timeoutMs);
+    return documentLoadClientRaceSecurityAdvertiseProbe(this as unknown as DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, session, peer, serializedRequest, timeoutMs, signal);
   }
 
   /**
@@ -4980,6 +4987,7 @@ export class PeerborneDocument<
       // Subscribe to pubsub topic.
       // Cast required: EventHandler<CustomEvent<Message>> is incompatible with PubSubBaseProtocol's
       // addEventListener due to duplicate @libp2p/interface versions in the dependency tree
+      this._subscribedPubsub = pubsub;
       pubsub.addEventListener('message', this._pubsubHandler as EventListener);
       pubsub.subscribe(this._topic);
       this._subscribed = true;
@@ -5261,33 +5269,41 @@ export class PeerborneDocument<
     // Use the cached topic for cleanup; it is initialized in the constructor.
     const topic = this._topic;
 
-    this._coordinatedTransport?.detachListeners(
-      this.swarm.heliaNode.libp2p.services.pubsub as GossipSub,
-      topic,
-    );
+    let closePubsub = this._subscribedPubsub;
+    if (!closePubsub) {
+      try {
+        closePubsub = this.swarm.heliaNode.libp2p.services.pubsub as GossipSub;
+      } catch {
+        closePubsub = undefined;
+      }
+    }
+    if (closePubsub) {
+      this._coordinatedTransport?.detachListeners(closePubsub, topic);
+    }
 
     if (this._pubsubHandler) {
-      const pubsub = this.swarm.heliaNode.libp2p.services
-        .pubsub as GossipSub;
+      const pubsub = closePubsub;
 
       // Only unsubscribe if this instance actually subscribed. If open()
       // failed before pubsub.subscribe() completed, unsubscribing here
       // would remove a subscription belonging to another instance.
       if (this._subscribed) {
-        pubsub.unsubscribe(topic);
+        pubsub?.unsubscribe(topic);
         this._subscribed = false;
       }
 
       // Cast required: see addEventListener comment above
-      pubsub.removeEventListener('message', this._pubsubHandler as EventListener);
+      pubsub?.removeEventListener('message', this._pubsubHandler as EventListener);
 
       if (
         this._topicValidator &&
-        pubsub.topicValidators?.get(topic) === this._topicValidator
+        pubsub?.topicValidators?.get(topic) === this._topicValidator
       ) {
         pubsub.topicValidators.delete(topic);
       }
       this._topicValidator = undefined;
+      this._pubsubHandler = undefined;
+      this._subscribedPubsub = undefined;
     }
 
     // Unregister this document from the shared V2 protocol handler registry.

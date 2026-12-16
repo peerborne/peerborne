@@ -57,6 +57,12 @@ export async function createYjsEditorBridge<PublicKey>(
   let failed = false;
   let failure: unknown;
   let destroying: Promise<void> | undefined;
+  let actorReleased = false;
+  const releaseActorOnce = () => {
+    if (actorReleased || actor === undefined) return;
+    actorReleased = true;
+    source.releaseActor(actor);
+  };
 
   const receive = () => {
     if (failed || destroying !== undefined) return;
@@ -86,6 +92,7 @@ export async function createYjsEditorBridge<PublicKey>(
           failure = error;
           document.off('updateV2', send);
           source.unsubscribe(id);
+          releaseActorOnce();
           options.onError?.(error);
         }
         throw error;
@@ -100,7 +107,7 @@ export async function createYjsEditorBridge<PublicKey>(
   } catch (error) {
     source.unsubscribe(id);
     document.off('updateV2', send);
-    if (actor !== undefined) source.releaseActor(actor);
+    releaseActorOnce();
     document.destroy();
     throw error;
   }
@@ -113,7 +120,7 @@ export async function createYjsEditorBridge<PublicKey>(
         source.unsubscribe(id);
         document.off('updateV2', send);
         destroying = pending.finally(() => {
-          if (actor !== undefined) source.releaseActor(actor);
+          releaseActorOnce();
           document.destroy();
         });
       }

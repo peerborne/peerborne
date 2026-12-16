@@ -32,9 +32,12 @@ export async function mountEditorView(
     throw error;
   }
   const render = () => {
-    root.querySelector('output')!.textContent = richText
-      ? session.document.document.getXmlFragment('content').toString()
-      : session.document.document.getText('body').toString();
+    const doc = session.store.getSnapshot().data;
+    root.querySelector('output')!.textContent = doc
+      ? richText
+        ? doc.getXmlFragment('content').toString()
+        : doc.getText('body').toString()
+      : '';
   };
   const unsubscribe = session.store.subscribe(render);
   const button = root.querySelector('button')!;

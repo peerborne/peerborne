@@ -107,6 +107,39 @@ export function joinDocumentActivation<
  * Awaits a shared activation task, evicting failed tasks and following a
  * replacement task that superseded the one joined while `isActive()` is true.
  */
+export function retireDocumentActivation(
+  hookCaches: PeerborneHookCaches,
+  documentPath: string,
+  docRef: PeerborneDocument<any, any, any, any, any, any>,
+): void {
+  const {
+    openTasks,
+    openTaskResults,
+    closingTasks,
+    retainedDocuments,
+    retentionTimers,
+  } = hookCaches;
+  clearTimeout(retentionTimers.get(documentPath));
+  retentionTimers.delete(documentPath);
+  retainedDocuments.delete(docRef);
+  docRef.unsubscribeDeliveryState?.(RETAINED_DOCUMENT_SUBSCRIPTION);
+  openTasks.delete(documentPath);
+  openTaskResults.delete(documentPath);
+  if (typeof docRef.close === 'function') {
+    const previous = closingTasks.get(documentPath);
+    const closing = Promise.resolve(previous)
+      .catch(() => {})
+      .then(() => docRef.close())
+      .catch(() => {})
+      .finally(() => {
+        if (closingTasks.get(documentPath) === closing) {
+          closingTasks.delete(documentPath);
+        }
+      });
+    closingTasks.set(documentPath, closing);
+  }
+}
+
 export async function awaitDocumentActivation<
   DocType,
   ChangesType,
@@ -149,7 +182,7 @@ export async function awaitDocumentActivation<
     const result = await task;
     if (result.docRef?.retired) {
       if (openTasks.get(documentPath) === task) {
-        openTasks.delete(documentPath);
+        retireDocumentActivation(hookCaches, documentPath, result.docRef);
       }
       throw new Error(`Document ${documentPath} was retired`);
     }
