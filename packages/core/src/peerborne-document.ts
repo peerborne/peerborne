@@ -1232,8 +1232,9 @@ export class PeerborneDocument<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
   >;
-  // Encrypted frames whose roots are heads here, with their serialized
-  // signers, oldest first, for writers that reopen without them.
+  // Encrypted frames whose roots are heads here or wait for a dependency, with
+  // their serialized signers, oldest first, for writers that reopen without
+  // them.
   private _heldFrames?: Map<
     string,
     { readonly frame: Uint8Array; readonly signer: string }
@@ -1267,7 +1268,8 @@ export class PeerborneDocument<
   // (`unmerged`), and nodes that reference such a change in a delivered tree.
   // They stay out of `_hashes`, so checkpoints never claim them and later
   // messages are walked through them. Load completeness checks count them as
-  // delivered.
+  // delivered. A waiting document change delivered inline keeps the
+  // `parents` its node cites, which it references once recorded.
   private _waiting?: {
     readonly entries: Map<
       string,
@@ -1275,6 +1277,7 @@ export class PeerborneDocument<
         readonly kind: CRDTChangeNodeKind;
         readonly changes?: ChangesType;
         readonly unmerged?: true;
+        readonly parents?: readonly string[];
       }
     >;
     order: string[];
@@ -2513,8 +2516,9 @@ export class PeerborneDocument<
     kind: CRDTChangeNodeKind,
     changes?: ChangesType,
     unmerged?: true,
+    parents?: readonly string[],
   ): void {
-    documentDagSyncNoteWaiting(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, kind, changes, unmerged);
+    documentDagSyncNoteWaiting(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, kind, changes, unmerged, parents);
   }
 
   /**
@@ -2556,31 +2560,38 @@ export class PeerborneDocument<
   /**
    * Record the waiting document changes the CRDT has integrated since they
    * were applied, whichever message supplied the dependency, and stop waiting
-   * for those it discarded. Each waiting change is checked once. Changes
-   * wait newest first only within the message that delivered them, so the
-   * changes whose delivered history is kept and that no other kept history
-   * cites become tips last, and stay recent tips that carry that history.
+   * for those it discarded. Each waiting change is checked once, and once
+   * recorded hides the parents it cites as heads. Changes wait newest first
+   * only within the message that delivered them, so the changes with a kept
+   * delivered history that no other recorded change's history cites become
+   * tips last, and stay recent tips that carry that history. A change whose
+   * own history was not kept takes its part of the history kept for a
+   * change that still waits.
    */
   private _recordIntegratedWaitingChanges(): string[] {
     return documentDagSyncRecordIntegratedWaitingChanges(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>);
   }
 
   /**
-   * Keep the delivered history of the document changes in `waiting`, which
-   * this tree delivered and which wait for a dependency, within one change
+   * Keep the delivered history of the document changes `nodes` carry, which
+   * one tree delivered and which wait for a dependency, within one change
    * frame in all.
    */
   private _rememberWaitingNodes(
-    rootId: string | undefined,
-    root: CRDTChangeNode<ChangesType>,
-    waiting: ReadonlySet<string>,
+    nodes: ReadonlyMap<string, CRDTChangeNode<ChangesType>>,
   ): void {
-    documentDagSyncRememberWaitingNodes(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, rootId, root, waiting);
+    documentDagSyncRememberWaitingNodes(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, nodes);
   }
 
-  /** Make the delivered history of a waiting change recorded now its tip's. */
-  private _adoptWaitingNode(cid: string): void {
-    documentDagSyncAdoptWaitingNode(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid);
+  /** Make `history`, of a waiting change recorded now, its tip's. */
+  private _adoptWaitingNode(
+    cid: string,
+    history: {
+      readonly node: CRDTChangeNode<ChangesType>;
+      readonly bytes: number;
+    },
+  ): void {
+    documentDagSyncAdoptWaitingNode(this as unknown as DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>, cid, history);
   }
 
   /**
@@ -4428,8 +4439,9 @@ export class PeerborneDocument<
 
   /**
    * Keep the frame that delivered `message`, byte for byte, while its root
-   * is one of this replica's heads, so the writer that signed it can recover
-   * the change after reopening from an earlier checkpoint.
+   * is one of this replica's heads or waits for a dependency, so the writer
+   * that signed it can recover the change after reopening from an earlier
+   * checkpoint.
    */
   private async _holdFrame(
     message: CRDTSyncMessage<ChangesType>,
