@@ -405,7 +405,7 @@ export function registerSharedProtocolHandlers<
                 console.warn(
                   'Shared doc-load handler: no document registered, dropping',
                 );
-                await writeStream(stream, [] as Iterable<Uint8Array>);
+                await writeStream(response, [] as Iterable<Uint8Array>);
                 return;
               }
               if (invitationCatchUp) {
@@ -468,7 +468,7 @@ export function registerSharedProtocolHandlers<
               console.warn(
                 'Shared snapshot-load handler: no document registered, dropping',
               );
-              await writeStream(stream, [] as Iterable<Uint8Array>);
+              await writeStream(response, [] as Iterable<Uint8Array>);
               return;
             }
             await doc.handleSnapshotLoadRequestData(
@@ -622,15 +622,15 @@ export function registerSharedProtocolHandlers<
           stream,
           requestTimeoutMs,
           'security-advertise',
-          async (admission) => {
+          async (admission, response) => {
             const doc = host.documentRegistry.get(request.documentId);
             if (!doc) {
-              await writeStream(stream, [] as Iterable<Uint8Array>);
+              await writeStream(response, [] as Iterable<Uint8Array>);
               return;
             }
             await doc.handleSecurityAdvertiseRequestData(
               request,
-              stream,
+              response,
               admission,
             );
           },

@@ -1,7 +1,7 @@
 import type { ConnectionProgress } from '@peerborne/core';
 import { rendezvousForCircuitReservation } from './invitation-link.js';
 
-export const RESERVATION_TIMEOUT_MS = 45_000;
+export const RESERVATION_TIMEOUT_MS = 65_000;
 
 export interface RelayPeerborneHost {
   readonly peerId: { toString(): string };

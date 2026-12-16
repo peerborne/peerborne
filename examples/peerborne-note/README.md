@@ -96,8 +96,8 @@ VITE_PEERBORNE_RELAY_MULTIADDR=/dns4/relay.example.com/tcp/443/wss/p2p/12D3KooW.
   yarn workspace @peerborne/peerborne-note build:deployment
 ```
 
-Invitation preparation uses one 45-second relay deadline and at most three
-transport attempts. Five-second retry delays respect the demo relay's burst
+Invitation preparation uses one 65-second relay deadline and at most three
+transport attempts. Ten-second retry delays respect the demo relay's burst
 limit. Relay reservation and invitation creation failures have separate,
 redacted console diagnostics; automatic retry stops before offer creation.
 

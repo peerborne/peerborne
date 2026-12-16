@@ -356,11 +356,14 @@ export function useVaultDocumentState(
   };
   return [
     current?.document,
-    (change: (doc: Y.Doc) => void) => {
-      if (!current) return;
-      void session
+    (change: (doc: Y.Doc) => void): Promise<void> => {
+      if (!current) return Promise.resolve();
+      return session
         .mutate(path, (doc) => doc.change(change), true)
-        .catch(() => undefined);
+        .then(
+          () => undefined,
+          () => undefined,
+        );
     },
     {
       docRef: current?.doc,
