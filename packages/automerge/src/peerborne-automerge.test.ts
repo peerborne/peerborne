@@ -281,6 +281,38 @@ describe('AutomergeProvider', () => {
     }
   });
 
+  test('applySnapshot always merges through document when a snapshot contains trailing chunks', () => {
+    const provider = new AutomergeProvider<Record<string, unknown>>();
+    const base = automergeFrom<Record<string, unknown>>(
+      { count: 0 },
+      { actor: '01'.repeat(16) },
+    );
+    const next = automergeChange(
+      automergeClone(base, { actor: '02'.repeat(16) }),
+      (doc) => {
+        doc.count = 1;
+      },
+    );
+    const trailingChange = getAutomergeChanges(base, next)[0]!;
+    const baseSave = automergeSave(base);
+    const multiChunk = new Uint8Array(baseSave.byteLength + trailingChange.byteLength);
+    multiChunk.set(baseSave, 0);
+    multiChunk.set(trailingChange, baseSave.byteLength);
+
+    const appliedToEmpty = provider.applySnapshot(provider.newDocument(), [
+      multiChunk as unknown as BinaryChange,
+    ]);
+    expect(appliedToEmpty).toEqual({ count: 1 });
+    expect(provider.hasPendingChanges(appliedToEmpty)).toBe(false);
+
+    const appliedToBase = provider.applySnapshot(
+      automergeClone(base, { actor: '03'.repeat(16) }),
+      [multiChunk as unknown as BinaryChange],
+    );
+    expect(appliedToBase).toEqual({ count: 1 });
+    expect(provider.hasPendingChanges(appliedToBase)).toBe(false);
+  });
+
   test('getChangesSinceSnapshot returns a few changes a document added after a snapshot it holds', () => {
     const text = () =>
       Buffer.from(crypto.getRandomValues(new Uint8Array(3000))).toString(
@@ -4779,6 +4811,24 @@ describe('AutomergeJSONSerializer', () => {
       );
     },
   );
+
+  test('deserializeSyncMessage rejects non-canonical base64 in binary fields', () => {
+    for (const payload of [
+      { signatureContext: 'ordinary-sync-v1', documentId: 'doc', eciesSealed: 'AB==' },
+      { signatureContext: 'ordinary-sync-v1', documentId: 'doc', eciesSealed: 'AA== ' },
+      { signatureContext: 'ordinary-sync-v1', documentId: 'doc', keychainChanges: ['AB=='] },
+      {
+        signatureContext: 'ordinary-sync-v1',
+        documentId: 'doc',
+        snapshot: { state: ['AA=='], lastChangeNodeCID: 'cid', compactedCount: 1, signature: 'AB==', timestamp: 1 },
+      },
+    ]) {
+      const wire = buildWire(payload as Record<string, unknown>);
+      expect(() => serializer.deserializeSyncMessage(wire)).toThrow(
+        /Invalid sync message.*canonical base64/,
+      );
+    }
+  });
 
   // Quorum frontier binding wire-encoding (#186 / #189 §5.4.2). The `tips`
   // field carries an explicit string[] of CIDs on load responses so the

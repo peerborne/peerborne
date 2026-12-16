@@ -55,6 +55,11 @@ export async function startReadinessServer(
     sendJson(response, 404, { status: 'not-found' }, includeBody)
   })
 
+  server.maxConnections = 64
+  server.headersTimeout = 5_000
+  server.requestTimeout = 5_000
+  server.keepAliveTimeout = 1_000
+
   server.listen(port, host)
   await once(server, 'listening')
   const address = server.address()
@@ -80,6 +85,7 @@ export async function startReadinessServer(
       }
       const closed = once(server, 'close')
       server.close()
+      server.closeAllConnections?.()
       await closed
     },
   }

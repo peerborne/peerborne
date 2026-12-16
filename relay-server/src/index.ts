@@ -1,11 +1,5 @@
 import { startRelayServer } from './server.js'
 
-export {
-  startRelayServer,
-  type RelayServerHandle,
-  type StartRelayServerOptions,
-} from './server.js'
-
 startRelayServer().catch(() => {
   // Startup errors can contain environment values and identity paths.
   console.error(

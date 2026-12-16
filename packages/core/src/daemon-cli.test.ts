@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import {
@@ -158,4 +159,46 @@ describe('parsePeerborneDaemonArgs', () => {
       expect(result.stderr).toContain('Duplicate document path "/shared"');
     }
   });
+
+  test('runPeerborneDaemon stops the node and exits cleanly when --doc fails to open', () => {
+    const script = `
+      import { runPeerborneDaemon } from './src/daemon-cli.ts';
+      await runPeerborneDaemon({
+        binaryName: 'peerborne-test-d',
+        packageMetaUrl: import.meta.url,
+        argv: ['--doc', '/nonexistent-doc', '--allow-local'],
+        env: {},
+        createAdapters: () => ({
+          crdt: {
+            newDocument: () => ({}),
+            localChange: (d) => [d, new Uint8Array()],
+            remoteChange: (d) => d,
+            getHistory: () => new Uint8Array(),
+          },
+          serializer: {
+            serializeChanges: (c) => c,
+            deserializeChanges: (c) => c,
+            serializeSyncMessage: () => new Uint8Array(),
+            deserializeSyncMessage: () => ({}),
+            serializeLoadRequest: () => new Uint8Array(),
+            deserializeLoadRequest: () => ({}),
+          },
+          acl: { create: () => { throw new Error('boom during doc open'); } },
+          keychain: { create: () => ({}) },
+        }),
+      });
+    `;
+    const result = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script],
+      {
+        cwd: resolve(__dirname, '..'),
+        encoding: 'utf8',
+        timeout: 20_000,
+      },
+    );
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Failed to start node:');
+  }, 25_000);
 });

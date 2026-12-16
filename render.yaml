@@ -38,11 +38,11 @@ services:
       - key: RELAY_MAX_RESERVATIONS
         value: '16'
       - key: RELAY_MAX_CIRCUIT_BYTES
-        value: '1048576'
+        value: '8388608'
       - key: RELAY_MAX_CIRCUIT_DURATION_MS
         value: '300000'
       - key: RELAY_RESERVATION_TTL_MS
-        value: '300000'
+        value: '600000'
       - key: RELAY_MAX_INBOUND_HOP_STREAMS
         value: '2'
       - key: RELAY_MAX_OUTBOUND_HOP_STREAMS

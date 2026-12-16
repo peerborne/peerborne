@@ -44,6 +44,7 @@ export function usePeerborne<
 
   useEffect(() => {
     let cancelled = false;
+    setPeerborne(undefined);
     let created:
       | Peerborne<
           DocType,

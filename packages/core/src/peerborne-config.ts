@@ -18,7 +18,8 @@ import { webSockets } from '@libp2p/websockets';
 import { identify } from '@libp2p/identify';
 import { dcutr } from '@libp2p/dcutr';
 import { autoNAT } from '@libp2p/autonat';
-import { gossipsub } from '@libp2p/gossipsub';
+import { gossipsub, type GossipsubOpts } from '@libp2p/gossipsub';
+import type { RPC } from '@libp2p/gossipsub/message';
 import { kadDHT } from '@libp2p/kad-dht';
 import { ping } from '@libp2p/ping';
 import { ipnsSelector } from 'ipns/selector';
@@ -34,6 +35,276 @@ import {
 } from './document-topic.js';
 import { hasBootstrapPeers } from './bootstrap-config.js';
 import { denyBrowserLocalNetworkDial } from './dial-policy.js';
+
+const MAX_GOSSIPSUB_RPC_BYTES = 4 * 1024 * 1024;
+const GOSSIPSUB_CONTROL_FIELD_BYTES = 5;
+const wrappedGossipSubServices = new WeakSet<object>();
+
+function varintBytes(value: number): number {
+  let bytes = 1;
+  for (let rest = value; rest >= 0x80; rest = Math.floor(rest / 0x80)) {
+    bytes++;
+  }
+  return bytes;
+}
+
+function rpcFieldBytes(length: number): number {
+  return 1 + varintBytes(length) + length;
+}
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function utf8FieldBytes(value: string | undefined): number {
+  if (value == null) return 0;
+  return rpcFieldBytes(utf8ByteLength(value));
+}
+
+function bytesFieldBytes(value: Uint8Array | undefined): number {
+  if (value == null) return 0;
+  return rpcFieldBytes(value.byteLength);
+}
+
+function estimateSubOptsBytes(sub: RPC.SubOpts): number {
+  return (sub.subscribe !== undefined ? 2 : 0) + utf8FieldBytes(sub.topic);
+}
+
+function estimateMessageBytes(msg: RPC.Message): number {
+  return (
+    bytesFieldBytes(msg.from) +
+    bytesFieldBytes(msg.data) +
+    bytesFieldBytes(msg.seqno) +
+    utf8FieldBytes(msg.topic) +
+    bytesFieldBytes(msg.signature) +
+    bytesFieldBytes(msg.key)
+  );
+}
+
+function estimateControlEntryBytes(
+  kind: 'ihave' | 'iwant' | 'graft' | 'prune' | 'idontwant',
+  entry: unknown,
+): number {
+  if (kind === 'ihave') {
+    const e = entry as RPC.ControlIHave;
+    let len = utf8FieldBytes(e.topicID);
+    for (const id of e.messageIDs ?? []) len += bytesFieldBytes(id);
+    return len;
+  }
+  if (kind === 'iwant' || kind === 'idontwant') {
+    const e = entry as RPC.ControlIWant;
+    let len = 0;
+    for (const id of e.messageIDs ?? []) len += bytesFieldBytes(id);
+    return len;
+  }
+  if (kind === 'graft') {
+    return utf8FieldBytes((entry as RPC.ControlGraft).topicID);
+  }
+  const e = entry as RPC.ControlPrune;
+  let len = utf8FieldBytes(e.topicID) + (e.backoff !== undefined ? 11 : 0);
+  for (const peer of e.peers ?? []) {
+    len += rpcFieldBytes(
+      bytesFieldBytes(peer.peerID) + bytesFieldBytes(peer.signedPeerRecord),
+    );
+  }
+  return len;
+}
+
+function estimateRpcBytes(rpc: RPC): number {
+  let total = 0;
+  for (const sub of rpc.subscriptions ?? []) {
+    total += rpcFieldBytes(estimateSubOptsBytes(sub));
+  }
+  for (const msg of rpc.messages ?? []) {
+    total += rpcFieldBytes(estimateMessageBytes(msg));
+  }
+  if (rpc.control != null) {
+    let ctrlBytes = 0;
+    for (const kind of ['ihave', 'iwant', 'graft', 'prune', 'idontwant'] as const) {
+      for (const entry of rpc.control[kind] ?? []) {
+        ctrlBytes += rpcFieldBytes(estimateControlEntryBytes(kind, entry));
+      }
+    }
+    if (ctrlBytes > 0) total += GOSSIPSUB_CONTROL_FIELD_BYTES + ctrlBytes;
+  }
+  return total;
+}
+
+function ensureRpcControl(rpc: RPC): RPC & { control: NonNullable<RPC['control']> } {
+  if (rpc.control == null) {
+    rpc.control = {
+      ihave: [],
+      iwant: [],
+      graft: [],
+      prune: [],
+      idontwant: [],
+    };
+  }
+  return rpc as RPC & { control: NonNullable<RPC['control']> };
+}
+
+/**
+ * Splits an outbound GossipSub RPC whose protobuf encoding exceeds `limit`
+ * (4 MiB for `it-length-prefixed`) into smaller RPCs that each fit, matching
+ * go-libp2p-pubsub's `fragmentRPC` so published npm consumers do not rely on a
+ * monorepo-only Yarn patch to `@libp2p/gossipsub`.
+ *
+ * @internal
+ */
+export function fragmentGossipSubRpc(
+  rpc: RPC,
+  limit: number = MAX_GOSSIPSUB_RPC_BYTES,
+): { rpcs: RPC[]; dropped: number } {
+  const rpcs: RPC[] = [];
+  let current: RPC | undefined;
+  let size = 0;
+  let dropped = 0;
+  const target = (bytes: number, control: boolean): RPC | undefined => {
+    const header =
+      control && current?.control === undefined
+        ? GOSSIPSUB_CONTROL_FIELD_BYTES
+        : 0;
+    if (current !== undefined && size + header + bytes <= limit) {
+      size += header + bytes;
+      return current;
+    }
+    const alone = (control ? GOSSIPSUB_CONTROL_FIELD_BYTES : 0) + bytes;
+    if (alone > limit) {
+      dropped++;
+      return undefined;
+    }
+    current = { subscriptions: [], messages: [] };
+    rpcs.push(current);
+    size = alone;
+    return current;
+  };
+  for (const subscription of rpc.subscriptions ?? []) {
+    target(
+      rpcFieldBytes(estimateSubOptsBytes(subscription)),
+      false,
+    )?.subscriptions.push(subscription);
+  }
+  for (const message of rpc.messages ?? []) {
+    target(
+      rpcFieldBytes(estimateMessageBytes(message)),
+      false,
+    )?.messages.push(message);
+  }
+  if (rpc.control != null) {
+    for (const kind of ['ihave', 'iwant', 'graft', 'prune', 'idontwant'] as const) {
+      for (const entry of rpc.control[kind] ?? []) {
+        const out = target(
+          rpcFieldBytes(estimateControlEntryBytes(kind, entry)),
+          true,
+        );
+        if (out !== undefined) {
+          (ensureRpcControl(out).control[kind] as unknown[]).push(entry);
+        }
+      }
+    }
+  }
+  return { rpcs, dropped };
+}
+
+function wrapGossipSubSendRpc(service: unknown): void {
+  if (
+    typeof service !== 'object' ||
+    service === null ||
+    wrappedGossipSubServices.has(service)
+  ) {
+    return;
+  }
+  const target = service as {
+    sendRpc?: (id: string, rpc: RPC) => boolean;
+    streamsOutbound?: Map<string, unknown>;
+    control?: Map<string, unknown>;
+    gossip?: Map<string, unknown>;
+    piggybackControl?: (id: string, outRpc: RPC, ctrl: unknown) => void;
+    piggybackGossip?: (id: string, outRpc: RPC, ihave: unknown) => void;
+    log?: { error?: (...args: unknown[]) => void };
+  };
+  if (typeof target.sendRpc !== 'function') return;
+  wrappedGossipSubServices.add(service);
+  const originalSendRpc = target.sendRpc;
+  target.sendRpc = function sendFragmentedRpc(id: string, rpc: RPC): boolean {
+    if (!this.streamsOutbound?.get(id)) {
+      return originalSendRpc.call(this, id, rpc);
+    }
+    const ctrl = this.control?.get(id);
+    if (ctrl != null && typeof this.piggybackControl === 'function') {
+      this.piggybackControl(id, rpc, ctrl);
+      this.control?.delete(id);
+    }
+    const ihave = this.gossip?.get(id);
+    if (ihave != null && typeof this.piggybackGossip === 'function') {
+      this.piggybackGossip(id, rpc, ihave);
+      this.gossip?.delete(id);
+    }
+    const restorePending = () => {
+      if (ctrl != null && this.control && !this.control.has(id)) {
+        this.control.set(id, ctrl);
+      }
+      if (ihave != null && this.gossip && !this.gossip.has(id)) {
+        this.gossip.set(id, ihave);
+      }
+    };
+    if (estimateRpcBytes(rpc) <= MAX_GOSSIPSUB_RPC_BYTES) {
+      const ok = originalSendRpc.call(this, id, rpc);
+      if (!ok) restorePending();
+      return ok;
+    }
+    const { rpcs, dropped } = fragmentGossipSubRpc(
+      rpc,
+      MAX_GOSSIPSUB_RPC_BYTES,
+    );
+    if (dropped > 0) {
+      this.log?.error?.(
+        'Cannot send %d RPC entries longer than %d bytes to %s',
+        dropped,
+        MAX_GOSSIPSUB_RPC_BYTES,
+        id,
+      );
+    }
+    for (const part of rpcs) {
+      if (!originalSendRpc.call(this, id, part)) {
+        restorePending();
+        return false;
+      }
+    }
+    return dropped === 0;
+  };
+}
+
+/** @internal */
+export function fragmentedGossipsub(
+  opts?: Partial<GossipsubOpts>,
+): ReturnType<typeof gossipsub> {
+  const factory = gossipsub(opts);
+  return ((components: Parameters<typeof factory>[0]) => {
+    const service = factory(components);
+    wrapGossipSubSendRpc(service);
+    return service;
+  }) as ReturnType<typeof gossipsub>;
+}
 
 /**
  * Project-local ICE-server interface used in place of the DOM lib's
@@ -275,7 +546,7 @@ export const defaultConfig = (
           autoNAT: autoNAT(),
           // Required capability for the Kademlia DHT service in libp2p v3.
           ping: ping(),
-          pubsub: gossipsub({
+          pubsub: fragmentedGossipsub({
             allowPublishToZeroTopicPeers: true,
             runOnLimitedConnection: true,
             emitSelf: false,

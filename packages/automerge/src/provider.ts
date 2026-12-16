@@ -364,7 +364,8 @@ export class AutomergeProvider<T = any>
         'Automerge snapshot must contain exactly one Uint8Array save',
       );
     }
-    const loaded = load<T>(snapshot[0] as unknown as Uint8Array, {
+    const raw = snapshot[0] as unknown as Uint8Array;
+    const loaded = load<T>(raw, {
       actor: getActorId(document),
     });
     let keepLoaded = false;
@@ -379,7 +380,9 @@ export class AutomergeProvider<T = any>
           'Automerge snapshot changes do not match its actor table',
         );
       }
-      if (getMissingDeps(loaded, []).length !== 0) return merge(document, loaded);
+      const hasTrailingChunks = automergeChunkLength(raw) !== raw.byteLength;
+      if (hasTrailingChunks || getMissingDeps(loaded, []).length !== 0)
+        return merge(document, loaded);
       const queued = getMissingDeps(document, []).length !== 0;
       if (!queued && getHeads(document).length === 0) {
         keepLoaded = true;

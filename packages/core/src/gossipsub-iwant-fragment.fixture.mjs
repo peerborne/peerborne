@@ -10,7 +10,12 @@ import { tcp } from '@libp2p/tcp';
 import { createLibp2p } from 'libp2p';
 import { MAX_DOCUMENT_SECURITY_FRAME_BYTES } from './document-security-wire.ts';
 import { MAX_GOSSIP_SYNC_MESSAGE_BYTES } from './gossip-frame.ts';
-import { defaultBootstrapConfig } from './peerborne-config.ts';
+import { RPC } from '@libp2p/gossipsub/message';
+import {
+  defaultBootstrapConfig,
+  defaultConfig,
+  fragmentGossipSubRpc,
+} from './peerborne-config.ts';
 import { defaultNodeConfig } from './peerborne-node.ts';
 
 const TOPIC = '/peerborne/document/v3/iwant-fragment';
@@ -105,5 +110,89 @@ test('a gossip-only member receives frames whose IWANT reply exceeds one RPC', a
     );
   } finally {
     await Promise.all([member.stop(), author.stop(), hub.stop()]);
+  }
+});
+
+test('fragmentGossipSubRpc and default configs fragment >4 MiB outbound RPCs without a Yarn patch', () => {
+  const payload = new Uint8Array(1_600_000).fill(0x5a);
+  const rpc = {
+    subscriptions: [{ subscribe: true, topic: TOPIC }],
+    messages: [
+      { topic: TOPIC, data: payload },
+      { topic: TOPIC, data: payload },
+      { topic: TOPIC, data: payload },
+    ],
+    control: {
+      ihave: [{ topicID: TOPIC, messageIDs: [new Uint8Array([1, 2, 3])] }],
+      iwant: [{ messageIDs: [new Uint8Array([4, 5, 6])] }],
+      graft: [{ topicID: TOPIC }],
+      prune: [],
+      idontwant: [],
+    },
+  };
+  const limit = 4 * 1024 * 1024;
+  assert.ok(RPC.encode(rpc).length > limit);
+  const { rpcs, dropped } = fragmentGossipSubRpc(rpc, limit);
+  assert.equal(dropped, 0);
+  assert.ok(rpcs.length >= 2);
+  for (const part of rpcs) {
+    assert.ok(RPC.encode(part).length <= limit);
+  }
+
+  const oversized = fragmentGossipSubRpc(
+    {
+      subscriptions: [{ subscribe: true, topic: TOPIC }],
+      messages: [
+        { topic: TOPIC, data: new Uint8Array(2048) },
+        { topic: TOPIC, data: new Uint8Array(128) },
+      ],
+    },
+    1024,
+  );
+  assert.equal(oversized.dropped, 1);
+  assert.equal(oversized.rpcs.length, 1);
+  assert.equal(oversized.rpcs[0].messages.length, 1);
+
+  const mockComponents = {
+    peerId: {
+      toString: () => '12D3KooWTestPeer',
+      toMultihash: () => ({ bytes: new Uint8Array([1, 2, 3]) }),
+      publicKey: { type: 'Ed25519', raw: new Uint8Array(32) },
+    },
+    registrar: { handle() {}, unhandle() {}, register() {}, unregister() {} },
+    connectionManager: { getConnections: () => [] },
+    peerStore: {},
+    events: new EventTarget(),
+    logger: {
+      forComponent: () => Object.assign(() => {}, { error() {}, trace() {} }),
+    },
+    metrics: undefined,
+  };
+
+  for (const factory of [
+    defaultConfig(defaultBootstrapConfig([])).helia.libp2p.services.pubsub,
+    defaultNodeConfig(defaultBootstrapConfig([])).helia.libp2p.services.pubsub,
+  ]) {
+    const service = factory(mockComponents);
+    const pushed = [];
+    service.streamsOutbound.set('peer-1', {
+      push(data) {
+        pushed.push(data);
+        return true;
+      },
+    });
+    const ok = service.sendRpc('peer-1', {
+      subscriptions: [],
+      messages: [
+        { topic: TOPIC, data: payload },
+        { topic: TOPIC, data: payload },
+        { topic: TOPIC, data: payload },
+      ],
+    });
+    assert.equal(ok, true);
+    assert.ok(pushed.length >= 2);
+    for (const frame of pushed) {
+      assert.ok(frame.byteLength <= limit);
+    }
   }
 });

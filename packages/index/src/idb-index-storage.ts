@@ -125,9 +125,22 @@ export class IDBIndexStorage implements IndexStorage {
   private _db: IDBPDatabase | null = null;
   private _initializedStores: Set<string> = new Set();
   private _initializationTail: Promise<void> = Promise.resolve();
+  private _initializingCount = 0;
   private _physicalIndexes: Map<string, IndexKeyDefinition[]> = new Map();
   private _fields: Map<string, IndexFieldDefinition[]> = new Map();
   private _activeOps: Set<Promise<unknown>> = new Set();
+
+  private _runOp<T>(operation: () => Promise<T>): Promise<T> {
+    if (this._initializingCount === 0) {
+      return this._trackOp(operation);
+    }
+    return (async () => {
+      while (this._initializingCount > 0) {
+        await this._initializationTail;
+      }
+      return this._trackOp(operation);
+    })();
+  }
 
   private _trackOp<T>(operation: () => Promise<T>): Promise<T> {
     const promise = operation();
@@ -156,8 +169,14 @@ export class IDBIndexStorage implements IndexStorage {
     if (!identity || !Array.isArray(physicalIndexes)) {
       return Promise.reject(new TypeError('Index initialization requires physical indexes and a schema identity'));
     }
-    const operation = this._initializationTail.then(() =>
-      this._initialize(indexName, fields, physicalIndexes, identity));
+    this._initializingCount++;
+    const operation = this._initializationTail.then(async () => {
+      try {
+        await this._initialize(indexName, fields, physicalIndexes, identity);
+      } finally {
+        this._initializingCount--;
+      }
+    });
     this._initializationTail = operation.then(() => undefined, () => undefined);
     return operation;
   }
@@ -169,7 +188,7 @@ export class IDBIndexStorage implements IndexStorage {
     identity: StorageSchemaIdentity,
   ): Promise<void> {
     const requestedPhysical = physicalIndexes;
-    if (this._activeOps.size > 0) {
+    while (this._activeOps.size > 0) {
       await Promise.allSettled([...this._activeOps]);
     }
     if (this._db) {
@@ -247,9 +266,8 @@ export class IDBIndexStorage implements IndexStorage {
     await this._initializeRows(indexName, fields, requestedPhysical, identity);
   }
 
-  async put(indexName: string, documentPath: string, fields: Record<string, unknown>): Promise<void> {
-    await this._initializationTail;
-    return this._trackOp(async () => {
+  put(indexName: string, documentPath: string, fields: Record<string, unknown>): Promise<void> {
+    return this._runOp(async () => {
       const db = this._getDB();
       const copy = structuredClone(fields);
       await db.put(indexName, {
@@ -260,17 +278,15 @@ export class IDBIndexStorage implements IndexStorage {
     });
   }
 
-  async delete(indexName: string, documentPath: string): Promise<void> {
-    await this._initializationTail;
-    return this._trackOp(async () => {
+  delete(indexName: string, documentPath: string): Promise<void> {
+    return this._runOp(async () => {
       const db = this._getDB();
       await db.delete(indexName, documentPath);
     });
   }
 
-  async execute(request: StorageQueryRequest): Promise<StorageQueryResult> {
-    await this._initializationTail;
-    return this._trackOp(async () => {
+  execute(request: StorageQueryRequest): Promise<StorageQueryResult> {
+    return this._runOp(async () => {
       const db = this._getDB();
       if (!db.objectStoreNames.contains(request.definition.name)) {
         return finalizeQueryCandidates(request, [], 0, false);
@@ -321,9 +337,8 @@ export class IDBIndexStorage implements IndexStorage {
     });
   }
 
-  async get(indexName: string, documentPath: string): Promise<Record<string, unknown> | undefined> {
-    await this._initializationTail;
-    return this._trackOp(async () => {
+  get(indexName: string, documentPath: string): Promise<Record<string, unknown> | undefined> {
+    return this._runOp(async () => {
       const db = this._getDB();
 
       if (!db.objectStoreNames.contains(indexName)) return undefined;
@@ -333,9 +348,8 @@ export class IDBIndexStorage implements IndexStorage {
     });
   }
 
-  async clear(indexName: string): Promise<void> {
-    await this._initializationTail;
-    return this._trackOp(async () => {
+  clear(indexName: string): Promise<void> {
+    return this._runOp(async () => {
       const db = this._getDB();
       if (db.objectStoreNames.contains(indexName)) {
         await db.clear(indexName);
@@ -344,7 +358,12 @@ export class IDBIndexStorage implements IndexStorage {
   }
 
   async close(): Promise<void> {
-    await this._initializationTail;
+    while (this._initializingCount > 0) {
+      await this._initializationTail;
+    }
+    while (this._activeOps.size > 0) {
+      await Promise.allSettled([...this._activeOps]);
+    }
     if (this._db) {
       this._db.close();
       this._db = null;

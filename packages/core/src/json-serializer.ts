@@ -561,6 +561,33 @@ export abstract class EncodedChangesJSONSerializer<
     fieldLabel: 'snapshot.state' | 'keychainChanges',
   ): ChangesType;
 
+  protected decodeCanonicalBase64(
+    value: unknown,
+    field: string,
+    minBytes = 0,
+    maxBytes = MAX_SHARED_PROTOCOL_REQUEST_BYTES,
+  ): Uint8Array {
+    if (typeof value !== 'string') {
+      throw new Error(
+        `Invalid sync message: '${field}' must be a string when present (got ${describeValue(
+          value,
+        )})`,
+      );
+    }
+    const decoded = tryDecodeCanonicalBase64(value, maxBytes);
+    if (decoded === undefined || decoded.byteLength < minBytes) {
+      if (minBytes === maxBytes) {
+        throw new Error(
+          `Invalid sync message: '${field}' must be canonical base64 decoding to exactly ${minBytes} bytes`,
+        );
+      }
+      throw new Error(
+        `Invalid sync message: '${field}' must be canonical base64 decoding to ${minBytes}..${maxBytes} bytes`,
+      );
+    }
+    return decoded;
+  }
+
   override serializeSyncMessage(
     message: CRDTSyncMessage<ChangesType>,
   ): Uint8Array {
@@ -598,18 +625,56 @@ export abstract class EncodedChangesJSONSerializer<
           this.encodeChangesForWire(message.keychainChanges),
         welcomeEpochId:
           message.welcomeEpochId &&
-          Base64.fromUint8Array(message.welcomeEpochId),
+          Base64.fromUint8Array(
+            copyUnsharedUint8Array(
+              message.welcomeEpochId,
+              EPOCH_ID_LENGTH,
+              EPOCH_ID_LENGTH,
+              'welcomeEpochId',
+            ),
+          ),
         welcomeRecipient: message.welcomeRecipient,
         welcomeRecipientKemPublicKey:
           message.welcomeRecipientKemPublicKey &&
-          Base64.fromUint8Array(message.welcomeRecipientKemPublicKey),
+          Base64.fromUint8Array(
+            copyUnsharedUint8Array(
+              message.welcomeRecipientKemPublicKey,
+              ECIES_P256_PUBLIC_KEY_LENGTH,
+              ECIES_P256_PUBLIC_KEY_LENGTH,
+              'welcomeRecipientKemPublicKey',
+            ),
+          ),
         eciesSealed:
-          message.eciesSealed && Base64.fromUint8Array(message.eciesSealed),
+          message.eciesSealed &&
+          Base64.fromUint8Array(
+            copyUnsharedUint8Array(
+              message.eciesSealed,
+              1,
+              MAX_SHARED_PROTOCOL_REQUEST_BYTES,
+              'eciesSealed',
+            ),
+          ),
         pathUpdate: message.pathUpdate,
         pathUpdateEpochId:
           message.pathUpdateEpochId &&
-          Base64.fromUint8Array(message.pathUpdateEpochId),
-        tipsHash: message.tipsHash && Base64.fromUint8Array(message.tipsHash),
+          Base64.fromUint8Array(
+            copyUnsharedUint8Array(
+              message.pathUpdateEpochId,
+              EPOCH_ID_LENGTH,
+              EPOCH_ID_LENGTH,
+              'pathUpdateEpochId',
+            ),
+          ),
+        tipsHash:
+          message.tipsHash &&
+          Base64.fromUint8Array(
+            copyUnsharedUint8Array(
+              message.tipsHash,
+              TIPS_HASH_LENGTH,
+              TIPS_HASH_LENGTH,
+              'tipsHash',
+            ),
+          ),
         tips: message.tips,
         signerAuthority: message.signerAuthority,
         loadSecurityState:
@@ -712,14 +777,12 @@ export abstract class EncodedChangesJSONSerializer<
         );
       }
       if (snapshot.signature !== undefined) {
-        if (typeof snapshot.signature !== 'string') {
-          throw new Error(
-            `Invalid sync message: 'snapshot.signature' must be a string when present (got ${describeValue(
-              snapshot.signature,
-            )})`,
-          );
-        }
-        snapshot.signature = Base64.toUint8Array(snapshot.signature);
+        snapshot.signature = this.decodeCanonicalBase64(
+          snapshot.signature,
+          'snapshot.signature',
+          0,
+          4096,
+        );
       }
     }
 
@@ -734,21 +797,18 @@ export abstract class EncodedChangesJSONSerializer<
     const decodeOptionalBase64 = (
       value: unknown,
       field: string,
+      minBytes: number,
+      maxBytes: number,
     ): Uint8Array | undefined => {
       if (value === undefined) return undefined;
-      if (typeof value !== 'string') {
-        throw new Error(
-          `Invalid sync message: '${field}' must be a string when present (got ${describeValue(
-            value,
-          )})`,
-        );
-      }
-      return Base64.toUint8Array(value);
+      return this.decodeCanonicalBase64(value, field, minBytes, maxBytes);
     };
 
     const welcomeEpochId = decodeOptionalBase64(
       raw.welcomeEpochId,
       'welcomeEpochId',
+      EPOCH_ID_LENGTH,
+      EPOCH_ID_LENGTH,
     );
     let welcomeRecipient: string | undefined;
     if (raw.welcomeRecipient !== undefined) {
@@ -764,8 +824,15 @@ export abstract class EncodedChangesJSONSerializer<
     const welcomeRecipientKemPublicKey = decodeOptionalBase64(
       raw.welcomeRecipientKemPublicKey,
       'welcomeRecipientKemPublicKey',
+      ECIES_P256_PUBLIC_KEY_LENGTH,
+      ECIES_P256_PUBLIC_KEY_LENGTH,
     );
-    const eciesSealed = decodeOptionalBase64(raw.eciesSealed, 'eciesSealed');
+    const eciesSealed = decodeOptionalBase64(
+      raw.eciesSealed,
+      'eciesSealed',
+      1,
+      MAX_SHARED_PROTOCOL_REQUEST_BYTES,
+    );
 
     let pathUpdate: unknown;
     if (raw.pathUpdate !== undefined) {
@@ -785,14 +852,15 @@ export abstract class EncodedChangesJSONSerializer<
     const pathUpdateEpochId = decodeOptionalBase64(
       raw.pathUpdateEpochId,
       'pathUpdateEpochId',
+      EPOCH_ID_LENGTH,
+      EPOCH_ID_LENGTH,
     );
-    const tipsHash = decodeOptionalBase64(raw.tipsHash, 'tipsHash');
-    if (tipsHash !== undefined && tipsHash.length !== TIPS_HASH_LENGTH) {
-      throw new Error(
-        `Invalid sync message: 'tipsHash' must decode to exactly ` +
-          `${TIPS_HASH_LENGTH} bytes (SHA-256 digest); got ${tipsHash.length} bytes`,
-      );
-    }
+    const tipsHash = decodeOptionalBase64(
+      raw.tipsHash,
+      'tipsHash',
+      TIPS_HASH_LENGTH,
+      TIPS_HASH_LENGTH,
+    );
 
     let tips: string[] | undefined;
     if (raw.tips !== undefined) {

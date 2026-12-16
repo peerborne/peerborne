@@ -9,6 +9,7 @@ import { tcp } from '@libp2p/tcp'
 import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery'
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2'
 import * as fs from 'node:fs'
+import type * as net from 'node:net'
 import * as path from 'node:path'
 
 import { AutoTopicRegistry } from './auto-topic-registry.js'
@@ -37,6 +38,131 @@ export interface RelayServerHandle {
   stop(): Promise<void>
 }
 
+const WS_HANDSHAKE_TIMEOUT_MS = 5_000
+const MAX_GOSSIPSUB_MCACHE_BYTES = 32 * 1024 * 1024
+
+function boundedWebSockets(
+  handshakeTimeoutMs = WS_HANDSHAKE_TIMEOUT_MS,
+): ReturnType<typeof webSockets> {
+  const factory = webSockets()
+  return ((components: Parameters<typeof factory>[0]) => {
+    const transport = factory(components)
+    const originalCreateListener = transport.createListener.bind(transport)
+    transport.createListener = (options) => {
+      const listener = originalCreateListener(options) as ReturnType<
+        typeof transport.createListener
+      > & {
+        server?: net.Server
+      }
+      const pendingSockets = new Set<net.Socket>()
+      const tcpServer = listener.server
+      if (tcpServer && typeof tcpServer.on === 'function') {
+        tcpServer.on('connection', (socket: net.Socket) => {
+          pendingSockets.add(socket)
+          const timer = setTimeout(() => {
+            pendingSockets.delete(socket)
+            socket.destroy()
+          }, handshakeTimeoutMs)
+          timer.unref()
+          const cleanup = () => {
+            clearTimeout(timer)
+            pendingSockets.delete(socket)
+          }
+          socket.once('readable', cleanup)
+          socket.once('close', cleanup)
+          socket.once('error', cleanup)
+        })
+      }
+      const originalClose = listener.close.bind(listener)
+      listener.close = async () => {
+        for (const socket of pendingSockets) {
+          socket.destroy()
+        }
+        pendingSockets.clear()
+        return originalClose()
+      }
+      return listener
+    }
+    return transport
+  }) as ReturnType<typeof webSockets>
+}
+
+function guardRelayPubsubMemory(
+  pubsub: unknown,
+  isAllowedTopic: (topic: string) => boolean,
+  maxCacheBytes = MAX_GOSSIPSUB_MCACHE_BYTES,
+): void {
+  if (typeof pubsub !== 'object' || pubsub === null) return
+  const target = pubsub as {
+    handleReceivedMessage?: (from: unknown, msg: { topic?: string }) => unknown
+    mcache?: {
+      msgs: Map<string, { validated?: boolean; message?: { data?: Uint8Array } }>
+      notValidatedCount: number
+      put: (
+        messageId: { msgIdStr: string },
+        msg: { data?: Uint8Array },
+        validated?: boolean,
+      ) => boolean
+      shift: () => void
+      remove: (msgId: string) => unknown
+    }
+  }
+  if (typeof target.handleReceivedMessage === 'function') {
+    const originalHandle = target.handleReceivedMessage.bind(target)
+    target.handleReceivedMessage = (from, msg) => {
+      if (typeof msg?.topic !== 'string' || !isAllowedTopic(msg.topic)) {
+        return
+      }
+      return originalHandle(from, msg)
+    }
+  }
+  const mcache = target.mcache
+  if (mcache && mcache.msgs instanceof Map && typeof mcache.put === 'function') {
+    const sizes = new Map<string, number>()
+    let totalBytes = 0
+    const originalPut = mcache.put.bind(mcache)
+    const originalShift = mcache.shift.bind(mcache)
+    const originalRemove = mcache.remove.bind(mcache)
+    mcache.put = (messageId, msg, validated = false) => {
+      const inserted = originalPut(messageId, msg, validated)
+      if (!inserted) return false
+      const msgIdStr = messageId.msgIdStr
+      const size = msg?.data?.byteLength ?? 0
+      sizes.set(msgIdStr, size)
+      totalBytes += size
+      while (totalBytes > maxCacheBytes && mcache.msgs.size > 0) {
+        const oldest = mcache.msgs.keys().next().value as string | undefined
+        if (oldest === undefined) break
+        const entry = mcache.msgs.get(oldest)
+        mcache.msgs.delete(oldest)
+        if (entry && !entry.validated && mcache.notValidatedCount > 0) {
+          mcache.notValidatedCount--
+        }
+        totalBytes -= sizes.get(oldest) ?? 0
+        sizes.delete(oldest)
+      }
+      return true
+    }
+    mcache.shift = () => {
+      originalShift()
+      for (const [id, size] of sizes) {
+        if (!mcache.msgs.has(id)) {
+          totalBytes -= size
+          sizes.delete(id)
+        }
+      }
+    }
+    mcache.remove = (msgId: string) => {
+      const removed = originalRemove(msgId)
+      if (removed != null) {
+        totalBytes -= sizes.get(msgId) ?? 0
+        sizes.delete(msgId)
+      }
+      return removed
+    }
+  }
+}
+
 export async function startRelayServer(
   config: RelayConfig = loadConfig(),
   options: StartRelayServerOptions = {},
@@ -51,17 +177,35 @@ export async function startRelayServer(
     allowLocalNetworkDials,
     relayLimits,
   } = config
-  const readiness = await startReadinessServer(config.readinessPort)
+  const configuredListeners = listenAddresses(config)
+  const loopbackOnly =
+    configuredListeners.length > 0 &&
+    configuredListeners.every(
+      (address) =>
+        address.startsWith('/ip4/127.0.0.1/') ||
+        address.startsWith('/ip6/::1/'),
+    )
+  const readinessHost = loopbackOnly
+    ? configuredListeners.some((address) =>
+        address.startsWith('/ip4/127.0.0.1/'),
+      )
+      ? '127.0.0.1'
+      : '::1'
+    : '0.0.0.0'
+  const readiness = await startReadinessServer(
+    config.readinessPort,
+    readinessHost,
+  )
 
   try {
     const privateKey = await loadOrCreateRelayIdentity(config.identityKeyPath)
     const libp2p = await createLibp2p({
       privateKey,
       addresses: {
-        listen: listenAddresses(config),
+        listen: configuredListeners,
       },
       transports: [
-        webSockets(),
+        boundedWebSockets(),
         tcp(),
       ],
       connectionEncrypters: [noise()],
@@ -73,6 +217,8 @@ export async function startRelayServer(
       },
       connectionManager: {
         maxConnections,
+        inboundConnectionThreshold: Math.max(maxConnections, 128),
+        maxIncomingPendingConnections: Math.max(maxConnections, 64),
       },
       services: {
         identify: identify(),
@@ -104,6 +250,10 @@ export async function startRelayServer(
       maxAutoTopics,
       maxAutoTopicsPerPeer,
     })
+    guardRelayPubsubMemory(
+      libp2p.services.pubsub,
+      (topic) => permanentTopics.has(topic) || autoTopics.has(topic),
+    )
     const autoTopicLimitWarning = new IntervalGate(60_000)
 
     const unsubscribeDynamicTopic = (topic: string): void => {

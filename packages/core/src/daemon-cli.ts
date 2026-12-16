@@ -67,6 +67,17 @@ export async function runPeerborneDaemon<DocType, ChangesType, ChangeFnType>(
   console.log('Creating a new swarm node...');
   const { crdt, serializer, acl, keychain } = daemon.createAdapters();
   const auth = new SubtleCrypto();
+  let peerborneNode:
+    | PeerborneNode<
+        DocType,
+        ChangesType,
+        ChangeFnType,
+        CryptoKey,
+        CryptoKey,
+        CryptoKey
+      >
+    | undefined;
+  let shutdown: (() => void) | undefined;
   try {
     const keypair = await crypto.subtle.generateKey(
       {
@@ -89,7 +100,7 @@ export async function runPeerborneDaemon<DocType, ChangesType, ChangeFnType>(
         libp2p.addresses.listen.push(...options.listenAddrs);
       }
     }
-    const peerborneNode = new PeerborneNode(
+    peerborneNode = new PeerborneNode(
       keypair.privateKey,
       keypair.publicKey,
       crdt,
@@ -101,8 +112,9 @@ export async function runPeerborneDaemon<DocType, ChangesType, ChangeFnType>(
       keychain,
       config,
     );
-    const shutdown = () => {
-      void peerborneNode
+    const activeNode = peerborneNode;
+    shutdown = () => {
+      void activeNode
         .stop()
         .catch(() => {})
         .finally(() => {
@@ -138,6 +150,13 @@ export async function runPeerborneDaemon<DocType, ChangesType, ChangeFnType>(
         : 'Node started.',
     );
   } catch (error: unknown) {
+    if (shutdown) {
+      process.off('SIGINT', shutdown);
+      process.off('SIGTERM', shutdown);
+    }
+    if (peerborneNode) {
+      await peerborneNode.stop().catch(() => {});
+    }
     console.error('Failed to start node:', error);
     process.exitCode = 1;
   }

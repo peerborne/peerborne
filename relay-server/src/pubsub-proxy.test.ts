@@ -105,6 +105,7 @@ it('exempts configured proxy addresses or disables colocation scoring behind any
   const whitelist = trusted.scoreParams!.IPColocationFactorWhitelist!
   expect([...whitelist]).toEqual(['172.16.0.2', 'fdaa::3'])
   expect(whitelist.has('fdaa::3')).toBe(true)
+  expect(whitelist.has('::ffff:172.16.0.2')).toBe(true)
   expect(whitelist.has('172.16.0.3')).toBe(false)
   expect(trusted.scoreParams?.IPColocationFactorWeight).toBeUndefined()
   const ranges = relayPubsubOptions(loadConfig({ TRUSTED_PROXY_IPS: '10.0.0.0/8,2001:db8::/32' }))

@@ -310,7 +310,11 @@ export function openDocumentAsync<
         documentRef.subscribe(
           documentId,
           (document) => {
-            dispatch(syncDocument(documentId, document, captureTrace()));
+            const current =
+              selectPeerborneState(getState())?.documents?.[documentId];
+            if (current?.documentRef === documentRef) {
+              dispatch(syncDocument(documentId, document, captureTrace()));
+            }
           },
           'remote',
         );
@@ -490,13 +494,33 @@ export function changeDocumentAsync<
   Promise<DocType>,
   RootStateType,
   unknown,
-  ChangeDocumentAction<DocType>
+  ChangeDocumentAction<DocType> | CloseDocumentAction
 > {
   return async (dispatch, getState) => {
     const { documents } = requirePeerborneState(selectPeerborneState, getState());
     if (documents[documentId] && documents[documentId].documentRef) {
       const documentRef = documents[documentId].documentRef;
-      await documentRef.change(changeFn, message);
+      const cleanupIfRetired = () => {
+        if (!documentRef.retired) return false;
+        const latest = requirePeerborneState(
+          selectPeerborneState,
+          getState(),
+        ).documents[documentId];
+        if (latest?.documentRef === documentRef) {
+          releaseDocument(documentRef, documentId);
+          dispatch(closeDocument(documentId, captureTrace()));
+        }
+        return true;
+      };
+      try {
+        await documentRef.change(changeFn, message);
+      } catch (error) {
+        cleanupIfRetired();
+        throw error;
+      }
+      if (cleanupIfRetired()) {
+        throw new Error(`Document ${documentId} was retired during change`);
+      }
       const latest = requirePeerborneState(
         selectPeerborneState,
         getState(),

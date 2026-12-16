@@ -14,6 +14,10 @@ class TrustedProxyAddresses extends Set<string> {
       const [address, prefix] = entry.split('/')
       if (prefix === undefined) {
         this.add(address)
+        const family = isIP(address)
+        if (family !== 0) {
+          this.#ranges.addAddress(address, family === 4 ? 'ipv4' : 'ipv6')
+        }
       } else {
         this.#ranges.addSubnet(
           address,

@@ -276,4 +276,45 @@ describe('IDBIndexStorage', () => {
       meta: { nested: { label: 'original' } },
     });
   });
+
+  test('supports extended-year ISO dates and drains concurrent put/initialize calls cleanly', async () => {
+    const dateIndexName = 'extended-dates';
+    const dateDef: IndexDefinition = {
+      version: 2,
+      name: dateIndexName,
+      collectionPrefix: '/dates/',
+      fields: [{ path: 'when', type: 'date' }],
+    };
+    const identity = {
+      schemaHash: await hashIndexDefinition(dateDef),
+      generation: 'one',
+      collectionPrefix: '/dates/',
+      invalidValuePolicy: 'skip-document' as const,
+    };
+    await storage.initialize(dateIndexName, dateDef.fields, [], identity);
+    const extendedDate = new Date(Date.UTC(10000, 0, 1));
+    await storage.put(dateIndexName, '/dates/1', { when: extendedDate.toISOString() });
+
+    const concurrentPut = storage.put(dateIndexName, '/dates/2', {
+      when: new Date(Date.UTC(10001, 0, 1)).toISOString(),
+    });
+    const concurrentInit = storage.initialize(dateIndexName, dateDef.fields, [], identity);
+    await Promise.all([concurrentPut, concurrentInit]);
+
+    const validated = validateQueryAst(
+      {
+        version: 2,
+        indexName: dateIndexName,
+        where: { kind: 'field', path: 'when', operator: 'eq', value: extendedDate },
+        allowScan: true,
+      },
+      dateDef,
+    );
+    const res = await storage.execute({
+      definition: dateDef,
+      query: validated,
+      plan: planQuery(dateDef, validated),
+    });
+    expect(res.entries.map((entry) => entry.documentPath)).toEqual(['/dates/1']);
+  });
 });
