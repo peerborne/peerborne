@@ -2409,13 +2409,17 @@ export async function documentDagSyncSyncUnlocked<DocType, ChangesType, ChangeFn
       if (incomingChangeId === undefined) {
         throw new TypeError('Change tree is missing its root CID');
       }
-      changeTreePreflight = doc._collectACLFromTree(
-        incomingChanges,
-        incomingChangeId,
-        changeFetchOptions.prefetchedACLChanges as
-          | ReadonlyMap<string, ChangesType>
-          | undefined,
-      );
+      changeTreePreflight =
+        changeFetchOptions.prefetchedACLChanges === undefined
+          ? doc._collectACLFromTree(incomingChanges, incomingChangeId)
+          : doc._collectACLFromTree(
+              incomingChanges,
+              incomingChangeId,
+              changeFetchOptions.prefetchedACLChanges as ReadonlyMap<
+                string,
+                ChangesType
+              >,
+            );
     }
     assertStillActive();
     // Serialize the frame signer once, before any ACL merge, so holding an

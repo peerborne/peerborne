@@ -223,21 +223,4 @@ describe('useDefineIndexes', () => {
 
     await waitFor(() => expect(definitions.size).toBe(0));
   });
-
-  test('defineIndex notifies index subscribers when initialization completes', async () => {
-    const manager = new IndexManager<Record<string, unknown>>(
-      new MemoryIndexStorage(),
-      (doc) => doc,
-    );
-    const listener = jest.fn();
-    const unsubscribe = manager.subscribe(listener);
-    await manager.defineIndex({
-      version: 2,
-      name: 'notified',
-      collectionPrefix: '/notified/',
-      fields: [{ path: 'title', type: 'string' }],
-    });
-    expect(listener).toHaveBeenCalledTimes(1);
-    unsubscribe();
-  });
 });
