@@ -7,6 +7,9 @@ import type {
 
 export const RETAINED_DOCUMENT_SUBSCRIPTION = 'usePeerborneDocumentState-retained';
 
+const taskDocs = new WeakMap<Promise<unknown>, object>();
+const retiredClosedDocs = new WeakSet<object>();
+
 export type OpenTask<
   DocType,
   ChangesType,
@@ -87,6 +90,14 @@ export function joinDocumentActivation<
   const shareTask = (task: Task, mode: PeerborneDocumentInitialization): Task => {
     openTasks.set(documentPath, task);
     openTaskModes.set(task, mode);
+    void task.then(
+      (result) => {
+        if (result.docRef) {
+          taskDocs.set(task, result.docRef);
+        }
+      },
+      () => {},
+    );
     return task;
   };
 
@@ -111,6 +122,7 @@ export function retireDocumentActivation(
   hookCaches: PeerborneHookCaches,
   documentPath: string,
   docRef: PeerborneDocument<any, any, any, any, any, any>,
+  matchingTask?: Promise<unknown>,
 ): void {
   const {
     openTasks,
@@ -119,13 +131,25 @@ export function retireDocumentActivation(
     retainedDocuments,
     retentionTimers,
   } = hookCaches;
-  clearTimeout(retentionTimers.get(documentPath));
-  retentionTimers.delete(documentPath);
-  retainedDocuments.delete(docRef);
+  if (retainedDocuments.delete(docRef)) {
+    clearTimeout(retentionTimers.get(documentPath));
+    retentionTimers.delete(documentPath);
+  }
   docRef.unsubscribeDeliveryState?.(RETAINED_DOCUMENT_SUBSCRIPTION);
-  openTasks.delete(documentPath);
-  openTaskResults.delete(documentPath);
-  if (typeof docRef.close === 'function') {
+  const currentTask = openTasks.get(documentPath);
+  if (
+    currentTask !== undefined &&
+    (matchingTask !== undefined
+      ? currentTask === matchingTask
+      : taskDocs.get(currentTask) === docRef)
+  ) {
+    openTasks.delete(documentPath);
+  }
+  if (openTaskResults.get(documentPath)?.docRef === docRef) {
+    openTaskResults.delete(documentPath);
+  }
+  if (typeof docRef.close === 'function' && !retiredClosedDocs.has(docRef)) {
+    retiredClosedDocs.add(docRef);
     const previous = closingTasks.get(documentPath);
     const closing = Promise.resolve(previous)
       .catch(() => {})
@@ -182,7 +206,7 @@ export async function awaitDocumentActivation<
     const result = await task;
     if (result.docRef?.retired) {
       if (openTasks.get(documentPath) === task) {
-        retireDocumentActivation(hookCaches, documentPath, result.docRef);
+        retireDocumentActivation(hookCaches, documentPath, result.docRef, task);
       }
       throw new Error(`Document ${documentPath} was retired`);
     }

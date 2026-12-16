@@ -2221,6 +2221,7 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
           }
         } catch (err) {
           doc._assertNoIncompleteBootstrapLoad();
+          throwIfLoadAborted(signal);
           if (err instanceof _QuorumBindCheckFailedError) {
             console.warn(
               `[${doc.documentPath}] Agreeing peer ${peer.toString()} failed ` +
@@ -2265,6 +2266,7 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
         }
       } catch (err) {
         doc._assertNoIncompleteBootstrapLoad();
+        throwIfLoadAborted(signal);
         if (err instanceof _QuorumBindCheckFailedError) {
           console.warn(
             `[${doc.documentPath}] Agreeing peer ${peer.toString()} failed ` +
@@ -2282,6 +2284,14 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
           peer.toString(),
         );
       }
+    }
+
+    throwIfLoadAborted(signal);
+
+    // A response discarded because writer authorization changed mid-apply
+    // is not a peer miss; report the conflict so the caller can retry.
+    if (writerConflict !== undefined) {
+      throw writerConflict;
     }
 
     if (winningHashHex !== null) {
@@ -2306,12 +2316,6 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
         agreement: new Map([[winningHashHex, 0]]),
         agreeingPeerBindFailures,
       });
-    }
-
-    // A response discarded because writer authorization changed mid-apply
-    // is not a peer miss; report the conflict so the caller can retry.
-    if (writerConflict !== undefined) {
-      throw writerConflict;
     }
 
     doc._assertNoIncompleteBootstrapLoad();

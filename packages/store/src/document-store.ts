@@ -78,16 +78,18 @@ export function createDocumentStore<Doc, Change, PublicKey>(
   let generation = 0;
   let activeGeneration: number | undefined;
   let openingHandle: DocumentHandle<Doc, Change, PublicKey> | undefined;
-  const closedHandles = new WeakSet<object>();
+  const closingHandles = new WeakMap<object, Promise<void>>();
   const closeHandleOnce = (
     handle: DocumentHandle<Doc, Change, PublicKey>,
   ): Promise<void> => {
-    if (closedHandles.has(handle)) return Promise.resolve();
-    closedHandles.add(handle);
-    return Promise.resolve(handle.close()).then(
+    const existing = closingHandles.get(handle);
+    if (existing) return existing;
+    const closing = Promise.resolve(handle.close()).then(
       () => undefined,
       () => undefined,
     );
+    closingHandles.set(handle, closing);
+    return closing;
   };
   const closeScheduler = new CloseDelayScheduler();
   let tail = Promise.resolve();

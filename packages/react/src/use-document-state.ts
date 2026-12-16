@@ -75,6 +75,8 @@ export function usePeerborneDocumentState<
   } = useContext(PeerborneContext);
   const hookCaches = getPeerborneHookCaches(peerborne);
   const documentCacheKey = getPeerborneDocumentCacheKey(hookCaches, documentPath);
+  const latestDocCacheRef = useRef(docCache);
+  latestDocCacheRef.current = docCache;
   const subscriptionIdRef = useRef(`usePeerborneDocumentState-${Math.random().toString(36).slice(2)}`);
   const activationKey = `${documentCacheKey}\0${initialization}\0${originFilter}`;
   const [activationFailure, setActivationFailure] = useState<{
@@ -260,19 +262,23 @@ export function usePeerborneDocumentState<
         .then(() => {
           if (docRef.retired) {
             retireDocumentActivation(hookCaches, documentPath, docRef);
-            deleteCacheEntry(setDocCache, documentCacheKey);
-            deleteCacheEntry(setDocDataCache, documentCacheKey);
-            deleteCacheEntry(setDocReadersCache, documentCacheKey);
-            deleteCacheEntry(setDocWritersCache, documentCacheKey);
+            if (latestDocCacheRef.current[documentCacheKey] === docRef) {
+              deleteCacheEntry(setDocCache, documentCacheKey);
+              deleteCacheEntry(setDocDataCache, documentCacheKey);
+              deleteCacheEntry(setDocReadersCache, documentCacheKey);
+              deleteCacheEntry(setDocWritersCache, documentCacheKey);
+            }
           }
         })
         .catch((error: unknown) => {
           if (docRef.retired) {
             retireDocumentActivation(hookCaches, documentPath, docRef);
-            deleteCacheEntry(setDocCache, documentCacheKey);
-            deleteCacheEntry(setDocDataCache, documentCacheKey);
-            deleteCacheEntry(setDocReadersCache, documentCacheKey);
-            deleteCacheEntry(setDocWritersCache, documentCacheKey);
+            if (latestDocCacheRef.current[documentCacheKey] === docRef) {
+              deleteCacheEntry(setDocCache, documentCacheKey);
+              deleteCacheEntry(setDocDataCache, documentCacheKey);
+              deleteCacheEntry(setDocReadersCache, documentCacheKey);
+              deleteCacheEntry(setDocWritersCache, documentCacheKey);
+            }
           }
           setActivationFailure({
             key: activationKey,

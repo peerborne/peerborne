@@ -300,28 +300,29 @@ export function validateImport(
   const reloaded = new LoroDoc();
   try {
     const from = staged.oplogVersion();
-    const maxAllowed = new Map<string, number>(from.toJSON());
     for (const update of updates) {
+      const stepFrom = staged.oplogVersion();
+      const maxAllowed = new Map<string, number>(stepFrom.toJSON());
       const meta = decodeImportBlobMeta(update, false);
       for (const [peer, end] of meta.partialEndVersionVector.toJSON()) {
         const previous = maxAllowed.get(peer) ?? 0;
         if (end > previous) maxAllowed.set(peer, end);
       }
-    }
-    staged.importBatch([...updates]);
-    const to = staged.oplogVersion();
-    const version: Version = to.toJSON();
-    for (const [peer, end] of version) {
-      if (end > (maxAllowed.get(peer) ?? 0)) {
-        throw new Error('Loro update advances an undeclared peer counter');
+      staged.importBatch([update]);
+      const stepVersion: Version = staged.oplogVersion().toJSON();
+      for (const [peer, end] of stepVersion) {
+        if (end > (maxAllowed.get(peer) ?? 0)) {
+          throw new Error('Loro update advances an undeclared peer counter');
+        }
+      }
+      if (
+        staged.exportPendingUpdates() !== undefined ||
+        !covers(stepVersion, rangeOf(update))
+      ) {
+        throw new Error('Loro update does not integrate with its dependencies');
       }
     }
-    if (
-      staged.exportPendingUpdates() !== undefined ||
-      !updates.every((update) => covers(version, rangeOf(update)))
-    ) {
-      throw new Error('Loro update does not integrate with its dependencies');
-    }
+    const to = staged.oplogVersion();
     const roots = assertOperations(staged, from, to);
     for (const id of assertKnownRoots(staged)) roots.add(id);
     reloaded.import(staged.export({ mode: 'snapshot' }));

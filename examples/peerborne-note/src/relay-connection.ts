@@ -142,7 +142,7 @@ export class NoteRelayConnector {
     this.relayConnectWaiters.add(waiter);
     if (onProgress) this.relayProgressListeners.add(onProgress);
     try {
-      if (!this.relayConnectTask) {
+      if (!this.relayConnectTask || this.relayConnectController?.signal.aborted) {
         const controller = new AbortController();
         this.relayConnectController = controller;
         const task = this.peerborne

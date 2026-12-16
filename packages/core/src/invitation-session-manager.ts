@@ -320,7 +320,7 @@ export class InvitationSessionManager<
         unregistered ||
         superseded
       ) {
-        if (unregistered || superseded) {
+        if (unregistered) {
           this.clearRegistrationRollbackTimers(registration);
         }
         this.invitationRegistry.delete(offerKey);
@@ -548,17 +548,22 @@ export class InvitationSessionManager<
     expected = this.invitationRegistry.get(offerKey),
   ): void {
     const registration = this.invitationRegistry.get(offerKey);
+    const unregistered =
+      registration !== undefined &&
+      this.host
+        .getDocumentRegistry()
+        .get(registration.document.documentPath) !== registration.document;
     if (
       registration === undefined ||
       registration !== expected ||
-      this.host
-        .getDocumentRegistry()
-        .get(registration.document.documentPath) !== registration.document ||
+      unregistered ||
       registration.document.readerRevocationCount !==
         registration.readerRevocationCount
     ) {
       if (registration !== undefined && registration === expected) {
-        this.clearRegistrationRollbackTimers(registration);
+        if (unregistered) {
+          this.clearRegistrationRollbackTimers(registration);
+        }
         this.invitationRegistry.delete(offerKey);
       }
       throw new Error('Invitation offer is unavailable');
