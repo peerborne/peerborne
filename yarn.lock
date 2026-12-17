@@ -4197,7 +4197,7 @@ __metadata:
   dependencies:
     "@automerge/automerge": "npm:^3.5.0"
     "@peerborne/core": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     eslint: "npm:^10.16.0"
     fast-check: "npm:^4.11.0"
     jest: "npm:^30.5.2"
@@ -4230,7 +4230,7 @@ __metadata:
     "@peerborne/core": "workspace:packages/core"
     "@peerborne/redux": "workspace:packages/redux"
     "@types/jsoneditor": "npm:^9.9.6"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@types/react-redux": "npm:^7.1.35"
@@ -4280,7 +4280,7 @@ __metadata:
     "@libp2p/websockets": "npm:^10.1.26"
     "@libp2p/webtransport": "npm:^6.0.45"
     "@multiformats/multiaddr": "npm:^13.0.3"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     blockstore-core: "npm:^7.0.1"
     blockstore-idb: "npm:^4.0.1"
     datastore-core: "npm:^12.0.1"
@@ -4312,7 +4312,7 @@ __metadata:
     "@peerborne/core": "workspace:^"
     "@testing-library/dom": "npm:^10.4.2"
     "@testing-library/react": "npm:^16.3.3"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     fake-indexeddb: "npm:^6.2.8"
     fast-check: "npm:^4.11.0"
@@ -4354,7 +4354,7 @@ __metadata:
     "@tiptap/pm": "npm:^3.35.0"
     "@tiptap/starter-kit": "npm:^3.35.0"
     "@tiptap/y-tiptap": "npm:^3.3.1"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
@@ -4384,7 +4384,7 @@ __metadata:
   resolution: "@peerborne/loro@workspace:packages/loro"
   dependencies:
     "@peerborne/core": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     jest: "npm:^30.5.2"
     loro-crdt: "npm:^1.19.1"
     ts-jest: "npm:^29.4.15"
@@ -4402,7 +4402,7 @@ __metadata:
     "@peerborne/react": "workspace:^"
     "@peerborne/store": "workspace:^"
     "@peerborne/yjs": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     next: "npm:^16.4.6"
@@ -4421,7 +4421,7 @@ __metadata:
     "@peerborne/yjs": "workspace:packages/yjs"
     "@popperjs/core": "npm:^2.11.8"
     "@types/bootstrap": "npm:^5.2.11"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-bootstrap": "npm:^1.1.0"
     "@types/react-dom": "npm:^19.3.0"
@@ -4452,7 +4452,7 @@ __metadata:
     "@peerborne/automerge": "workspace:packages/automerge"
     "@peerborne/core": "workspace:packages/core"
     "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
@@ -4532,7 +4532,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@peerborne/store@workspace:packages/store"
   dependencies:
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     jest: "npm:^30.5.2"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^6.0.3"
@@ -4544,7 +4544,7 @@ __metadata:
   resolution: "@peerborne/svelte@workspace:packages/svelte"
   dependencies:
     "@peerborne/store": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     jest: "npm:^30.5.2"
     jest-environment-jsdom: "npm:^30.5.2"
     svelte: "npm:^5.59.2"
@@ -4561,7 +4561,7 @@ __metadata:
   dependencies:
     "@peerborne/store": "workspace:^"
     "@tanstack/db": "npm:1.0.0-rc.1.7"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     jest: "npm:^30.5.2"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^6.0.3"
@@ -4581,7 +4581,7 @@ __metadata:
     "@peerborne/yjs": "workspace:^"
     "@tanstack/react-router": "npm:^1.170.46"
     "@tanstack/react-start": "npm:^1.169.7"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
     "@vitejs/plugin-react": "npm:^6.3.0"
@@ -4599,7 +4599,7 @@ __metadata:
   resolution: "@peerborne/vue@workspace:packages/vue"
   dependencies:
     "@peerborne/store": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     jest: "npm:^30.5.2"
     jest-environment-jsdom: "npm:^30.5.2"
     ts-jest: "npm:^29.4.15"
@@ -4619,7 +4619,7 @@ __metadata:
     "@peerborne/core": "workspace:packages/core"
     "@peerborne/redux": "workspace:packages/redux"
     "@popperjs/core": "npm:^2.11.8"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     "@types/react": "npm:^19.3.3"
     "@types/react-bootstrap": "npm:^1.1.0"
     "@types/react-dom": "npm:^19.3.0"
@@ -4651,7 +4651,7 @@ __metadata:
   resolution: "@peerborne/yjs@workspace:packages/yjs"
   dependencies:
     "@peerborne/core": "workspace:^"
-    "@types/node": "npm:^26.6.7"
+    "@types/node": "npm:^26.6.11"
     eslint: "npm:^10.16.0"
     fast-check: "npm:^4.11.0"
     jest: "npm:^30.5.2"
@@ -6143,12 +6143,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:*, @types/node@npm:^22.0.0 || ^24.0.0 || ^26.0.0, @types/node@npm:^26.6.7":
+"@types/node@npm:*, @types/node@npm:^22.0.0 || ^24.0.0 || ^26.0.0":
   version: 26.6.7
   resolution: "@types/node@npm:26.6.7"
   dependencies:
     undici-types: "npm:~8.9.0"
   checksum: 10/6990282cd7f25609da26bca026f9ab62c94bf67b82c38b81608a8d6b34d51b7e91a95831b0dc55fa9c9d8066bc3b0def95308b1a61a275e6dd228ef82689bc44
+  languageName: node
+  linkType: hard
+
+"@types/node@npm:^26.6.11":
+  version: 26.6.11
+  resolution: "@types/node@npm:26.6.11"
+  dependencies:
+    undici-types: "npm:~8.9.0"
+  checksum: 10/684887f6f6d1fec32605d9707a11614ededc482b270708d7da0aad6ef2a8641d3aad52c060178450373f88d770743cd43f0d43f9d977da6813b020639e800f58
   languageName: node
   linkType: hard
 
