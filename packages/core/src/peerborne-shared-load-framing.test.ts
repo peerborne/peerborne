@@ -61,6 +61,7 @@ const jsonProtocols = [
 const loadResponseProtocols = [
   ['doc-load', documentLoadV4, 'handleLoadRequestData'],
   ['snapshot-load', snapshotLoadV4, 'handleSnapshotLoadRequestData'],
+  ['security-advertise', securityAdvertiseV1, 'handleSecurityAdvertiseRequestData'],
 ] as const;
 
 const rawProtocols = [

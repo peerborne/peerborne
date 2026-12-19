@@ -1,7 +1,7 @@
 import type { ConnectionProgress } from '@peerborne/core';
 import { rendezvousForCircuitReservation } from './invitation-link.js';
 
-export const RESERVATION_TIMEOUT_MS = 45_000;
+export const RESERVATION_TIMEOUT_MS = 65_000;
 
 export interface RelayPeerborneHost {
   readonly peerId: { toString(): string };
@@ -74,9 +74,13 @@ export class NoteRelayConnector {
       onRefreshMembership: () => Promise<void>;
     },
   ) {
-    this.relayPeerId = relayMultiaddr?.slice(
-      relayMultiaddr.lastIndexOf('/p2p/') + 5,
-    );
+    const trimmed = relayMultiaddr?.trim();
+    const p2pMarkerIndex = trimmed ? trimmed.lastIndexOf('/p2p/') : -1;
+    const candidatePeerId =
+      trimmed && p2pMarkerIndex >= 0
+        ? trimmed.slice(p2pMarkerIndex + 5).split('/')[0]
+        : undefined;
+    this.relayPeerId = candidatePeerId || undefined;
   }
 
   get sharingActive(): boolean {
@@ -138,7 +142,7 @@ export class NoteRelayConnector {
     this.relayConnectWaiters.add(waiter);
     if (onProgress) this.relayProgressListeners.add(onProgress);
     try {
-      if (!this.relayConnectTask) {
+      if (!this.relayConnectTask || this.relayConnectController?.signal.aborted) {
         const controller = new AbortController();
         this.relayConnectController = controller;
         const task = this.peerborne

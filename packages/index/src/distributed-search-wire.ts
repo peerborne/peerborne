@@ -210,22 +210,47 @@ export function encodeDistributedSearchResponse(value: SignedDistributedSearchRe
 
 /** Bounded replay cache. Expired requests are rejected before pruning. */
 export class DistributedSearchRequestReplayGuard {
-  private readonly _seen = new Map<string, number>();
+  private readonly _seen = new Map<string, { signer: string; deadline: number }>();
+  private readonly _perSignerCounts = new Map<string, number>();
 
-  constructor(private readonly _maxEntries = 4096) {
+  constructor(
+    private readonly _maxEntries = 4096,
+    private readonly _maxEntriesPerSigner = Math.min(256, _maxEntries),
+  ) {
     if (!Number.isSafeInteger(_maxEntries) || _maxEntries < 1 || _maxEntries > 1_000_000) {
       throw new RangeError('max replay entries must be an integer from 1-1000000');
+    }
+    if (
+      !Number.isSafeInteger(_maxEntriesPerSigner) ||
+      _maxEntriesPerSigner < 1 ||
+      _maxEntriesPerSigner > _maxEntries
+    ) {
+      throw new RangeError('max replay entries per signer must be an integer within max replay entries');
     }
   }
 
   accept(request: VerifiedDistributedSearchRequest, now = Date.now()): boolean {
     if (request.request.deadline <= now) return false;
-    for (const [key, deadline] of this._seen) {
-      if (deadline <= now) this._seen.delete(key);
+    for (const [key, entry] of this._seen) {
+      if (entry.deadline <= now) {
+        this._seen.delete(key);
+        const remaining = (this._perSignerCounts.get(entry.signer) ?? 1) - 1;
+        if (remaining <= 0) this._perSignerCounts.delete(entry.signer);
+        else this._perSignerCounts.set(entry.signer, remaining);
+      }
     }
-    const key = `${request.signerApplicationId}\u0000${request.request.requestId}`;
-    if (this._seen.has(key) || this._seen.size >= this._maxEntries) return false;
-    this._seen.set(key, request.request.deadline);
+    const signer = request.signerApplicationId;
+    const key = `${signer}\u0000${request.request.requestId}`;
+    const signerCount = this._perSignerCounts.get(signer) ?? 0;
+    if (
+      this._seen.has(key) ||
+      this._seen.size >= this._maxEntries ||
+      signerCount >= this._maxEntriesPerSigner
+    ) {
+      return false;
+    }
+    this._seen.set(key, { signer, deadline: request.request.deadline });
+    this._perSignerCounts.set(signer, signerCount + 1);
     return true;
   }
 }
@@ -288,7 +313,7 @@ function validatePayload(input: unknown): void {
   if (input.mode === 'blind-equality') {
     assertExactKeys(input, ['mode', 'blindTerms', 'first']);
     if (!Array.isArray(input.blindTerms) || input.blindTerms.length === 0 || input.blindTerms.length > 256 ||
-        input.blindTerms.some((term) => typeof term !== 'string' || !/^[A-Za-z0-9_-]{16,512}$/.test(term))) {
+        input.blindTerms.some((term) => typeof term !== 'string' || !/^[A-Za-z0-9_-]{2,512}$/.test(term))) {
       throw new TypeError('blind terms are invalid');
     }
     if (!Number.isSafeInteger(input.first) || input.first < 1 || input.first > 10_000) {

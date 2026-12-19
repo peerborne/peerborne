@@ -37,6 +37,7 @@ import {
 import type { CRDTProvider } from './crdt-provider.js';
 import { awaitLoadWork } from './document-prepared-commit.js';
 import type { HeldACLKind } from './held-acl-changes.js';
+import { equalBytes } from './internal/bytes.js';
 import { bytesToHex } from './internal/hex.js';
 
 const CRDT_AUTHOR_VERIFICATION_CONCURRENCY = 16;
@@ -476,8 +477,16 @@ export async function verifyDocumentActorRegistration<
 ): Promise<void> {
   const known = bindings.get(actor);
   if (known !== undefined) {
-    if (sameCRDTActorRegistration(known, registration)) return;
-    bindings.check([[actor, registration]]);
+    if (
+      sameCRDTActorRegistration(known, registration) &&
+      (!doc._isSigningEnabled() ||
+        equalBytes(known.registrationSignature, registration.registrationSignature))
+    ) {
+      return;
+    }
+    if (!sameCRDTActorRegistration(known, registration)) {
+      bindings.check([[actor, registration]]);
+    }
   }
   if (!doc._isSigningEnabled()) return;
   const key = [

@@ -530,6 +530,35 @@ describe('unsent invitation acceptance rollback', () => {
       }
     },
   );
+
+  test('preserves unsent-acceptance rollback timer when offer is superseded by unrelated reader revocation', async () => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { peerborne, document, schedule } = scheduled(0);
+      const offerKey = 'superseded-offer';
+      const registration = {
+        offer: { expiresAtMs: Date.now() + 60_000 },
+        document,
+        readerRevocationCount: 0,
+      };
+      (peerborne as any)._invitationRegistry.set(offerKey, registration);
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'claimant-id',
+        'claimant',
+      );
+      document.readerRevocationCount = 1;
+      (peerborne as any)._invitations.pruneExpired(Date.now());
+      expect((peerborne as any)._invitationRegistry.has(offerKey)).toBe(false);
+      await jest.advanceTimersByTimeAsync(61_000);
+      expect(document.revokeUnacceptedInvitationMember).toHaveBeenCalledTimes(1);
+      expect(document.revokeUnacceptedInvitationMember).toHaveBeenCalledWith(
+        'claimant',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('invitation join retries', () => {
@@ -631,5 +660,65 @@ describe('invitation join retries', () => {
     await expect(
       assertInvitationAcceptanceMatches(fromRequest, offer, request),
     ).resolves.toBeUndefined();
+  });
+
+  test('cancels scheduled rollback timers on document close and tracks timers per recipient', () => {
+    jest.useFakeTimers();
+    try {
+      const peerborne = createFacade();
+      const doc = {
+        documentPath: '/rollback-doc',
+        readerRevocationCount: 0,
+        revokeUnacceptedInvitationMember: jest.fn(async () => {}),
+      };
+      (peerborne as any)._documentRegistry.set(doc.documentPath, doc);
+      const offer = invitationOffer(9, doc.documentPath);
+      const registration = {
+        offer,
+        document: doc,
+        readerRevocationCount: 0,
+        beforeAcceptance: jest.fn(async () => {}),
+        rollbackTimers: new Map<string, ReturnType<typeof setTimeout>>(),
+        replayGuard: {},
+        acceptanceCoordinator: {},
+      };
+      (peerborne as any)._invitationRegistry.set('offer-9', registration);
+
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'recipient-a',
+        { id: 'a' },
+      );
+      (peerborne as any)._scheduleUnsentAcceptanceRollback(
+        registration,
+        'recipient-b',
+        { id: 'b' },
+      );
+      expect(registration.rollbackTimers.size).toBe(2);
+
+      // Closing/unregistering the document clears every pending rollback timer.
+      peerborne.unregisterDocument(doc.documentPath, doc as never);
+      expect(registration.rollbackTimers.size).toBe(0);
+
+      jest.advanceTimersByTime(120_000);
+      expect(doc.revokeUnacceptedInvitationMember).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('rejects registering two active documents whose paths map to the same pubsub topic', () => {
+    const peerborne = createFacade();
+    const firstDoc = { documentPath: '/my-doc' } as never;
+    const secondDoc = { documentPath: 'my-doc' } as never;
+
+    peerborne.registerDocument('/my-doc', firstDoc);
+    expect(peerborne.hasLocalDocument('my-doc')).toBe(true);
+    expect(() => peerborne.registerDocument('my-doc', secondDoc)).toThrow(
+      /collides on pubsub topic/,
+    );
+
+    peerborne.unregisterDocument('/my-doc', firstDoc);
+    expect(() => peerborne.registerDocument('my-doc', secondDoc)).not.toThrow();
   });
 });

@@ -116,7 +116,7 @@ export interface DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, P
   _writerMutationsInFlight: number;
   _writerPublicationsInFlight: number;
   _writers: ACL<ChangesType, PublicKey>;
-  _writersEstablishedByLoadResponse(message: CRDTSyncMessage<ChangesType>, prefetchedBlocks: ReadonlyMap<string, Uint8Array>, signal?: AbortSignal): Promise<PublicKey[]>;
+  _writersEstablishedByLoadResponse(message: CRDTSyncMessage<ChangesType>, prefetchedBlocks: ReadonlyMap<string, Uint8Array>, signal?: AbortSignal, options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> }): Promise<PublicKey[]>;
   readonly documentPath: string;
   readonly libp2p: Libp2p;
   readonly swarm: Peerborne<
@@ -147,7 +147,9 @@ export function documentLoadResponseTimeoutMs(configured: unknown): number {
 export async function documentLoadResponderMayServeDocumentLoad<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
   doc: DocumentLoadResponderHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
   connection: Pick<Connection, 'remotePeer'>,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+    if (signal?.aborted) return false;
     const libp2p = doc.swarm.heliaNode.libp2p;
     const peerStore = libp2p.peerStore;
     const remotePeer = connection.remotePeer as PeerId | undefined;
@@ -165,8 +167,13 @@ export async function documentLoadResponderMayServeDocumentLoad<DocType, Changes
       Pick<Identify, 'identify'> | undefined;
     if (typeof identify?.identify !== 'function') return false;
     try {
+      const refreshTimeout = AbortSignal.timeout(LOAD_PROTOCOL_REFRESH_TIMEOUT_MS);
+      const identifySignal =
+        signal !== undefined
+          ? AbortSignal.any([signal, refreshTimeout])
+          : refreshTimeout;
       const refreshed = await identify.identify(connection as Connection, {
-        signal: AbortSignal.timeout(LOAD_PROTOCOL_REFRESH_TIMEOUT_MS),
+        signal: identifySignal,
         runOnLimitedConnection: true,
       });
       return refreshed.protocols.includes(documentLoadV4);
@@ -537,15 +544,24 @@ export async function documentLoadResponderHandleLoadRequestDataInternal<DocType
           ? await doc._advertisedLoadResponse(message)
           : undefined;
       let serializedLoad: Uint8Array;
+      let capturedRevision = advertised?.revision;
       if (advertised !== undefined) {
         serializedLoad = advertised.plaintext;
       } else {
+        let capturedFromPlan = false;
         const loadMessage = await doc._createLoadResponsePlan(
           message,
           context,
           startedAt,
+          (_footprint, revision) => {
+            capturedFromPlan = true;
+            capturedRevision = revision;
+          },
         );
-        if (loadMessage === undefined) {
+        if (
+          loadMessage === undefined ||
+          (capturedFromPlan && capturedRevision === undefined)
+        ) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
           return;
@@ -594,7 +610,7 @@ export async function documentLoadResponderHandleLoadRequestDataInternal<DocType
         [assembled] as Iterable<Uint8Array>,
         bootstrapRevision,
         admission,
-        advertised?.revision,
+        capturedRevision,
       );
     } catch {
       console.error('Shared doc-load request handling failed');
@@ -656,15 +672,24 @@ export async function documentLoadResponderHandleSnapshotLoadRequestData<DocType
       }
 
       let serialized: Uint8Array;
+      let capturedRevision = advertised?.revision;
       if (advertised !== undefined) {
         serialized = advertised.plaintext;
       } else {
+        let capturedFromPlan = false;
         const snapshotMessage = await doc._createLoadResponsePlan(
           message,
           'load-response-v4',
           startedAt,
+          (_footprint, revision) => {
+            capturedFromPlan = true;
+            capturedRevision = revision;
+          },
         );
-        if (snapshotMessage === undefined) {
+        if (
+          snapshotMessage === undefined ||
+          (capturedFromPlan && capturedRevision === undefined)
+        ) {
           if (isSharedProtocolHandlerActive(admission))
             await writeStream(stream, [] as Iterable<Uint8Array>);
           return;
@@ -706,7 +731,7 @@ export async function documentLoadResponderHandleSnapshotLoadRequestData<DocType
         [assembled] as Iterable<Uint8Array>,
         bootstrapRevision,
         admission,
-        advertised?.revision,
+        capturedRevision,
       );
     } catch {
       console.error('Shared snapshot-load request handling failed');
@@ -970,6 +995,7 @@ export async function documentLoadResponderIsServedSnapshotSignedByServedWriter<
   message: CRDTSyncMessage<ChangesType>,
   prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
   signal?: AbortSignal,
+  options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> },
 ): Promise<boolean> {
     if (!doc._isSigningEnabled()) return true;
     const snapshot = message.snapshot;
@@ -1004,6 +1030,7 @@ export async function documentLoadResponderIsServedSnapshotSignedByServedWriter<
         message,
         prefetchedBlocks,
         signal,
+        options,
       );
       const serialize = requireSerializePublicKey(
         doc._authProvider,

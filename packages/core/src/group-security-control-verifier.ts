@@ -397,25 +397,21 @@ export class GroupSecurityControlVerifier {
           parentId === undefined
             ? undefined
             : view.recordsById.get(bytesToHex(parentId));
-        if (parentId !== undefined && parentRecord === undefined) {
-          fail(
-            'malformed-state',
-            'retained fork candidate has no authorization parent',
+        if (parentId === undefined || parentRecord !== undefined) {
+          await this.authorizeControlRecord(
+            record,
+            recordId,
+            parentRecord,
+            parentId,
+          );
+          await this.anchoredStore.persistForkEvidence(
+            acceptedRecord,
+            acceptedAtEpoch.recordId,
+            record,
+            recordId,
+            view.publicState,
           );
         }
-        await this.authorizeControlRecord(
-          record,
-          recordId,
-          parentRecord,
-          parentId,
-        );
-        await this.anchoredStore.persistForkEvidence(
-          acceptedRecord,
-          acceptedAtEpoch.recordId,
-          record,
-          recordId,
-          view.publicState,
-        );
       }
     }
     if (

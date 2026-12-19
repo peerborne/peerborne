@@ -90,8 +90,9 @@ export function matchIndexLookup<Key>(
   const value = key[range.position];
   if (range.prefix !== undefined) {
     if (typeof value !== 'string') return 'past';
-    if (value.startsWith(range.prefix)) return 'match';
-    return compareCodeUnits(value, range.prefix) < 0 ? 'before' : 'past';
+    if (!value.startsWith(range.prefix)) {
+      return compareCodeUnits(value, range.prefix) < 0 ? 'before' : 'past';
+    }
   }
   if (range.lower !== undefined) {
     const compared = compare(value, range.lower);

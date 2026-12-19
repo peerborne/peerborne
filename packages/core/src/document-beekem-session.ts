@@ -1173,89 +1173,95 @@ export async function handleDocumentBeeKEMPathUpdateRequestDataUnlocked<
       }
       return;
     }
-    if (doc._writerKeysVersion !== writerKeysVersion) {
-      console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
-      return;
-    }
-
-    const localEpochId32 = await deriveEpochIdFromRootSecret(rootSecret);
-    if (!equalBytes(localEpochId32, senderEpochId32)) {
-      console.warn('Dropping BeeKEM PathUpdateV2 with a mismatched epoch ID');
-      return;
-    }
-    if (disposition === 'duplicate') {
-      console.debug('Ignoring duplicate BeeKEM PathUpdateV2');
-      return;
-    }
-
-    const newKey = await deriveDocumentKeyFromRootSecret(rootSecret);
-    let epochClaimCommit: CapturedDataMethod;
     try {
-      const prepareEpochKey = capturePreparedDataMethod(
-        doc._keychain,
-        'prepareEpochKey',
-        'PathUpdateV2 keychain prepareEpochKey',
-      );
-      const preparedEpoch = await reflectApply(
-        prepareEpochKey.method,
-        prepareEpochKey.receiver,
-        [localEpochId32, newKey as unknown as DocumentKey],
-      );
-      epochClaimCommit = capturePreparedDataMethod(
-        preparedEpoch,
-        'claimCommit',
-        'Prepared PathUpdateV2 epoch claimCommit',
-      );
-    } catch {
-      console.error('Failed to stage BeeKEM-derived epoch key');
-      return;
-    }
-    if (doc._writerKeysVersion !== writerKeysVersion) {
-      console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
-      return;
-    }
+      if (doc._writerKeysVersion !== writerKeysVersion) {
+        console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
+        return;
+      }
 
-    try {
-      const committed = await runSharedProtocolMutation(admission, () => {
-        const currentGeneration = doc._beekem?.generation;
-        const incomingGeneration = beekem.generation;
-        if (
-          currentGeneration == null ||
-          incomingGeneration == null ||
-          !canCommitBeeKEMPathUpdate(
-            currentGeneration,
-            incomingGeneration,
-            doc._beekem === parentBeeKEM &&
-              currentGeneration === parentGeneration,
-            doc._writerKeysVersion === writerKeysVersion,
-          )
-        ) {
-          throw new Error(
-            'BeeKEM parent or writer ACL changed before PathUpdate commit',
-          );
-        }
-        const epochCommit = doc._claimPreparedCommit(
-          epochClaimCommit,
-          'PathUpdateV2 epoch commit claim',
+      const localEpochId32 = await deriveEpochIdFromRootSecret(rootSecret);
+      if (!equalBytes(localEpochId32, senderEpochId32)) {
+        console.warn('Dropping BeeKEM PathUpdateV2 with a mismatched epoch ID');
+        return;
+      }
+      if (disposition === 'duplicate') {
+        console.debug('Ignoring duplicate BeeKEM PathUpdateV2');
+        return;
+      }
+
+      const newKey = await deriveDocumentKeyFromRootSecret(rootSecret);
+      let epochClaimCommit: CapturedDataMethod;
+      try {
+        const prepareEpochKey = capturePreparedDataMethod(
+          doc._keychain,
+          'prepareEpochKey',
+          'PathUpdateV2 keychain prepareEpochKey',
         );
-        try {
-          finalizePreparedCommitClaim(
-            epochCommit,
+        const preparedEpoch = await reflectApply(
+          prepareEpochKey.method,
+          prepareEpochKey.receiver,
+          [localEpochId32, newKey as unknown as DocumentKey],
+        );
+        epochClaimCommit = capturePreparedDataMethod(
+          preparedEpoch,
+          'claimCommit',
+          'Prepared PathUpdateV2 epoch claimCommit',
+        );
+      } catch {
+        console.error('Failed to stage BeeKEM-derived epoch key');
+        return;
+      }
+      if (doc._writerKeysVersion !== writerKeysVersion) {
+        console.warn('Dropping BeeKEM PathUpdate after writer ACL changed');
+        return;
+      }
+
+      try {
+        const committed = await runSharedProtocolMutation(admission, () => {
+          const currentGeneration = doc._beekem?.generation;
+          const incomingGeneration = beekem.generation;
+          if (
+            currentGeneration == null ||
+            incomingGeneration == null ||
+            !canCommitBeeKEMPathUpdate(
+              currentGeneration,
+              incomingGeneration,
+              doc._beekem === parentBeeKEM &&
+                currentGeneration === parentGeneration,
+              doc._writerKeysVersion === writerKeysVersion,
+            )
+          ) {
+            throw new Error(
+              'BeeKEM parent or writer ACL changed before PathUpdate commit',
+            );
+          }
+          const epochCommit = doc._claimPreparedCommit(
+            epochClaimCommit,
             'PathUpdateV2 epoch commit claim',
           );
-          doc._beekem = beekem;
-        } catch (error) {
-          doc._markDocumentStatePoisoned();
-          throw error;
-        }
-      });
-      if (!committed.admitted) return;
-    } catch {
-      console.error('Failed to install BeeKEM-derived epoch key');
-      return;
-    }
+          try {
+            finalizePreparedCommitClaim(
+              epochCommit,
+              'PathUpdateV2 epoch commit claim',
+            );
+            doc._beekem = beekem;
+            doc._loadResponseKeysVersion =
+              (doc._loadResponseKeysVersion ?? 0) + 1;
+          } catch (error) {
+            doc._markDocumentStatePoisoned();
+            throw error;
+          }
+        });
+        if (!committed.admitted) return;
+      } catch {
+        console.error('Failed to install BeeKEM-derived epoch key');
+        return;
+      }
 
-    console.log('Installed BeeKEM-derived epoch key via PathUpdateV2');
+      console.log('Installed BeeKEM-derived epoch key via PathUpdateV2');
+    } finally {
+      rootSecret.fill(0);
+    }
   } catch {
     console.error('Shared BeeKEM PathUpdateV2 handling failed');
   }

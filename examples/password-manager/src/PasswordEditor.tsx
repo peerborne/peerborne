@@ -29,24 +29,33 @@ export function PasswordEditor({
 
   const [nameDraft, setNameDraft] = useState(docName);
   const [valueDraft, setValueDraft] = useState(docValue);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const passwordIdRef = useRef(passwordId);
+  passwordIdRef.current = passwordId;
   const nameRef = useRef(docName);
   const valueRef = useRef(docValue);
   const nameInFlight = useRef(0);
   const valueInFlight = useRef(0);
 
   useEffect(() => {
+    nameInFlight.current = 0;
+    valueInFlight.current = 0;
+  }, [passwordId]);
+
+  useEffect(() => {
     if (nameInFlight.current === 0) {
       nameRef.current = docName;
       setNameDraft(docName);
     }
-  }, [docName, passwordId]);
+  }, [doc, docName, passwordId]);
 
   useEffect(() => {
     if (valueInFlight.current === 0) {
       valueRef.current = docValue;
       setValueDraft(docValue);
     }
-  }, [docValue, passwordId]);
+  }, [doc, docValue, passwordId]);
 
   if (error)
     return (
@@ -77,13 +86,23 @@ export function PasswordEditor({
             const b = new Delta().insert(next);
             const diff = a.diff(b);
 
+            const editPasswordId = passwordId;
             nameInFlight.current++;
             Promise.resolve(
               changeDoc((current) => {
                 current.getText('name').applyDelta(diff.ops);
               }),
             ).finally(() => {
+              if (passwordIdRef.current !== editPasswordId) return;
               nameInFlight.current = Math.max(0, nameInFlight.current - 1);
+              if (nameInFlight.current === 0) {
+                const committed =
+                  docRef.current?.getText('name').toString() ?? '';
+                if (nameRef.current !== committed) {
+                  nameRef.current = committed;
+                  setNameDraft(committed);
+                }
+              }
             });
             changePasswords((currentIndex) => {
               currentIndex
@@ -124,13 +143,23 @@ export function PasswordEditor({
             const b = new Delta().insert(next);
             const diff = a.diff(b);
 
+            const editPasswordId = passwordId;
             valueInFlight.current++;
             Promise.resolve(
               changeDoc((current) => {
                 current.getText('value').applyDelta(diff.ops);
               }),
             ).finally(() => {
+              if (passwordIdRef.current !== editPasswordId) return;
               valueInFlight.current = Math.max(0, valueInFlight.current - 1);
+              if (valueInFlight.current === 0) {
+                const committed =
+                  docRef.current?.getText('value').toString() ?? '';
+                if (valueRef.current !== committed) {
+                  valueRef.current = committed;
+                  setValueDraft(committed);
+                }
+              }
             });
           }}
         />

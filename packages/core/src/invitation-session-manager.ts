@@ -58,6 +58,7 @@ import {
 } from './invitation-wire.js';
 import { InMemoryInvitationReplayGuard } from './invitation-replay-guard.js';
 import { bytesToHex } from './internal/hex.js';
+import { documentTopic } from './document-topic.js';
 
 /** Default lifetime for a user-facing invitation offer. */
 export const DEFAULT_INVITATION_TTL_MS = 15 * 60 * 1000;
@@ -116,7 +117,7 @@ export interface InvitationRegistration<
   >;
   readerRevocationCount: number;
   beforeAcceptance: () => Promise<void>;
-  rollbackTimer?: ReturnType<typeof setTimeout>;
+  rollbackTimers?: Map<string, ReturnType<typeof setTimeout>>;
   replayGuard: InMemoryInvitationReplayGuard;
   acceptanceCoordinator: InMemoryInvitationAcceptanceCoordinator<InvitationAcceptanceV1>;
 }
@@ -277,9 +278,28 @@ export class InvitationSessionManager<
     this.pendingInvitationDocuments.clear();
   }
 
+  private clearRegistrationRollbackTimers(
+    registration: InvitationRegistration<
+      DocType,
+      ChangesType,
+      ChangeFnType,
+      PrivateKey,
+      PublicKey,
+      DocumentKey
+    >,
+  ): void {
+    if (!registration.rollbackTimers) return;
+    for (const timer of registration.rollbackTimers.values()) {
+      clearTimeout(timer);
+      this.unsentAcceptanceRollbacks.delete(timer);
+    }
+    registration.rollbackTimers.clear();
+  }
+
   unregisterDocumentOffers(document: object): void {
     for (const [offerKey, registration] of this.invitationRegistry) {
       if (registration.document === document) {
+        this.clearRegistrationRollbackTimers(registration);
         this.invitationRegistry.delete(offerKey);
       }
     }
@@ -288,11 +308,21 @@ export class InvitationSessionManager<
   pruneExpired(now = Date.now()): void {
     const documentRegistry = this.host.getDocumentRegistry();
     for (const [offerKey, registration] of this.invitationRegistry) {
+      const unregistered =
+        documentRegistry.get(registration.document.documentPath) !==
+        registration.document;
+      const superseded =
+        registration.readerRevocationCount !== undefined &&
+        registration.document.readerRevocationCount !==
+          registration.readerRevocationCount;
       if (
         registration.offer.expiresAtMs <= now ||
-        documentRegistry.get(registration.document.documentPath) !==
-          registration.document
+        unregistered ||
+        superseded
       ) {
+        if (unregistered) {
+          this.clearRegistrationRollbackTimers(registration);
+        }
         this.invitationRegistry.delete(offerKey);
       }
     }
@@ -367,6 +397,14 @@ export class InvitationSessionManager<
             assertRegistrationAvailable,
             signal,
           );
+          const existingTimer = registration.rollbackTimers?.get(
+            request.recipient,
+          );
+          if (existingTimer !== undefined) {
+            clearTimeout(existingTimer);
+            this.unsentAcceptanceRollbacks.delete(existingTimer);
+            registration.rollbackTimers?.delete(request.recipient);
+          }
           const produced =
             this.producedInvitationAcceptances.get(registration.document) ??
             new Map<string, number>();
@@ -510,16 +548,22 @@ export class InvitationSessionManager<
     expected = this.invitationRegistry.get(offerKey),
   ): void {
     const registration = this.invitationRegistry.get(offerKey);
+    const unregistered =
+      registration !== undefined &&
+      this.host
+        .getDocumentRegistry()
+        .get(registration.document.documentPath) !== registration.document;
     if (
       registration === undefined ||
       registration !== expected ||
-      this.host
-        .getDocumentRegistry()
-        .get(registration.document.documentPath) !== registration.document ||
+      unregistered ||
       registration.document.readerRevocationCount !==
         registration.readerRevocationCount
     ) {
       if (registration !== undefined && registration === expected) {
+        if (unregistered) {
+          this.clearRegistrationRollbackTimers(registration);
+        }
         this.invitationRegistry.delete(offerKey);
       }
       throw new Error('Invitation offer is unavailable');
@@ -540,13 +584,14 @@ export class InvitationSessionManager<
     recipientId: string,
     recipient: PublicKey,
   ): void {
-    if (registration.rollbackTimer !== undefined) return;
+    const timers = (registration.rollbackTimers ??= new Map());
+    if (timers.has(recipientId)) return;
     const { document, offer } = registration;
     const timer = setTimeout(
       () => {
         this.unsentAcceptanceRollbacks.delete(timer);
-        if (registration.rollbackTimer === timer) {
-          registration.rollbackTimer = undefined;
+        if (timers.get(recipientId) === timer) {
+          timers.delete(recipientId);
         }
         if (Date.now() < offer.expiresAtMs) {
           this.scheduleUnsentAcceptanceRollback(
@@ -578,7 +623,7 @@ export class InvitationSessionManager<
         UNSENT_ACCEPTANCE_ROLLBACK_GRACE_MS,
     );
     (timer as { unref?: () => void }).unref?.();
-    registration.rollbackTimer = timer;
+    timers.set(recipientId, timer);
     this.unsentAcceptanceRollbacks.add(timer);
   }
 
@@ -675,6 +720,7 @@ export class InvitationSessionManager<
       document,
       readerRevocationCount,
       beforeAcceptance,
+      rollbackTimers: new Map(),
       replayGuard: new InMemoryInvitationReplayGuard(),
       acceptanceCoordinator: new InMemoryInvitationAcceptanceCoordinator(),
     });
@@ -712,9 +758,30 @@ export class InvitationSessionManager<
     );
     const documentId = offer.documentId;
     assertInvitationOfferUsable(offer);
+    const targetTopic = documentTopic(
+      documentId,
+      this.host.getConfig()?.pubsubDocumentPrefix,
+    );
+    const hasTopicCollision = (
+      registry: ReadonlyMap<string, unknown>,
+    ): boolean => {
+      for (const existingPath of registry.keys()) {
+        if (
+          documentTopic(
+            existingPath,
+            this.host.getConfig()?.pubsubDocumentPrefix,
+          ) === targetTopic
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
     if (
       this.host.getDocumentRegistry().has(documentId) ||
-      this.pendingInvitationDocuments.has(documentId)
+      this.pendingInvitationDocuments.has(documentId) ||
+      hasTopicCollision(this.host.getDocumentRegistry()) ||
+      hasTopicCollision(this.pendingInvitationDocuments)
     ) {
       throw new Error(
         `Cannot accept an invitation for active document "${documentId}"`,

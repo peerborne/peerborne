@@ -18,6 +18,7 @@ import {
   defaultConfig,
   defaultBootstrapConfig,
 } from './peerborne-config.js';
+import { documentTopic } from './document-topic.js';
 import { PeerborneDocument } from './peerborne-document.js';
 import { NetworkStats } from './network-stats.js';
 import {
@@ -496,35 +497,73 @@ export class Peerborne<
     this._heliaNode = heliaNode;
     this._openedStores = openedStores;
 
-    this.libp2p.addEventListener('peer:connect', (event) => {
-      const peerId = event.detail.toString();
-      if (!this._peerIds.includes(peerId)) {
-        this._peerIds.push(peerId);
-      }
-      for (const [, handler] of this._peerConnectHandlers) {
-        handler(peerId, event);
-      }
-    });
-    this.libp2p.addEventListener('peer:disconnect', (event) => {
-      const peerId = event.detail.toString();
-      const peerIndex = this._peerIds.indexOf(peerId);
-      if (peerIndex >= 0) {
-        this._peerIds.splice(peerIndex, 1);
-      }
-      for (const [, handler] of this._peerDisconnectHandlers) {
-        handler(peerId, event);
-      }
-    });
-    const existingPeers =
-      typeof this.libp2p.getPeers === 'function' ? this.libp2p.getPeers() : [];
-    this._peerIds = [
-      ...new Set(existingPeers.map((peer) => peer.toString())),
-    ];
-    this._peerId = this._heliaNode?.libp2p?.peerId;
+    try {
+      this.libp2p.addEventListener('peer:connect', (event) => {
+        const peerId = event.detail.toString();
+        if (!this._peerIds.includes(peerId)) {
+          this._peerIds.push(peerId);
+        }
+        for (const [, handler] of this._peerConnectHandlers) {
+          handler(peerId, event);
+        }
+      });
+      this.libp2p.addEventListener('peer:disconnect', (event) => {
+        const peerId = event.detail.toString();
+        const peerIndex = this._peerIds.indexOf(peerId);
+        if (peerIndex >= 0) {
+          this._peerIds.splice(peerIndex, 1);
+        }
+        for (const [, handler] of this._peerDisconnectHandlers) {
+          handler(peerId, event);
+        }
+      });
+      const existingPeers =
+        typeof this.libp2p.getPeers === 'function' ? this.libp2p.getPeers() : [];
+      this._peerIds = [
+        ...new Set(existingPeers.map((peer) => peer.toString())),
+      ];
+      this._peerId = this._heliaNode?.libp2p?.peerId;
 
-    await this._registerSharedProtocolHandlers();
+      await this._registerSharedProtocolHandlers();
+    } catch (error) {
+      await this._stopNode().catch(() => {});
+      throw error;
+    }
 
     console.log('Helia node initialized:', this._peerId);
+  }
+
+  private _documentTopicForPath(documentPath: string): string {
+    return documentTopic(documentPath, this._config?.pubsubDocumentPrefix);
+  }
+
+  private _findTopicCollisionPath(
+    documentPath: string,
+    candidate?: unknown,
+  ): string | undefined {
+    const targetTopic = this._documentTopicForPath(documentPath);
+    for (const [existingPath, existingDoc] of this._documentRegistry) {
+      if (
+        existingPath !== documentPath &&
+        existingDoc !== candidate &&
+        this._documentTopicForPath(existingPath) === targetTopic
+      ) {
+        return existingPath;
+      }
+    }
+    for (const [
+      existingPath,
+      existingDoc,
+    ] of this._invitations.pendingInvitationDocuments) {
+      if (
+        existingPath !== documentPath &&
+        existingDoc !== candidate &&
+        this._documentTopicForPath(existingPath) === targetTopic
+      ) {
+        return existingPath;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -565,6 +604,13 @@ export class Peerborne<
           'Multiple instances per path are not supported. Close the existing document first.',
       );
     }
+    const collidingPath = this._findTopicCollisionPath(documentPath, document);
+    if (collidingPath !== undefined) {
+      throw new Error(
+        `Document "${documentPath}" collides on pubsub topic with active document "${collidingPath}". ` +
+          'Close the existing document first.',
+      );
+    }
     this._documentRegistry.set(documentPath, document);
   }
 
@@ -578,11 +624,21 @@ export class Peerborne<
     if (this._initializationInFlight) {
       throw new Error('Cannot access documents while initialization is active');
     }
-    return (
+    if (
       this._foundedDocumentPaths.has(documentPath) ||
       this._documentRegistry.has(documentPath) ||
-      this._invitations.pendingInvitationDocuments.has(documentPath)
-    );
+      this._invitations.pendingInvitationDocuments.has(documentPath) ||
+      this._findTopicCollisionPath(documentPath) !== undefined
+    ) {
+      return true;
+    }
+    const targetTopic = this._documentTopicForPath(documentPath);
+    for (const foundedPath of this._foundedDocumentPaths) {
+      if (this._documentTopicForPath(foundedPath) === targetTopic) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

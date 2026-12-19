@@ -100,29 +100,47 @@ export class LoroProvider implements CRDTProvider<
     try {
       validate(ready);
     } catch (error) {
-      if (ready.length === 1 || integrable(document, [changes]).length === 0) {
+      if (ready.length === 1) {
         throw error;
       }
       valid = false;
     }
     if (valid) {
       document.importBatch(ready);
-    } else {
-      validate([changes]);
-      document.importBatch([changes]);
-      for (const update of ready) {
-        if (update === changes || integrable(document, [update]).length === 0) {
+      for (const update of ready) waiting.delete(update);
+      return document;
+    }
+
+    let changesIntegrated = false;
+    const discarded = new Set<Uint8Array>();
+    for (;;) {
+      let progressed = false;
+      if (!changesIntegrated && integrable(document, [changes]).length > 0) {
+        validate([changes]);
+        document.importBatch([changes]);
+        waiting.delete(changes);
+        changesIntegrated = true;
+        progressed = true;
+      }
+      for (const update of [...waiting.values()]) {
+        if (discarded.has(update) || integrable(document, [update]).length === 0) {
           continue;
         }
         try {
           validate([update]);
           document.importBatch([update]);
+          waiting.delete(update);
+          progressed = true;
         } catch {
-          // `hasDiscarded` reports the update from now on.
+          waiting.delete(update);
+          discarded.add(update);
         }
       }
+      if (!progressed) break;
     }
-    for (const update of ready) waiting.delete(update);
+    if (!changesIntegrated && waiting.find(changes) === undefined) {
+      waiting.add(changes);
+    }
     return document;
   }
 
@@ -187,6 +205,7 @@ export class LoroProvider implements CRDTProvider<
 
   applySnapshot(document: LoroDoc, snapshot: Uint8Array): LoroDoc {
     expectMode(snapshot, 'snapshot');
+    const meta = decodeImportBlobMeta(snapshot, false);
     const trapped = held(trappedUpdates, document, MAX_TRAPPED_UPDATES);
     if (trapped.find(snapshot) !== undefined) {
       throw new Error('Loro snapshot trapped Loro when it was validated before');
@@ -208,6 +227,16 @@ export class LoroProvider implements CRDTProvider<
       }
       if (source.isShallow()) {
         throw new Error('Expected a Loro snapshot with its full history');
+      }
+      const declared = meta.partialEndVersionVector.toJSON();
+      const actual = source.oplogVersion().toJSON();
+      if (actual.size !== declared.size) {
+        throw new Error('Loro snapshot contains undeclared peer operations');
+      }
+      for (const [peer, counter] of actual) {
+        if (declared.get(peer) !== counter) {
+          throw new Error('Loro snapshot contains undeclared peer operations');
+        }
       }
       return this.remoteChange(
         document,

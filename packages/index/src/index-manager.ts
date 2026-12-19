@@ -187,6 +187,9 @@ export class IndexManager<DocType> {
       }
       throw err;
     }
+    if (this._indexGenerations.get(normalized.name) === generation) {
+      this._notifySubscribers();
+    }
   }
 
   /**

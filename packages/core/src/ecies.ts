@@ -112,32 +112,30 @@ export async function eciesSeal(
   const salt = crypto.getRandomValues(new Uint8Array(HKDF_SALT_LENGTH));
 
   // Derive AES key from shared secret via HKDF.
-  //
-  // WebCrypto accepts `BufferSource` (i.e. `ArrayBufferView` such as
-  // `Uint8Array`, or `ArrayBuffer`) for the byte-shaped parameters
-  // below, so we pass the views directly rather than cloning into a
-  // fresh `ArrayBuffer`. Avoiding the copies keeps memory usage flat
-  // for large payloads and lets `Uint8Array`s backed by
-  // `SharedArrayBuffer` (which lacks `.slice()`) flow through unchanged.
-  const hkdfKey = await crypto.subtle.importKey(
-    'raw',
-    sharedBits,
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
-  const aesKey = await crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: bs(salt),
-      info: bs(hkdfInfo()),
-    },
-    hkdfKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
+  let aesKey: CryptoKey;
+  try {
+    const hkdfKey = await crypto.subtle.importKey(
+      'raw',
+      sharedBits,
+      'HKDF',
+      false,
+      ['deriveKey'],
+    );
+    aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: bs(salt),
+        info: bs(hkdfInfo()),
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt'],
+    );
+  } finally {
+    new Uint8Array(sharedBits).fill(0);
+  }
 
   // Encrypt with AES-GCM.
   const nonce = crypto.getRandomValues(new Uint8Array(AES_NONCE_LENGTH));
@@ -242,25 +240,30 @@ export async function eciesOpen(
   );
 
   // Derive AES key (same params as encrypt, with the extracted salt).
-  const hkdfKey = await crypto.subtle.importKey(
-    'raw',
-    sharedBits,
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
-  const aesKey = await crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: bs(salt),
-      info: bs(hkdfInfo()),
-    },
-    hkdfKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt'],
-  );
+  let aesKey: CryptoKey;
+  try {
+    const hkdfKey = await crypto.subtle.importKey(
+      'raw',
+      sharedBits,
+      'HKDF',
+      false,
+      ['deriveKey'],
+    );
+    aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: bs(salt),
+        info: bs(hkdfInfo()),
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt'],
+    );
+  } finally {
+    new Uint8Array(sharedBits).fill(0);
+  }
 
   // Decrypt: AES-GCM tag failure throws.
   const plaintext = await crypto.subtle.decrypt(

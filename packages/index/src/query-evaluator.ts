@@ -27,6 +27,43 @@ export function invalidIndexedValueReason(
   return undefined;
 }
 
+const ISO_DATE_ONLY_RE = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_UTC_OR_OFFSET_RE =
+  /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+function parseStrictIsoDate(value: string): number | undefined {
+  const dateOnly = ISO_DATE_ONLY_RE.exec(value);
+  const dateTime = dateOnly ? null : ISO_DATETIME_UTC_OR_OFFSET_RE.exec(value);
+  const match = dateOnly ?? dateTime;
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const calendarCheck = new Date(Date.UTC(0, 0, 1));
+  calendarCheck.setUTCFullYear(year, month - 1, day);
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+  if (dateTime) {
+    const hour = Number(dateTime[4]);
+    const minute = Number(dateTime[5]);
+    const second = dateTime[6] === undefined ? 0 : Number(dateTime[6]);
+    if (hour > 23 || minute > 59 || second > 59) return undefined;
+    if (dateTime[7] !== undefined) {
+      const offsetHours = Number(dateTime[8]);
+      const offsetMinutes = Number(dateTime[9]);
+      if (offsetHours > 23 || offsetMinutes > 59) return undefined;
+    }
+  }
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : undefined;
+}
+
 export function normalizeIndexScalar(
   value: unknown,
   field: IndexFieldDefinition,
@@ -43,9 +80,8 @@ export function normalizeIndexScalar(
         const time = value.getTime();
         return Number.isFinite(time) ? time : undefined;
       }
-      if (typeof value === 'string' && /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}/.test(value)) {
-        const time = Date.parse(value);
-        return Number.isFinite(time) ? time : undefined;
+      if (typeof value === 'string') {
+        return parseStrictIsoDate(value);
       }
       return undefined;
     }

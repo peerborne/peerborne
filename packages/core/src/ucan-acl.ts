@@ -10,8 +10,12 @@ import {
   PreparedACLChange,
 } from './acl.js';
 import { ACLProvider } from './acl-provider.js';
-import { createUCAN } from './ucan.js';
-import { DocumentCapability, capabilityImplies } from './capabilities.js';
+import { createUCAN, deserializeUCAN } from './ucan.js';
+import {
+  DocumentCapability,
+  capabilityImplies,
+  findUnauthorizedCapability,
+} from './capabilities.js';
 import { LRUCache } from './lru-cache.js';
 import {
   copyOptionalEpochId,
@@ -336,34 +340,50 @@ export class UCANACL<ChangesType, PublicKey>
     if (capability === undefined) {
       return true;
     }
-    if (this._revokedKeys.has(keyBase64)) {
-      return false;
-    }
-    const entry = this._entries.get(keyBase64);
-    if (entry === undefined) {
-      return true;
-    }
-    if (entry.revoked || this._revokedKeys.has(entry.grantedBy)) {
-      return false;
-    }
     const nowSeconds = Date.now() / 1000;
-    if (
-      entry.ucan.expiration !== null &&
-      (typeof entry.ucan.expiration !== 'number' ||
-        !Number.isFinite(entry.ucan.expiration) ||
-        nowSeconds > entry.ucan.expiration)
-    ) {
-      return false;
+    const visited = new Set<string>();
+    let current = keyBase64;
+    for (;;) {
+      if (visited.has(current)) {
+        return false;
+      }
+      visited.add(current);
+      if (this._revokedKeys.has(current)) {
+        return false;
+      }
+      const entry = this._entries.get(current);
+      if (entry === undefined) {
+        return true;
+      }
+      if (entry.revoked) {
+        return false;
+      }
+      if (
+        entry.ucan.expiration !== null &&
+        (typeof entry.ucan.expiration !== 'number' ||
+          !Number.isFinite(entry.ucan.expiration) ||
+          nowSeconds > entry.ucan.expiration)
+      ) {
+        return false;
+      }
+      if (
+        entry.ucan.notBefore !== null &&
+        (typeof entry.ucan.notBefore !== 'number' ||
+          !Number.isFinite(entry.ucan.notBefore) ||
+          nowSeconds < entry.ucan.notBefore)
+      ) {
+        return false;
+      }
+      if (
+        !entry.capabilities.some((held) => capabilityImplies(held, capability))
+      ) {
+        return false;
+      }
+      if (entry.grantedBy === current) {
+        return false;
+      }
+      current = entry.grantedBy;
     }
-    if (
-      entry.ucan.notBefore !== null &&
-      (typeof entry.ucan.notBefore !== 'number' ||
-        !Number.isFinite(entry.ucan.notBefore) ||
-        nowSeconds < entry.ucan.notBefore)
-    ) {
-      return false;
-    }
-    return entry.capabilities.some((held) => capabilityImplies(held, capability));
   }
 
   async add(publicKey: PublicKey): Promise<ChangesType> {
@@ -762,6 +782,52 @@ export class UCANACL<ChangesType, PublicKey>
       publicKey,
       'Capability grant',
       async (snapshot) => {
+        if (
+          this._revokedKeys.has(issuerPublicKeyBase64) ||
+          !this._isLocallyAuthorized(issuerPublicKeyBase64, capability)
+        ) {
+          throw new Error(
+            'UCAN issuer is not authorized to grant this capability',
+          );
+        }
+        if (
+          stableProofs.length > 0 &&
+          typeof deserializeUCAN === 'function'
+        ) {
+          const nowSeconds = Date.now() / 1000;
+          const parentCapabilities: Array<{
+            resource: string;
+            ability: string;
+          }> = [];
+          for (const proofStr of stableProofs) {
+            const proof = deserializeUCAN(proofStr);
+            if (proof.audience !== issuerPublicKeyBase64) {
+              throw new Error(
+                'UCAN proof audience does not match grant issuer',
+              );
+            }
+            if (this._revokedKeys.has(proof.issuer)) {
+              throw new Error('UCAN proof issuer has been revoked');
+            }
+            if (proof.expiration !== null && nowSeconds > proof.expiration) {
+              throw new Error('UCAN proof has expired');
+            }
+            if (proof.notBefore !== null && nowSeconds < proof.notBefore) {
+              throw new Error('UCAN proof is not yet valid');
+            }
+            parentCapabilities.push(...proof.capabilities);
+          }
+          if (
+            findUnauthorizedCapability(
+              [{ resource: documentId, ability: capability }],
+              parentCapabilities,
+            ) !== -1
+          ) {
+            throw new Error(
+              'UCAN grant capability is not authorized by proof',
+            );
+          }
+        }
         const ucan = await createUCAN(
           issuerPrivateKey,
           issuerPublicKeyBase64,

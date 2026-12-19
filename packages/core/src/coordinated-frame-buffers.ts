@@ -777,6 +777,12 @@ export class CoordinatedFrameBuffers {
             entry.ready = error.ready;
             entry.attemptedAt = this.appliedFrames;
             keep = true;
+          } else if (
+            error instanceof GroupDocumentOperationError &&
+            (error.code === 'capacity-exceeded' || error.code === 'timeout')
+          ) {
+            entry.attemptedAt = this.appliedFrames;
+            keep = true;
           }
         }
         if (this.held !== held) return;

@@ -209,6 +209,7 @@ export async function withInvitationDeadline<T>(
       }
       reject(error);
     }, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
   });
   try {
     return await Promise.race([operation(), timeout]);

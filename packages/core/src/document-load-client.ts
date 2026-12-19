@@ -90,7 +90,7 @@ export interface DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, Priv
   _holdsSnapshotFrom(message: CRDTSyncMessage<ChangesType>): boolean;
   _isActiveInvitationBootstrapContinuation(continuation?: InvitationBootstrapContinuation): boolean;
   _isDelivered(cid: string): boolean;
-  _isServedSnapshotSignedByServedWriter(session: InitialLoadSession<PublicKey>, message: CRDTSyncMessage<ChangesType>, prefetchedBlocks: ReadonlyMap<string, Uint8Array>, signal?: AbortSignal): Promise<boolean>;
+  _isServedSnapshotSignedByServedWriter(session: InitialLoadSession<PublicKey>, message: CRDTSyncMessage<ChangesType>, prefetchedBlocks: ReadonlyMap<string, Uint8Array>, signal?: AbortSignal, options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> }): Promise<boolean>;
   _isStateApplicationBlocked(): boolean;
   _keychain: Keychain<ChangesType, DocumentKey>;
   readonly _keychainProvider: KeychainProvider<
@@ -103,13 +103,13 @@ export interface DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, Priv
   readonly _loadMessageSerializer: LoadMessageSerializer;
   _loadResponseManifestHash(message: CRDTSyncMessage<ChangesType>, snapshotBytes?: Uint8Array): Promise<Uint8Array>;
   _markBootstrapStateApplicationPending(): void;
-  _mayServeDocumentLoad(connection: Pick<Connection, 'remotePeer'>): Promise<boolean>;
+  _mayServeDocumentLoad(connection: Pick<Connection, 'remotePeer'>, signal?: AbortSignal): Promise<boolean>;
   _mutationQueue: InvitationMembershipQueue;
   _orderACLAncestorsFirst<Entry>(entries: Entry[], select: (entry: Entry) => string | undefined, rootId: string | undefined, root: CRDTChangeNode<ChangesType>): Entry[];
   _payloadAAD(keyID: Uint8Array, kind: DocumentPayloadKind): any;
   _peerIdOf(peer: import('@multiformats/multiaddr').Multiaddr): string;
   _probeSecurityAdvertise(session: InitialLoadSession<PublicKey>, peer: import('@multiformats/multiaddr').Multiaddr, serializedRequest: Uint8Array, signal?: AbortSignal): Promise<SignerAttributedLoadQuorumVote | null>;
-  _raceSecurityAdvertiseProbe(session: InitialLoadSession<PublicKey>, peer: import('@multiformats/multiaddr').Multiaddr, serializedRequest: Uint8Array, timeoutMs: number): Promise<SignerAttributedLoadQuorumVote | null>;
+  _raceSecurityAdvertiseProbe(session: InitialLoadSession<PublicKey>, peer: import('@multiformats/multiaddr').Multiaddr, serializedRequest: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<SignerAttributedLoadQuorumVote | null>;
   _readBlock(hash: CID, options?: DocumentBlockReadOptions): Promise<Uint8Array>;
   _remoteUpdateNotificationTail?: Promise<void>;
   _sendLoadRequestAndSync(session: InitialLoadSession<PublicKey>, stream: Pick<Stream, 'send' | 'onDrain' | 'close' | 'abort' | typeof Symbol.asyncIterator>, serializedRequest: Uint8Array, expectedTipsHashHex?: string | null, maxResponseBytes?: number, requireCompleteCids?: boolean, configuredResponseTimeoutMs?: number, beforeBootstrapComplete?: () => Promise<void>, signal?: AbortSignal, bootstrapContinuation?: InvitationBootstrapContinuation, transferCapAt?: number): Promise<boolean>;
@@ -117,7 +117,7 @@ export interface DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, Priv
   _serializeSignature(signature: Uint8Array): string;
   _serializeUnsignedForVerification(message: CRDTSyncMessage<ChangesType>, context: SyncMessageContext, maxBytes: number): { raw: Uint8Array; unchanged: () => boolean } | undefined;
   _servedSnapshotVerifies(snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>, signal?: AbortSignal): Promise<boolean>;
-  _shuffledPeers(onlyPeer?: string): Promise<any>;
+  _shuffledPeers(onlyPeer?: string, signal?: AbortSignal): Promise<any>;
   _snapshotId(snapshot: CRDTSnapshotNode<ChangesType>): Promise<string>;
   _snapshotsHeld(): Promise<string[]>;
   _startMembershipPublicKeySnapshot(publicKey: PublicKey, featureName: string): Promise<{ publicKey: PublicKey; serialized: string }>;
@@ -171,7 +171,9 @@ export class _LoadWriterVersionConflictError extends Error {
 export async function documentLoadClientShuffledPeers<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
   doc: DocumentLoadClientHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
   onlyPeer?: string,
+  signal?: AbortSignal,
 ) {
+    throwIfLoadAborted(signal);
     const openConnections = doc.swarm.heliaNode.libp2p.getConnections() ?? [];
     const connections =
       onlyPeer === undefined
@@ -182,8 +184,11 @@ export async function documentLoadClientShuffledPeers<DocType, ChangesType, Chan
               connection.remotePeer.toString() === onlyPeer,
           );
     const loadable = await Promise.all(
-      connections.map((connection) => doc._mayServeDocumentLoad(connection)),
+      connections.map((connection) =>
+        doc._mayServeDocumentLoad(connection, signal),
+      ),
     );
+    throwIfLoadAborted(signal);
     const peers = connections
       .filter((_connection, index) => loadable[index])
       .map((connection) => {
@@ -302,6 +307,7 @@ export async function documentLoadClientWritersEstablishedByLoadResponse<DocType
   message: CRDTSyncMessage<ChangesType>,
   prefetchedBlocks: ReadonlyMap<string, Uint8Array>,
   signal?: AbortSignal,
+  options?: { seedExistingWriters?: boolean; knownBeforeSync?: ReadonlySet<string> },
 ): Promise<PublicKey[]> {
     const staged =
       message.keychainChanges === undefined
@@ -313,6 +319,13 @@ export async function documentLoadClientWritersEstablishedByLoadResponse<DocType
     const getKey = (keyID: Uint8Array): DocumentKey | undefined =>
       staged?.getKey(keyID) ?? doc._keychain.getKey(keyID);
     const writers = doc._aclProvider.initialize();
+    if (options?.seedExistingWriters === true) {
+      const currentWriters = await retryLoadACLConflict(
+        async () => doc._writers.current(),
+        signal,
+      );
+      writers.merge(currentWriters);
+    }
     if (message.changes !== undefined) {
       const entries = collectBoundedChangeTree(
         message.changeId,
@@ -328,8 +341,13 @@ export async function documentLoadClientWritersEstablishedByLoadResponse<DocType
         message.changes,
       )) {
         if (kind !== crdtWriterChangeNode || nodeId === undefined) continue;
+        if (options?.knownBeforeSync?.has(nodeId) === true) continue;
         const block = prefetchedBlocks.get(nodeId);
-        if (block === undefined || decoded.has(nodeId)) continue;
+        if (block === undefined) {
+          if (options?.seedExistingWriters === true) return [];
+          continue;
+        }
+        if (decoded.has(nodeId)) continue;
         decoded.add(nodeId);
         const change = await doc._decodeBlock(
           CID.parse(nodeId),
@@ -507,7 +525,14 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
         const readResponse = readUint8Iterable(
           (async function* () {
             for await (const chunk of source) {
-              if (chunk) responseDeadline.read(chunk.byteLength);
+              if (chunk) {
+                const chunkBytes =
+                  typeof (chunk as { byteLength?: number }).byteLength ===
+                  'number'
+                    ? (chunk as { byteLength: number }).byteLength
+                    : chunk.length;
+                responseDeadline.read(chunkBytes);
+              }
               yield chunk;
             }
           })(),
@@ -1242,7 +1267,27 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
               stopBelow,
               knownBeforeSync,
             );
-          const expectedCids =
+          const unknownACLEntries =
+            servedBoundary === undefined || message.changes === undefined
+              ? []
+              : collectBoundedChangeTree(message.changeId, message.changes).filter(
+                  ({ nodeId, kind }) =>
+                    nodeId !== undefined &&
+                    (kind === crdtWriterChangeNode ||
+                      kind === crdtReaderChangeNode) &&
+                    !knownBeforeSync.has(nodeId),
+                );
+          const unknownACLCids = [
+            ...new Set(unknownACLEntries.map(({ nodeId }) => nodeId!)),
+          ];
+          const unknownWriterACLCids = [
+            ...new Set(
+              unknownACLEntries
+                .filter(({ kind }) => kind === crdtWriterChangeNode)
+                .map(({ nodeId }) => nodeId!),
+            ),
+          ];
+          const aboveBoundaryExpectedCids =
             servedBoundary === undefined
               ? cidsToInstall(provenSnapshotBoundariesBeforeSync)
               : cidsToInstall(
@@ -1251,6 +1296,9 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
                     servedBoundary,
                   ]),
                 ).filter((cid) => cid !== servedBoundary);
+          const expectedCids = [
+            ...new Set([...aboveBoundaryExpectedCids, ...unknownACLCids]),
+          ];
           const servedSnapshotHeld =
             message.snapshot !== undefined &&
             (await doc._snapshotsHeld()).includes(
@@ -1263,6 +1311,7 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
           if (
             servedBoundary !== undefined &&
             !servedSnapshotHeld &&
+            unknownWriterACLCids.length === 0 &&
             !(await doc._servedSnapshotVerifies(message.snapshot!, signal))
           ) {
             throw new _QuorumBindCheckFailedError(
@@ -1390,6 +1439,61 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
               'Quorum-bound first-load snapshot is not signed by a writer its ACL establishes',
             );
           }
+          if (
+            servedBoundary !== undefined &&
+            !servedSnapshotHeld &&
+            unknownWriterACLCids.length > 0 &&
+            !(await awaitLoadWork(
+              doc._isServedSnapshotSignedByServedWriter(
+                session,
+                message,
+                prefetchedBlocks,
+                signal,
+                { seedExistingWriters: true, knownBeforeSync },
+              ),
+              signal,
+            ))
+          ) {
+            throw new _QuorumBindCheckFailedError(
+              '(untrusted-snapshot-signature)',
+              'Quorum-bound load snapshot is not signed by a current writer or does not bind its actors',
+            );
+          }
+          if (unknownACLCids.length > 0 && message.changes !== undefined) {
+            const prefetchedACLChanges = new Map<string, ChangesType>();
+            try {
+              const staged =
+                message.keychainChanges === undefined
+                  ? undefined
+                  : doc._keychain.prepareMerge(message.keychainChanges);
+              if (staged !== undefined) {
+                await awaitLoadWork(staged.hydrateKeys(), signal);
+              }
+              const getKey = (keyID: Uint8Array): DocumentKey | undefined =>
+                staged?.getKey(keyID) ?? doc._keychain.getKey(keyID);
+              for (const cid of unknownACLCids) {
+                prefetchedACLChanges.set(
+                  cid,
+                  await doc._decodeBlock(
+                    CID.parse(cid),
+                    prefetchedBlocks.get(cid)!,
+                    signal,
+                    getKey,
+                  ),
+                );
+              }
+            } catch {
+              throwIfLoadAborted(signal);
+              throw new _QuorumBindCheckFailedError(
+                '(invalid-acl-block)',
+                'Quorum-bound load ACL block could not be decoded before state application',
+              );
+            }
+            changeFetchOptions = {
+              ...changeFetchOptions,
+              prefetchedACLChanges,
+            };
+          }
 
           const syncResult = await syncLoadMessage();
           throwIfLoadAborted(signal);
@@ -1461,11 +1565,13 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
         const snapshotBoundaryBeforeSync =
           doc._latestSnapshot?.lastChangeNodeCID;
         const knownBeforeSync =
-          requireCompleteCids || trackedBootstrapLoad
+          requireCompleteCids ||
+          trackedBootstrapLoad ||
+          message.snapshot !== undefined
             ? await knownLoadCids()
             : new Set<string>();
         if (knownBeforeSync === undefined) return false;
-        if (trackedBootstrapLoad) {
+        if (trackedBootstrapLoad || message.snapshot !== undefined) {
           // Tracked loads cannot recover from a partial application, so fetch
           // every hash-only node before state application, except those the
           // tree also carries inline, which the merge applies from there. A
@@ -1479,29 +1585,28 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
           if (servedSnapshotBoundary !== undefined) {
             stopBelowNodeIds.add(servedSnapshotBoundary);
           }
-          let hashOnlyCids: string[];
-          // A first load verifies its snapshot against the writers the ACL
-          // pre-pass merges from inline nodes, beneath the snapshot boundary
-          // too, so the ACL nodes the tree only cites are fetched and carried
-          // inline.
+          let hashOnlyCids: string[] = [];
+          // Snapshot-bearing loads apply ACL nodes in the pre-pass before
+          // snapshot verification and boundary skip, so cited ACL nodes
+          // beneath the snapshot boundary must also be fetched and inlined.
           let citedACL: string[] = [];
           try {
-            hashOnlyCids =
-              message.changes === undefined
-                ? message.changeId === undefined
-                  ? []
-                  : [message.changeId]
-                : citedWithoutChanges(
-                    message.changeId,
-                    message.changes,
-                    stopBelowNodeIds,
-                  );
-            if (
-              loadWriterAdmission === 'bootstrap' &&
-              message.snapshot !== undefined &&
-              message.changes !== undefined
-            )
-              citedACL = doc._citedACLNodes(message.changeId, message.changes);
+            if (trackedBootstrapLoad) {
+              hashOnlyCids =
+                message.changes === undefined
+                  ? message.changeId === undefined
+                    ? []
+                    : [message.changeId]
+                  : citedWithoutChanges(
+                      message.changeId,
+                      message.changes,
+                      stopBelowNodeIds,
+                    );
+            }
+            if (message.snapshot !== undefined && message.changes !== undefined)
+              citedACL = doc
+                ._citedACLNodes(message.changeId, message.changes)
+                .filter((cid) => !knownBeforeSync.has(cid));
           } catch {
             console.warn(
               `Load response for ${doc.documentPath}: malformed change tree, skipping peer`,
@@ -1512,14 +1617,16 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
             (cid) => cid !== servedSnapshotBoundary,
           );
           // The merge stops at known CIDs, so nothing at or beneath one is needed.
-          const needed = new Set(
-            collectInvitationCidsToInstall(
-              message.changeId,
-              message.changes,
-              stopBelowNodeIds,
-              knownBeforeSync,
-            ),
-          );
+          const needed = trackedBootstrapLoad
+            ? new Set(
+                collectInvitationCidsToInstall(
+                  message.changeId,
+                  message.changes,
+                  stopBelowNodeIds,
+                  knownBeforeSync,
+                ),
+              )
+            : new Set<string>();
           const cidsToPrefetch = [
             ...new Set([
               ...hashOnlyCids.filter((cid) => needed.has(cid)),
@@ -1541,6 +1648,15 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
           if (citedACL.length > 0) {
             const changes = new Map<string, ChangesType>();
             try {
+              const staged =
+                message.keychainChanges === undefined
+                  ? undefined
+                  : doc._keychain.prepareMerge(message.keychainChanges);
+              if (staged !== undefined) {
+                await awaitLoadWork(staged.hydrateKeys(), signal);
+              }
+              const getKey = (keyID: Uint8Array): DocumentKey | undefined =>
+                staged?.getKey(keyID) ?? doc._keychain.getKey(keyID);
               for (const cid of citedACL)
                 changes.set(
                   cid,
@@ -1548,6 +1664,7 @@ export async function documentLoadClientSendLoadRequestAndSync<DocType, ChangesT
                     CID.parse(cid),
                     prefetchedBlocks.get(cid)!,
                     signal,
+                    getKey,
                   ),
                 );
             } catch {
@@ -1760,11 +1877,22 @@ export async function documentLoadClientRaceSecurityAdvertiseProbe<DocType, Chan
   peer: import('@multiformats/multiaddr').Multiaddr,
   serializedRequest: Uint8Array,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<SignerAttributedLoadQuorumVote | null> {
+    if (signal?.aborted) return null;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), timeoutMs);
+      (timer as { unref?: () => void }).unref?.();
+      if (signal) {
+        onAbort = () => {
+          controller.abort(signal.reason);
+          resolve(null);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
     try {
       return await Promise.race([
@@ -1773,6 +1901,9 @@ export async function documentLoadClientRaceSecurityAdvertiseProbe<DocType, Chan
       ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
       // Whether the probe won or the timeout won, abort the controller so
       // any in-flight probe (loser of the race, still pending on the event
       // loop) tears down its stream. Aborting AFTER the probe has already
@@ -1889,7 +2020,7 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
     doc._assertNoIncompleteBootstrapLoad();
 
     if (soleWriter && !doc._canLoadFromSoleWriter(soleWriter)) return false;
-    const shuffledPeers = await doc._shuffledPeers(soleWriter?.peer);
+    const shuffledPeers = await doc._shuffledPeers(soleWriter?.peer, signal);
     if (shuffledPeers.length === 0) {
       doc._assertNoIncompleteBootstrapLoad();
       return false;
@@ -1980,26 +2111,52 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
     );
 
     const timeoutMs = doc.swarm.config?.loadQuorumTimeoutMs ?? 5000;
-    const quorumResult = await runLoadQuorum({
-      peers: quorumPeers,
-      peerIdOf: (p) => doc._peerIdOf(p),
-      probeFn: async (peer) => {
-        const request = await addressedRequest(peer);
-        return doc._raceSecurityAdvertiseProbe(
-          request.session, peer, request.serializedRequest, timeoutMs,
-        );
-      },
-      documentPath: doc.documentPath,
-      trustedAuthorities,
-      config: {
-        enabled: doc.swarm.config?.loadQuorumEnabled ?? true,
-        k: doc.swarm.config?.loadQuorumK ?? DEFAULT_LOAD_QUORUM_K,
-        q: doc.swarm.config?.loadQuorumQ,
-        timeoutMs,
-        allowSinglePeer:
-          doc.swarm.config?.loadQuorumAllowSinglePeer ?? false,
-      },
-    });
+    let writerVersionConflict: _LoadWriterVersionConflictError | undefined;
+    let quorumResult: Awaited<ReturnType<typeof runLoadQuorum<import('@multiformats/multiaddr').Multiaddr>>>;
+    try {
+      quorumResult = await runLoadQuorum({
+        peers: quorumPeers,
+        peerIdOf: (p) => doc._peerIdOf(p),
+        probeFn: async (peer) => {
+          throwIfLoadAborted(signal);
+          let request: {
+            session: InitialLoadSession<PublicKey>;
+            serializedRequest: Uint8Array;
+          };
+          try {
+            request = await addressedRequest(peer);
+          } catch (error) {
+            if (error instanceof _LoadWriterVersionConflictError) {
+              writerVersionConflict ??= error;
+            }
+            throw error;
+          }
+          return doc._raceSecurityAdvertiseProbe(
+            request.session, peer, request.serializedRequest, timeoutMs, signal,
+          );
+        },
+        documentPath: doc.documentPath,
+        trustedAuthorities,
+        config: {
+          enabled: doc.swarm.config?.loadQuorumEnabled ?? true,
+          k: doc.swarm.config?.loadQuorumK ?? DEFAULT_LOAD_QUORUM_K,
+          q: doc.swarm.config?.loadQuorumQ,
+          timeoutMs,
+          allowSinglePeer:
+            doc.swarm.config?.loadQuorumAllowSinglePeer ?? false,
+        },
+      });
+    } catch (error) {
+      throwIfLoadAborted(signal);
+      if (writerVersionConflict !== undefined) {
+        throw writerVersionConflict;
+      }
+      throw error;
+    }
+    throwIfLoadAborted(signal);
+    if (writerVersionConflict !== undefined) {
+      throw writerVersionConflict;
+    }
 
     let winningHashHex: string | null = null;
     const boundHashHexes = new Map<
@@ -2064,6 +2221,7 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
           }
         } catch (err) {
           doc._assertNoIncompleteBootstrapLoad();
+          throwIfLoadAborted(signal);
           if (err instanceof _QuorumBindCheckFailedError) {
             console.warn(
               `[${doc.documentPath}] Agreeing peer ${peer.toString()} failed ` +
@@ -2108,6 +2266,7 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
         }
       } catch (err) {
         doc._assertNoIncompleteBootstrapLoad();
+        throwIfLoadAborted(signal);
         if (err instanceof _QuorumBindCheckFailedError) {
           console.warn(
             `[${doc.documentPath}] Agreeing peer ${peer.toString()} failed ` +
@@ -2125,6 +2284,14 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
           peer.toString(),
         );
       }
+    }
+
+    throwIfLoadAborted(signal);
+
+    // A response discarded because writer authorization changed mid-apply
+    // is not a peer miss; report the conflict so the caller can retry.
+    if (writerConflict !== undefined) {
+      throw writerConflict;
     }
 
     if (winningHashHex !== null) {
@@ -2149,12 +2316,6 @@ export async function documentLoadClientLoadAuthenticated<DocType, ChangesType, 
         agreement: new Map([[winningHashHex, 0]]),
         agreeingPeerBindFailures,
       });
-    }
-
-    // A response discarded because writer authorization changed mid-apply
-    // is not a peer miss; report the conflict so the caller can retry.
-    if (writerConflict !== undefined) {
-      throw writerConflict;
     }
 
     doc._assertNoIncompleteBootstrapLoad();

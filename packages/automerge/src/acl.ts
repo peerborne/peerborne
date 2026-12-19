@@ -367,6 +367,11 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
     const ancestryByHash = new Map<string, bigint>();
     const changeByOperation = new Map<string, number>();
     const writesByKey = new Map<string, AutomergeACLKeyWrite[]>();
+    const setOpsByKey = new Map<
+      string,
+      Array<{ opId: string; changeIndex: number; opIndex: number }>
+    >();
+    const supersededByOp = new Map<string, Set<string>>();
     let usersRootCreations = 0;
     let canonicalUsersRoot = false;
 
@@ -388,7 +393,10 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
         string,
         AutomergeACLKeyWrite['effect']
       >();
-      for (const operationEntry of decoded.ops) {
+      const localSupersededByKey = new Map<string, Set<string>>();
+      for (let opIndex = 0; opIndex < decoded.ops.length; opIndex++) {
+        const operationEntry = decoded.ops[opIndex]!;
+        const opId = `${decoded.startOp + opIndex}@${decoded.actor}`;
         if (
           operationEntry.obj === '_root' &&
           operationEntry.key === 'users'
@@ -410,7 +418,14 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
         ) {
           const key = operationEntry.key;
           this._assertValidMembershipOperation(operationEntry, operation);
+          const predSet = new Set<string>();
           for (const predecessor of operationEntry.pred) {
+            if (predSet.has(predecessor)) {
+              throw new Error(
+                `Cannot ${operation}: Automerge ACL membership operation lists duplicate predecessors`,
+              );
+            }
+            predSet.add(predecessor);
             const owner = changeByOperation.get(predecessor);
             if (
               owner === undefined ||
@@ -419,6 +434,57 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
               throw new Error(
                 `Cannot ${operation}: Automerge ACL membership operation names a predecessor outside its dependencies`,
               );
+          }
+          const priorSets = setOpsByKey.get(key) ?? [];
+          const visibleSets = priorSets.filter(
+            (candidate) =>
+              (candidate.changeIndex === changeIndex &&
+                candidate.opIndex < opIndex) ||
+              (candidate.changeIndex !== changeIndex &&
+                (ancestry & (1n << BigInt(candidate.changeIndex))) !== 0n),
+          );
+          const supersededVisible = new Set<string>();
+          for (const [supersederId, targets] of supersededByOp) {
+            const owner = changeByOperation.get(supersederId);
+            if (
+              owner !== undefined &&
+              owner !== changeIndex &&
+              (ancestry & (1n << BigInt(owner))) !== 0n
+            ) {
+              for (const target of targets) supersededVisible.add(target);
+            }
+          }
+          for (const target of localSupersededByKey.get(key) ?? []) {
+            supersededVisible.add(target);
+          }
+          const expectedPreds = new Set(
+            visibleSets
+              .filter((candidate) => !supersededVisible.has(candidate.opId))
+              .map((candidate) => candidate.opId),
+          );
+          if (operationEntry.action === 'del' && expectedPreds.size === 0) {
+            throw new Error(
+              `Cannot ${operation}: Automerge ACL deletion has no active predecessor`,
+            );
+          }
+          if (
+            predSet.size !== expectedPreds.size ||
+            [...expectedPreds].some((expected) => !predSet.has(expected))
+          ) {
+            throw new Error(
+              `Cannot ${operation}: Automerge ACL membership operation predecessors do not match active writes`,
+            );
+          }
+          if (predSet.size > 0) {
+            supersededByOp.set(opId, predSet);
+            const localSuperseded =
+              localSupersededByKey.get(key) ?? new Set<string>();
+            for (const predecessor of predSet) localSuperseded.add(predecessor);
+            localSupersededByKey.set(key, localSuperseded);
+          }
+          if (operationEntry.action === 'set') {
+            priorSets.push({ opId, changeIndex, opIndex });
+            setOpsByKey.set(key, priorSets);
           }
           writesInChange.set(
             key,
@@ -777,7 +843,7 @@ export class AutomergeACL implements ACL<BinaryChange[], CryptoKey> {
           ? clone(base)
           : clone(base, { actor: reservation.actor }),
         (doc) => {
-          if (doc.users?.[hash] !== undefined) {
+          if (this._members.has(hash) && doc.users?.[hash] !== undefined) {
             delete doc.users[hash];
           }
         },
