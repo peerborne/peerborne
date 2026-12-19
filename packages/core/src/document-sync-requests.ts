@@ -62,6 +62,7 @@ export interface DocumentSyncRequestsHost<DocType, ChangesType, ChangeFnType, Pr
   _holdsChange(cid: string): boolean;
   _holdsSnapshotState(id: string): boolean;
   _isHead(cid: string): boolean;
+  _isWaiting(cid: string): boolean;
   _isSigningEnabled(): boolean;
   _isSnapshotServable(snapshot: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>): Promise<boolean>;
   _isSoleWriter(writers: readonly PublicKey[], index: number): Promise<boolean>;
@@ -980,13 +981,14 @@ export async function documentSyncRequestsHoldFrame<DocType, ChangesType, Change
   frame: Uint8Array,
   signer: PublicKey,
 ): Promise<void> {
+    const holds = (cid: string) => doc._isHead(cid) || doc._isWaiting(cid);
     for (const cid of [...(doc._heldFrames?.keys() ?? [])])
-      if (!doc._isHead(cid)) doc._heldFrames!.delete(cid);
+      if (!holds(cid)) doc._heldFrames!.delete(cid);
     const root = message.changeId;
     if (
       root === undefined ||
       message.snapshot !== undefined ||
-      !doc._isHead(root) ||
+      !holds(root) ||
       frame.byteLength > MAX_HELD_FRAME_BYTES
     )
       return;

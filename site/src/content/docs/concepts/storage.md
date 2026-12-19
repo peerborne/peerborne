@@ -193,7 +193,9 @@ still holds it, and the same holds for its reader and writer changes, such as
 a writer removal. A writer that holds the change replies with it, also when it
 sits on a branch concurrent with the writer's own latest change. A reader
 cannot sign a reply, so every replica keeps in memory the encrypted frames
-that delivered its current heads, at most eight frames and 4 MiB per document.
+that delivered its current heads or changes still waiting for a dependency, at
+most eight frames and 4 MiB per document, and re-serves a waiting change's
+frame once that change is recorded as a head.
 When a current writer's verified sync request names a head the reader holds
 but not the root of a frame that writer signed, the reader publishes that
 frame again, byte for byte. Receivers decrypt it and verify its writer

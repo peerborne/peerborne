@@ -47,7 +47,10 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
     | undefined
   >;
   _admitsQueuedGossipFrame(): boolean;
-  _adoptWaitingNode(cid: string): void;
+  _adoptWaitingNode(
+    cid: string,
+    history: { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number },
+  ): void;
   _antiEntropy?: AntiEntropy;
   _appliedSnapshotSource?: object;
   _applyCollectedACL(entries: readonly BoundedChangeTreeEntry<ChangesType>[], assertStillActive?: () => void, signal?: AbortSignal, signer?: string, mergedCids?: string[]): Promise<void>;
@@ -127,7 +130,7 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
   _nodeFrameBytes(node: CRDTChangeNode<ChangesType>): number;
   _noteMissingChange(cid: string): void;
   _noteRefusedChange(cid: string): void;
-  _noteWaiting(cid: string, kind: CRDTChangeNodeKind, changes?: ChangesType, unmerged?: true): void;
+  _noteWaiting(cid: string, kind: CRDTChangeNodeKind, changes?: ChangesType, unmerged?: true, parents?: readonly string[]): void;
   _orderACLAncestorsFirst<Entry>(entries: Entry[], select: (entry: Entry) => string | undefined, rootId: string | undefined, root: CRDTChangeNode<ChangesType>): Entry[];
   _ordersAfterLatestSnapshot(incoming: NonNullable<CRDTSyncMessage<ChangesType>['snapshot']>): boolean;
   _planRemoteBatch(frames: readonly QueuedGossipFrame<ChangesType>[]): Promise<PlannedGossipFrame<ChangesType>[]>;
@@ -150,7 +153,7 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
   _refreshServedTree(rootId: string | undefined, root: CRDTChangeNode<ChangesType>): string | undefined;
   readonly _refusedChanges: Set<string>;
   _rememberTipNodes(rootId: string | undefined, root: CRDTChangeNode<ChangesType>): void;
-  _rememberWaitingNodes(rootId: string | undefined, root: CRDTChangeNode<ChangesType>, waiting: ReadonlySet<string>): void;
+  _rememberWaitingNodes(nodes: ReadonlyMap<string, CRDTChangeNode<ChangesType>>): void;
   _remoteBatch?: RemoteChangeBatch<DocType, ChangesType>;
   _remoteBatchFrame?: RemoteChangeBatch<DocType, ChangesType>;
   _revertRemoteBatchFrame(batch: RemoteChangeBatch<DocType, ChangesType>): void;
@@ -200,6 +203,7 @@ export interface DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, Private
         readonly kind: CRDTChangeNodeKind;
         readonly changes?: ChangesType;
         readonly unmerged?: true;
+        readonly parents?: readonly string[];
       }
     >;
     order: string[];
@@ -373,11 +377,18 @@ export function documentDagSyncNoteWaiting<DocType, ChangesType, ChangeFnType, P
   kind: CRDTChangeNodeKind,
   changes?: ChangesType,
   unmerged?: true,
+  parents?: readonly string[],
 ): void {
     doc._waiting ??= { entries: new Map(), order: [], start: 0 };
     const waiting = doc._waiting;
-    if (!waiting.entries.has(cid)) waiting.order.push(cid);
-    waiting.entries.set(cid, { kind, changes, unmerged });
+    const previous = waiting.entries.get(cid);
+    if (previous === undefined) waiting.order.push(cid);
+    waiting.entries.set(cid, {
+      kind,
+      changes,
+      unmerged,
+      parents: parents ?? previous?.parents,
+    });
     while (waiting.entries.size > MAX_WAITING_REMOTE_CHANGES) {
       waiting.entries.delete(waiting.order[waiting.start++]!);
     }
@@ -458,54 +469,110 @@ export function documentDagSyncRecordIntegratedWaitingChanges<DocType, ChangesTy
     const entries = doc._waiting?.entries;
     if (!entries?.size) return [];
     const recorded: string[] = [];
-    for (const [cid, { kind, changes }] of entries) {
+    for (const [cid, { kind, changes, parents }] of entries) {
       if (changes === undefined) continue;
       if (doc._hasIntegrated(changes)) {
         doc._recordRemoteChange(cid, kind);
         recorded.push(cid);
+        for (const parent of parents ?? []) doc._referencedAncestors.add(parent);
       } else if (doc._hasDiscarded(doc._document, changes)) {
         entries.delete(cid);
       }
     }
     if (recorded.length === 0) return recorded;
-    const kept = doc._waitingNodes;
-    const keptRecorded = recorded.filter((cid) => kept?.has(cid) === true);
+    const histories = recordedWaitingHistories(doc, recorded);
     let tips = recorded;
-    if (keptRecorded.length > 0) {
+    if (histories.size > 0) {
       const cited = new Set<string>();
-      for (const [cid, { node }] of kept!)
+      for (const [cid, { node }] of histories)
         collectReferencedAncestors(cid, node, cited);
-      const newest = new Set(keptRecorded.filter((cid) => !cited.has(cid)));
+      const newest = new Set(
+        [...histories.keys()].filter((cid) => !cited.has(cid)),
+      );
       tips = [...newest, ...recorded.filter((cid) => !newest.has(cid))];
     }
     for (let i = tips.length - 1; i >= 0; i--) {
       doc._trackTip(tips[i]!, crdtDocumentChangeNode);
     }
     for (let i = tips.length - 1; i >= 0; i--) {
-      doc._adoptWaitingNode(tips[i]!);
+      const history = histories.get(tips[i]!);
+      if (history !== undefined) doc._adoptWaitingNode(tips[i]!, history);
     }
     return recorded;
   }
 
+/**
+ * The delivered history of each of the `recorded` waiting changes: its own
+ * kept history, or else its part of a history kept for a change that still
+ * waits, which may never integrate. Their own are no longer kept.
+ */
+function recordedWaitingHistories<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
+  doc: DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
+  recorded: readonly string[],
+): Map<string, { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }> {
+    const histories = new Map<
+      string,
+      { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
+    >();
+    const kept = doc._waitingNodes;
+    if (!kept?.size) return histories;
+    const lacking = new Set<string>();
+    for (const cid of recorded) {
+      const own = kept.get(cid);
+      if (own === undefined) lacking.add(cid);
+      else histories.set(cid, own);
+      kept.delete(cid);
+    }
+    let described: ReadonlySet<string> | undefined;
+    for (const [cid, { node }] of [...kept].reverse()) {
+      if (lacking.size === 0) break;
+      for (const [found, subtree] of findInlineNodes(cid, node, lacking)) {
+        lacking.delete(found);
+        described ??= describedCids(
+          doc._lastSyncMessage?.changeId,
+          doc._lastSyncMessage?.changes,
+        );
+        const copy = carryRemoteSubtree(
+          found,
+          subtree,
+          described,
+          new Set(citedWithoutChanges(found, subtree)),
+        );
+        const bytes = doc._nodeFrameBytes(copy);
+        if (bytes <= MAX_CHANGE_FRAME_BYTES)
+          histories.set(found, { node: copy, bytes });
+      }
+    }
+    return histories;
+  }
+
+/**
+ * The CIDs a delivered node references, which its change hides as heads once
+ * it is recorded.
+ */
+function deliveredParents<ChangesType>(
+  node: CRDTChangeNode<ChangesType> | undefined,
+): readonly string[] | undefined {
+    const children = node?.children;
+    return children === undefined || children === crdtChangeNodeDeferred
+      ? undefined
+      : Object.keys(children);
+  }
+
 export function documentDagSyncRememberWaitingNodes<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
   doc: DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
-  rootId: string | undefined,
-  root: CRDTChangeNode<ChangesType>,
-  waiting: ReadonlySet<string>,
+  nodes: ReadonlyMap<string, CRDTChangeNode<ChangesType>>,
 ): void {
-    if (waiting.size === 0) return;
-    const nodes = (doc._waitingNodes ??= new Map());
-    for (const cid of nodes.keys()) if (!doc._isWaiting(cid)) nodes.delete(cid);
+    if (nodes.size === 0) return;
+    const kept = (doc._waitingNodes ??= new Map());
+    for (const cid of kept.keys()) if (!doc._isWaiting(cid)) kept.delete(cid);
     const described = describedCids(
       doc._lastSyncMessage?.changeId,
       doc._lastSyncMessage?.changes,
     );
-    const describing = new WeakMap<object, ReadonlySet<string>>();
     let bytes = 0;
-    for (const entry of nodes.values()) bytes += entry.bytes;
-    for (const [cid, node] of [
-      ...findInlineNodes(rootId, root, waiting),
-    ].reverse()) {
+    for (const entry of kept.values()) bytes += entry.bytes;
+    for (const [cid, node] of [...nodes].reverse()) {
       const copy = carryRemoteSubtree(
         cid,
         node,
@@ -514,35 +581,40 @@ export function documentDagSyncRememberWaitingNodes<DocType, ChangesType, Change
       );
       const copyBytes = doc._nodeFrameBytes(copy);
       if (copyBytes > MAX_CHANGE_FRAME_BYTES) continue;
-      bytes -= nodes.get(cid)?.bytes ?? 0;
-      nodes.delete(cid);
-      nodes.set(cid, { node: copy, bytes: copyBytes });
+      bytes -= kept.get(cid)?.bytes ?? 0;
+      kept.delete(cid);
+      kept.set(cid, { node: copy, bytes: copyBytes });
       bytes += copyBytes;
-      if (bytes > MAX_CHANGE_FRAME_BYTES)
-        bytes = fitWaitingNodes(nodes, describing);
+      if (bytes > 2 * MAX_CHANGE_FRAME_BYTES) bytes = fitWaitingNodes(kept);
     }
+    if (bytes > MAX_CHANGE_FRAME_BYTES) fitWaitingNodes(kept);
   }
+
+// The CIDs each kept waiting history describes, computed once per history.
+const waitingHistoryDescriptions = new WeakMap<object, ReadonlySet<string>>();
 
 /**
  * Drop waiting histories until they fit one change frame, keeping, newest
  * first and while each fits, those no other history describes, then those
  * no kept history describes, then the rest. A later delivery of part of a
  * kept history so never displaces it, and a history whose describing one
- * is dropped stays when it fits. Returns the bytes kept.
+ * is dropped stays when it fits. A delivered tree inserts histories up to
+ * twice the frame before they are fitted, so fitting runs at most once per
+ * frame's worth of histories it inserts and once after its last. Returns
+ * the bytes kept.
  */
 function fitWaitingNodes<ChangesType>(
   nodes: Map<
     string,
     { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number }
   >,
-  describing: WeakMap<object, ReadonlySet<string>>,
 ): number {
     const entries = [...nodes].reverse();
     const describes = ([cid, entry]: (typeof entries)[number]) => {
-      let cids = describing.get(entry);
+      let cids = waitingHistoryDescriptions.get(entry);
       if (cids === undefined) {
         cids = describedCids(cid, entry.node);
-        describing.set(entry, cids);
+        waitingHistoryDescriptions.set(entry, cids);
       }
       return cids;
     };
@@ -569,20 +641,18 @@ function fitWaitingNodes<ChangesType>(
 export function documentDagSyncAdoptWaitingNode<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>(
   doc: DocumentDagSyncHost<DocType, ChangesType, ChangeFnType, PrivateKey, PublicKey, DocumentKey>,
   cid: string,
+  history: { readonly node: CRDTChangeNode<ChangesType>; readonly bytes: number },
 ): void {
-    const entry = doc._waitingNodes?.get(cid);
-    if (entry === undefined) return;
-    doc._waitingNodes!.delete(cid);
     const tips = new Set(doc._recentTips.map((tip) => tip.cid));
     if (!tips.has(cid)) return;
-    if (entry.bytes > MAX_CHANGE_FRAME_BYTES) return;
+    if (history.bytes > MAX_CHANGE_FRAME_BYTES) return;
     const tipNodes = (doc._tipNodes ??= new Map());
     let bytes = 0;
     for (const [tip, node] of tipNodes)
       if (tips.has(tip) && tip !== cid) bytes += node.bytes;
       else tipNodes.delete(tip);
-    tipNodes.set(cid, entry);
-    bytes += entry.bytes;
+    tipNodes.set(cid, history);
+    bytes += history.bytes;
     for (const [oldest, node] of tipNodes) {
       if (bytes <= MAX_CHANGE_FRAME_BYTES) break;
       tipNodes.delete(oldest);
@@ -1037,7 +1107,8 @@ export async function documentDagSyncSyncDocumentChanges<DocType, ChangesType, C
       // Recording it now would let checkpoints and later deliveries treat it
       // as applied, so it waits until it integrates. A node that references a
       // waiting change in this tree waits with it, so later trees are still
-      // walked down to that change.
+      // walked down to that change. Its parents are kept, so it hides them
+      // as heads once it is recorded.
       const kinds = new Map(newDocumentTips);
       const waitingHashes = new Set<string>(heldACLHashes);
       const waitingChanges = new Set<string>();
@@ -1045,9 +1116,17 @@ export async function documentDagSyncSyncDocumentChanges<DocType, ChangesType, C
         if (doc._hasIntegrated(sentChanges)) continue;
         waitingHashes.add(hash);
         waitingChanges.add(hash);
-        doc._noteWaiting(hash, crdtDocumentChangeNode, sentChanges);
       }
-      doc._rememberWaitingNodes(changeId, changes, waitingChanges);
+      const waitingNodes = findInlineNodes(changeId, changes, waitingChanges);
+      for (const hash of waitingChanges)
+        doc._noteWaiting(
+          hash,
+          crdtDocumentChangeNode,
+          sentDocumentChanges.get(hash),
+          undefined,
+          deliveredParents(waitingNodes.get(hash)),
+        );
+      doc._rememberWaitingNodes(waitingNodes);
       let recordable = new Set(
         newDocumentHashes.filter((hash) => !waitingHashes.has(hash)),
       );

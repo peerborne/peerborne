@@ -4,12 +4,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MemoryBlockstore } from 'blockstore-core/memory';
 import { MemoryDatastore } from 'datastore-core/memory';
 import {
+  A,
   documentFixture,
   linkLoads,
   project,
   publishedMessage,
   replicaOf,
   signedMessage,
+  signingIdentity,
 } from '../../../verification/fixtures.mjs';
 
 for (const method of ['log', 'info', 'debug', 'warn', 'error'])
@@ -254,26 +256,44 @@ async function waitedInSeveralFrames(
   return { b, restored, frames };
 }
 
+const peerOf = (fixture) => fixture.helia.libp2p.peerId.toString();
+
+// A GossipSub frame `from` published, through `target`'s own receive path.
+function deliver(target, frame, from) {
+  target.helia.libp2p.services.pubsub.dispatchEvent(
+    new CustomEvent('message', {
+      detail: {
+        type: 'signed',
+        from: { toString: () => peerOf(from) },
+        topic: target.document._topic,
+        data: frame.slice(),
+      },
+    }),
+  );
+}
+
 // GossipSub between two fixtures: each publication reaches the other through
 // its document's own receive path.
 function link(...fixtures) {
-  const peerOf = (fixture) => fixture.helia.libp2p.peerId.toString();
   for (const fixture of fixtures)
     fixture.setPublish(async (_topic, bytes) => {
       const others = fixtures.filter((other) => other !== fixture);
-      for (const other of others)
-        other.helia.libp2p.services.pubsub.dispatchEvent(
-          new CustomEvent('message', {
-            detail: {
-              type: 'signed',
-              from: { toString: () => peerOf(fixture) },
-              topic: other.document._topic,
-              data: bytes.slice(),
-            },
-          }),
-        );
+      for (const other of others) deliver(other, bytes, fixture);
       return { recipients: others.map(peerOf) };
     });
+}
+
+// The frame the author would publish for `message` with `missing` pruned.
+async function prunedFrame(author, message, missing) {
+  await author.document._publishSyncBytes(
+    author.serializer.serializeSyncMessage(
+      await signedMessage(author, {
+        changeId: message.changeId,
+        changes: withoutChange(message.changes, missing),
+      }),
+    ),
+  );
+  return author.stats.lastFrame;
 }
 
 async function until(label, predicate) {
@@ -339,6 +359,203 @@ for (const adapter of ['yjs', 'automerge']) {
       supplier: 0,
     });
     await set(b, adapter, 'next', 8);
+    assert.equal(await restored.document.sync(await publishedMessage(b)), true);
+    assert.deepEqual(contents(restored), contents(b));
+  });
+
+  test(`${adapter}: a device names only the newest of its integrated waiting changes as a head`, async (t) => {
+    // The waiting k6 and k7 cite k5 and k6, which the frame that supplies
+    // k1 to k5 does not.
+    const { b, frames } = await waitedInSeveralFrames(t, adapter, {
+      waiting: [5, 6],
+      supplier: 4,
+    });
+    assert.deepEqual(b.document._currentFrontier(), [frames[6].changeId]);
+  });
+}
+
+/**
+ * An author's seven changes, a member that `join` adds and that receives the
+ * sixth and seventh as GossipSub frames missing the first, so they wait until
+ * the fifth's frame supplies it, and the author reopened from a checkpoint
+ * taken before the sixth and linked to the member.
+ */
+async function waitedOnGossip(t, adapter, join) {
+  const fixtures = [];
+  t.after(() =>
+    Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+  );
+  const a = await documentFixture({ adapter, index: 1 });
+  fixtures.push(a);
+  const member = await join(a);
+  fixtures.push(member);
+  const frames = [];
+  const published = [];
+  let checkpoint;
+  for (let i = 1; i <= 7; i++) {
+    if (i === 6) checkpoint = await a.document.exportPlaintextCheckpoint();
+    await set(a, adapter, `k${i}`, i);
+    published.push(a.stats.lastFrame);
+    frames.push(await publishedMessage(a));
+  }
+  const missing = frames[0].changeId;
+  for (const index of [5, 6]) {
+    deliver(member, await prunedFrame(a, frames[index], missing), a);
+    await until(`k${index + 1} waits`, () =>
+      member.document._isWaiting(frames[index].changeId),
+    );
+  }
+  deliver(member, published[4], a);
+  await until('the waiting changes integrate', () => contents(member).k7 === 7);
+
+  await a.close();
+  fixtures.splice(fixtures.indexOf(a), 1);
+  const restored = await documentFixture({
+    adapter,
+    index: 3,
+    identity: a.identity,
+    path: a.document.documentPath,
+    open: false,
+  });
+  fixtures.push(restored);
+  await restored.document.restorePlaintextCheckpoint(checkpoint);
+  await restored.document.open();
+  assert.equal(contents(restored).k6, undefined);
+  link(restored, member);
+  return { member, restored, frames };
+}
+
+for (const adapter of ['yjs', 'automerge']) {
+  test(`${adapter}: a device returns its restored author a frame that waited once later tips displace it`, async (t) => {
+    const { member, restored, frames } = await waitedOnGossip(
+      t,
+      adapter,
+      async (a) => {
+        await set(a, adapter, 'base', 0);
+        return replicaOf(a, 2, { adapter });
+      },
+    );
+    for (let i = 1; i <= 4; i++) {
+      await set(restored, adapter, `r${i}`, i);
+      await until(`r${i} arrives`, () => contents(member)[`r${i}`] === i);
+    }
+    const k7 = frames[6].changeId;
+    assert.equal(
+      member.document._recentTips.some(({ cid }) => cid === k7),
+      false,
+    );
+
+    await restored.document.requestSync();
+    await until(
+      'the author recovers its changes',
+      () => contents(restored).k7 === 7,
+    );
+    assert.deepEqual(contents(restored), contents(member));
+  });
+
+  test(`${adapter}: a reader returns its restored author a frame that waited`, async (t) => {
+    const { member, restored } = await waitedOnGossip(t, adapter, async (a) => {
+      const identity = await signingIdentity();
+      await a.document._readers.add(identity.publicKey);
+      await set(a, adapter, 'base', 0);
+      const reader = await documentFixture({
+        adapter,
+        index: 2,
+        identity,
+        path: a.document.documentPath,
+        open: false,
+      });
+      reader.document._writers.merge(a.document._writers.current());
+      reader.document._readers.merge(a.document._readers.current());
+      reader.document._keychain.merge(a.document._keychain.history());
+      await reader.document._keychain.keys();
+      assert.equal(await reader.document.sync(await publishedMessage(a)), true);
+      await reader.document.open();
+      return reader;
+    });
+
+    await restored.document.requestSync();
+    await until(
+      'the author recovers its changes',
+      () => contents(restored).k7 === 7,
+    );
+    assert.deepEqual(contents(restored), contents(member));
+  });
+
+  test(`${adapter}: a device carries an integrated waiting change whose only kept history is a stuck change's`, async (t) => {
+    const fixtures = [];
+    t.after(() =>
+      Promise.all(fixtures.map((fixture) => fixture.close().catch(() => {}))),
+    );
+    const a = await documentFixture({ adapter, index: 1 });
+    fixtures.push(a);
+    await set(a, adapter, 'base', 0);
+    const [b, c] = await Promise.all(
+      [2, 3].map((index) => replicaOf(a, index, { adapter })),
+    );
+    fixtures.push(b, c);
+    // The second device never receives this change of the third.
+    await set(c, adapter, 'c0', 0);
+    const c0 = (await publishedMessage(c)).changeId;
+    const frames = [];
+    let checkpoint;
+    for (let i = 1; i <= 5; i++) {
+      if (i === 3) checkpoint = await a.document.exportPlaintextCheckpoint();
+      // Automerge sets each as one value rather than as 280,000 characters.
+      const value = noise(i, 280_000);
+      await set(
+        a,
+        adapter,
+        `k${i}`,
+        i === 1
+          ? 1
+          : adapter === 'automerge'
+            ? new A.ImmutableString(value)
+            : value,
+      );
+      frames.push(await publishedMessage(a));
+    }
+    const [k1, k5] = [frames[0].changeId, frames[4].changeId];
+
+    // The third device carries k2 to k5 in its next change, which waits for
+    // c0 at the second device as k2 to k5 wait for k1. Its history leaves no
+    // room for k5's own.
+    for (const frame of frames)
+      assert.equal(await c.document.sync(frame), true);
+    await set(c, adapter, 's', 0);
+    const stuck = await publishedMessage(c);
+    assert.notEqual(stuck.changes.children[k5]?.change, undefined);
+    assert.equal(
+      await b.document.sync(
+        await signedMessage(c, {
+          changeId: stuck.changeId,
+          changes: withoutChange(withoutChange(stuck.changes, c0), k1),
+        }),
+      ),
+      true,
+    );
+    assert.equal(b.document._waitingNodes.has(stuck.changeId), true);
+    assert.equal(b.document._waitingNodes.has(k5), false);
+
+    assert.equal(await b.document.sync(frames[0]), true);
+    assert.equal(contents(b).k5, contents(a).k5);
+    assert.equal(b.document._isWaiting(stuck.changeId), true);
+    assert.equal(b.document._tipNodes?.has(k5), true);
+
+    await a.close();
+    fixtures.splice(fixtures.indexOf(a), 1);
+    const restored = await documentFixture({
+      adapter,
+      index: 4,
+      identity: a.identity,
+      path: a.document.documentPath,
+      open: false,
+    });
+    fixtures.push(restored);
+    await restored.document.restorePlaintextCheckpoint(checkpoint);
+    await restored.document.open();
+    assert.equal(contents(restored).k3, undefined);
+    await set(b, adapter, 'next', 6);
     assert.equal(await restored.document.sync(await publishedMessage(b)), true);
     assert.deepEqual(contents(restored), contents(b));
   });
